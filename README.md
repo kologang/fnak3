@@ -1,10 +1,12 @@
-# fnak3
+# FNAK 3
 
-The PS1 game (`~/code/ps1/game_claude`), ported to Bevy 0.20 and drawn through
+The PS1 FNAK 3 game, ported to Bevy 0.20 and drawn through
 [`bevy_psx`](bevy_psx) at 320x240 with vertex snapping.
 
 ## Running
 
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+    . "$HOME/.cargo/env"
     cargo run
 
 The first build compiles all of Bevy and takes several minutes. On Debian or
