@@ -197,6 +197,15 @@ pub(crate) fn update_aspect_ratio_matching(
     }
 }
 
+/// How much to enlarge a picture of size `render` to fit in the window.
+///
+/// The picture's size is in whole pixels, so its shape can be a hair off the window's.
+/// Up to 1% is stretched away, to leave no thin black line; beyond that it gets bars.
+pub fn upscale(window: Vec2, render: UVec2) -> Vec2 {
+    let fill = window / render.as_vec2();
+    fill.min(Vec2::splat(fill.min_element() * 1.01))
+}
+
 pub(crate) fn update_upscale_quad_size(
     windows: Query<&Window>,
     mut resize_events: MessageReader<WindowResized>,
@@ -225,20 +234,7 @@ pub(crate) fn update_upscale_quad_size(
     if update_size && window_size.x > 0.0 && window_size.y > 0.0 {
         // Update the quad to fill the screen
         for mut transform in quad_query.iter_mut() {
-            // Calculate the scale needed to fill the window while maintaining aspect ratio
-            let render_aspect =
-                psx_settings.render_resolution.x as f32 / psx_settings.render_resolution.y as f32;
-            let window_aspect = window_size.x / window_size.y;
-
-            let scale = if window_aspect > render_aspect {
-                // Window is wider, fit to height
-                window_size.y / psx_settings.render_resolution.y as f32
-            } else {
-                // Window is taller, fit to width
-                window_size.x / psx_settings.render_resolution.x as f32
-            };
-
-            transform.scale = Vec3::new(scale, scale, 1.0);
+            transform.scale = upscale(window_size, psx_settings.render_resolution).extend(1.0);
         }
     }
 }

@@ -80,6 +80,7 @@ fn main() {
         .insert_resource(Running(new_game()))
         .init_resource::<Clock>()
         .add_systems(Startup, (scene::setup, setup_overlay_and_sounds))
+        .add_systems(PreUpdate, fit_resolution)
         .add_systems(
             Update,
             (
@@ -101,20 +102,24 @@ fn new_game() -> Game {
     game
 }
 
-fn setup_overlay_and_sounds(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    asset_server: Res<AssetServer>,
-) {
+fn overlay_image(size: UVec2) -> Image {
     let mut image = Image::new_fill(
-        Extent3d { width: 320, height: 240, depth_or_array_layers: 1 },
+        Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
         TextureDimension::D2,
         &[0, 0, 0, 0],
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
     image.sampler = ImageSampler::nearest();
-    let image = images.add(image);
+    image
+}
+
+fn setup_overlay_and_sounds(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    asset_server: Res<AssetServer>,
+) {
+    let image = images.add(overlay_image(UVec2::new(320, 240)));
     // in front of bevy_psx's picture of the world
     commands.spawn((Sprite::from_image(image.clone()), Transform::from_xyz(0.0, 0.0, 1.0), Overlay(image)));
 
@@ -254,25 +259,61 @@ fn run_game(
     }
 }
 
+/// The picture's size for a window's: the PS1's 320x240, made wider or taller to
+/// the window's shape. Very long windows stop at 960, and get black bars.
+fn resolution_for(width: f32, height: f32) -> UVec2 {
+    let aspect = width / height;
+    if aspect > 320.0 / 240.0 {
+        UVec2::new(((240.0 * aspect).round() as u32).min(960), 240)
+    } else {
+        UVec2::new(320, ((320.0 / aspect).round() as u32).min(960))
+    }
+}
+
+/// Follow the window when it is resized or goes full screen
+fn fit_resolution(
+    windows: Query<&Window>,
+    mut render: ResMut<PsxRenderSettings>,
+    mut psx: ResMut<PsxSettings>,
+) {
+    let Ok(window) = windows.single() else { return };
+    // (a minimised window has no size)
+    if window.width() < 1.0 || window.height() < 1.0 {
+        return;
+    }
+    let size = resolution_for(window.width(), window.height());
+    if render.render_resolution != size {
+        render.render_resolution = size;
+        psx.snap_amount = size.x as f32 / 2.0; // still whole pixels across
+    }
+}
+
 fn draw_overlay(
     game: Res<Running>,
+    render: Res<PsxRenderSettings>,
     clock: Res<Clock>,
     pads: Query<&Gamepad>,
     windows: Query<&Window>,
     mut images: ResMut<Assets<Image>>,
-    mut overlay: Query<(&Overlay, &mut Transform)>,
+    mut overlay: Query<(&mut Overlay, &mut Sprite, &mut Transform)>,
 ) {
-    let Ok((overlay, mut transform)) = overlay.single_mut() else { return };
+    let Ok((mut overlay, mut sprite, mut transform)) = overlay.single_mut() else { return };
+    let size = render.render_resolution;
+    // A new image for a new size: one that is resized stops updating on screen
+    if images.get(&overlay.0).is_none_or(|image| image.size() != size) {
+        overlay.0 = images.add(overlay_image(size));
+        sprite.image = overlay.0.clone();
+    }
     if let Some(mut image) = images.get_mut(&overlay.0) {
         if let Some(pixels) = image.data.as_mut() {
             // before anything is pressed, go by whether a gamepad is there
-            hud::draw(pixels, &game.0, clock.fps, clock.pad_last.unwrap_or(!pads.is_empty()));
+            let pad = clock.pad_last.unwrap_or(!pads.is_empty());
+            hud::draw(pixels, size, &game.0, clock.fps, pad);
         }
     }
     // Fill the window the way bevy_psx fits the picture underneath
     if let Ok(window) = windows.single() {
-        let scale = (window.width() / 320.0).min(window.height() / 240.0);
-        transform.scale = Vec3::new(scale, scale, 1.0);
+        transform.scale = upscale(window.size(), size).extend(1.0);
     }
 }
 
@@ -289,7 +330,20 @@ fn fullscreen(keys: Res<ButtonInput<KeyCode>>, mut windows: Query<&mut Window>) 
 
 #[cfg(test)]
 mod tests {
-    use bevy::audio::{AudioSource, Decodable};
+    use super::*;
+    use bevy::audio::Decodable;
+
+    #[test]
+    fn picture_takes_the_shape_of_the_window() {
+        assert_eq!(resolution_for(960.0, 720.0), UVec2::new(320, 240));
+        assert_eq!(resolution_for(1920.0, 1080.0), UVec2::new(427, 240));
+        assert_eq!(resolution_for(600.0, 900.0), UVec2::new(320, 480));
+        assert_eq!(resolution_for(5000.0, 10.0), UVec2::new(960, 240));
+        // and fills it to the edges
+        let window = Vec2::new(1920.0, 1080.0);
+        let shown = upscale(window, UVec2::new(427, 240)) * Vec2::new(427.0, 240.0);
+        assert!((shown - window).abs().max_element() < 0.01);
+    }
 
     #[test]
     fn sounds_decode() {

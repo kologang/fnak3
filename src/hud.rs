@@ -1,27 +1,34 @@
-//! Text, hearts, frames and titles, drawn pixel by pixel on a 320x240 picture
-//! laid over the 3D view, with an 8x8 pixel grid for letters like the PS1's.
+//! Text, hearts, frames and titles, drawn pixel by pixel on a picture laid over
+//! the 3D view and as large as it. Things are placed as on the PS1's 320x240, and
+//! moved to the middle or the edges of whatever size there really is. Letters sit
+//! on an 8x8 pixel grid like the PS1's.
 
 use bevy::prelude::*;
 
 use crate::game::{Game, State, MAX_HEARTS};
 use crate::scene::is_split;
 
+/// The PS1's screen, which positions are given in
 const W: i32 = 320;
 const H: i32 = 240;
 
 pub struct Canvas<'a> {
     pixels: &'a mut [u8],
-    /// added to every y: the top of the half being drawn
+    /// the picture's real size
+    width: i32,
+    height: i32,
+    /// added to every x and y
+    left: i32,
     top: i32,
 }
 
 impl Canvas<'_> {
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3], alpha: u8) {
-        let y = y + self.top;
+        let (x, y) = (x + self.left, y + self.top);
         let a = alpha as u32;
-        for py in y.max(0)..(y + h).min(H) {
-            for px in x.max(0)..(x + w).min(W) {
-                let at = ((py * W + px) * 4) as usize;
+        for py in y.max(0)..(y + h).min(self.height) {
+            for px in x.max(0)..(x + w).min(self.width) {
+                let at = ((py * self.width + px) * 4) as usize;
                 let dst = &mut self.pixels[at..at + 4];
                 let under = dst[3] as u32 * (255 - a) / 255;
                 let out = a + under;
@@ -285,11 +292,18 @@ fn small_inventory(c: &mut Canvas, equipped: bool, view: usize, names: &Names) {
 
 /// Over one player's view of the world
 fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names: &Names) {
+    // where this view starts and how high it is, and what to add to stay in the
+    // middle or by the right and bottom edges
+    let real_h = if split { c.height / 2 } else { c.height };
+    let top = if split { index as i32 * real_h } else { 0 };
+    let bottom = top + real_h - if split { H / 2 } else { H };
+    let right = c.width - W;
+    let middle = right / 2;
     let p = &game.players[index];
-    let view_h = if split { 120 } else { 240 };
     let alpha = game.title_alpha();
     if alpha > 0 {
-        c.title(p.hearts > 0, view_h / 3 + 2, alpha as u8);
+        (c.left, c.top) = (middle, top);
+        c.title(p.hearts > 0, real_h / 3 + 2, alpha as u8);
     }
     let heart_y = if !split {
         222
@@ -298,6 +312,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     } else {
         108
     };
+    (c.left, c.top) = (0, bottom);
     c.hearts(heart_y, p.hearts);
 
     let at_gate = game.gate == crate::game::Gate::Closed && game.near_gate(p.px, p.pz);
@@ -305,21 +320,26 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     let (x, y, z) = (p.px, -p.py, p.pz);
     if split {
         if at_gate {
+            c.left = middle;
             c.text(
                 112,
                 96,
                 if index == 1 { "X: OPEN GATE" } else { names.pick("X: OPEN GATE", "E: OPEN GATE") },
             );
         }
+        c.left = right;
         c.text(296, heart_y, if index == 1 { "P2" } else { "P1" });
         if p.show_info {
-            c.text(8, 14, &format!("X:{x} Y:{y} Z:{z}"));
+            c.top = top;
             c.text(248, 14, &format!("FPS:{fps:3}"));
+            c.left = 0;
+            c.text(8, 14, &format!("X:{x} Y:{y} Z:{z}"));
         }
         return;
     }
 
     // Button legend, bottom right
+    c.left = right;
     if names.pad {
         c.text(232, 200, "TRI:ITEMS");
         if p.equipped {
@@ -336,21 +356,27 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         c.text(80, 224, "Q:CAM H:HUD ESC:MENU F11:FULL");
     }
     if at_gate {
+        c.left = middle;
         c.text(112, 180, names.pick("X: OPEN GATE", "E: OPEN GATE"));
     }
     if p.show_info {
+        (c.left, c.top) = (0, top);
         c.text(8, 16, &format!("X: {x}"));
         c.text(8, 26, &format!("Y: {y}"));
         c.text(8, 36, &format!("Z: {z}"));
+        c.left = right;
         c.text(256, 16, &format!("FPS:{fps:3}"));
     }
 }
 
 /// Draw the whole overlay
-pub fn draw(pixels: &mut [u8], game: &Game, fps: u32, pad: bool) {
+pub fn draw(pixels: &mut [u8], size: UVec2, game: &Game, fps: u32, pad: bool) {
     pixels.fill(0);
     let names = Names { pad };
-    let c = &mut Canvas { pixels, top: 0 };
+    let (width, height) = (size.x as i32, size.y as i32);
+    // menus and the like stay together in the middle
+    let left = (width - W) / 2;
+    let c = &mut Canvas { pixels, width, height, left, top: (height - H) / 2 };
 
     match game.state {
         State::Menu | State::Options | State::Credits => menu(c, game, &names),
@@ -364,7 +390,8 @@ pub fn draw(pixels: &mut [u8], game: &Game, fps: u32, pad: bool) {
         }
         State::Play => {
             for view in 0..2 {
-                c.top = view as i32 * 120;
+                c.left = left;
+                c.top = view as i32 * (height / 2) + (height / 2 - H / 2) / 2;
                 let p = &game.players[view];
                 if p.choosing {
                     c.text(8, 6, "PLAYER 2 JOINS");
@@ -378,8 +405,8 @@ pub fn draw(pixels: &mut [u8], game: &Game, fps: u32, pad: bool) {
                 }
             }
             // The line between the two halves
-            c.top = 0;
-            c.solid(0, 120, W, 1, [90; 3]);
+            (c.left, c.top) = (0, 0);
+            c.solid(0, height / 2, width, 1, [90; 3]);
         }
     }
 }

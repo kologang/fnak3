@@ -20,6 +20,7 @@ pub use materials::{
 pub use palette::{Palette, PaletteError, PaletteManager};
 pub use plugin::PsxCameraPlugin;
 pub use resources::PsxRenderSettings;
+pub use systems::upscale;
 
 /// Convenient re-exports for users of the bevy_psx library.
 ///
@@ -29,7 +30,7 @@ pub use resources::PsxRenderSettings;
 /// ```
 pub mod prelude {
     pub use crate::{
-        BlendMode, ColorSpace, DitherPattern, Palette, PaletteError, PaletteManager, PsxCamera,
-        PsxCameraPlugin, PsxMaterial, PsxMaterialExtension, PsxRenderSettings, PsxSettings,
+        upscale, BlendMode, ColorSpace, DitherPattern, Palette, PaletteError, PaletteManager,
+        PsxCamera, PsxCameraPlugin, PsxMaterial, PsxMaterialExtension, PsxRenderSettings, PsxSettings,
     };
 }

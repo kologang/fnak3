@@ -1,7 +1,8 @@
 # FNAK 3
 
 The PS1 FNAK 3 game, ported to Bevy 0.20 and drawn through
-[`bevy_psx`](bevy_psx) at 320x240 with vertex snapping.
+[`bevy_psx`](bevy_psx) at 320x240 with vertex snapping. The picture widens to fill the window or
+screen: about 427x240 at 16:9.
 
 ## Running
 

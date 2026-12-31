@@ -405,6 +405,7 @@ fn shows(game: &Game, view: usize) -> Shows {
 /// Point the two cameras
 pub fn update_views(
     game: Res<crate::Running>,
+    render: Res<PsxRenderSettings>,
     mut cameras: Query<(
         &View,
         &mut Camera,
@@ -416,7 +417,8 @@ pub fn update_views(
 ) {
     let game = &game.0;
     let split = is_split(game);
-    let height: u32 = if split { 120 } else { 240 };
+    let size = render.render_resolution;
+    let height = if split { size.y / 2 } else { size.y };
     let focal: f32 = if split { 180.0 } else { 320.0 };
 
     for (view, mut camera, mut projection, mut transform, mut fog, mut layers) in &mut cameras {
@@ -426,8 +428,8 @@ pub fn update_views(
         // the top half is drawn first, and clears the whole picture
         camera.order = i as isize - 2;
         camera.viewport = Some(Viewport {
-            physical_position: UVec2::new(0, if split { i as u32 * 120 } else { 0 }),
-            physical_size: UVec2::new(320, height),
+            physical_position: UVec2::new(0, if split { i as u32 * height } else { 0 }),
+            physical_size: UVec2::new(size.x, height),
             ..default()
         });
         let background = if matches!(game.state, State::Play | State::Select) {
@@ -441,7 +443,7 @@ pub fn update_views(
 
         *projection = Projection::Perspective(PerspectiveProjection {
             fov: 2.0 * (height as f32 / 2.0 / focal).atan(),
-            aspect_ratio: 320.0 / height as f32,
+            aspect_ratio: size.x as f32 / height as f32,
             ..default()
         });
         *layers = RenderLayers::layer(if shows == Shows::World { WORLD } else { 1 + i });
@@ -565,7 +567,8 @@ pub fn update_stage(
     let split = is_split(game);
     let focal: f32 = if split { 180.0 } else { 320.0 };
     let middle = if split { 60.0 } else { 120.0 };
-    // a point of the view's screen, "distance" PS1 units away
+    // a point of the 320x240 (or 320x120) in the middle of the view's screen,
+    // "distance" PS1 units away
     let on_screen = |sx: f32, sy: f32, distance: f32| {
         Vec3::new((sx - 160.0) * distance / focal, -(sy - middle) * distance / focal, -distance) / UNITS
     };
