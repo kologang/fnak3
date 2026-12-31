@@ -24,6 +24,8 @@ use crate::game::*;
 
 /// Seconds per tick: the PS1 version ran at 30 frames a second
 const TICK: f32 = 1.0 / 30.0;
+/// The window's size when not in full screen
+const WINDOW: UVec2 = UVec2::new(960, 720);
 
 #[derive(Resource)]
 pub struct Running(pub Game);
@@ -55,7 +57,8 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "fnak3".into(),
-                resolution: WindowResolution::new(960, 720),
+                mode: WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
+                resolution: WindowResolution::new(WINDOW.x, WINDOW.y),
                 ..default()
             }),
             ..default()
@@ -136,15 +139,15 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> (u
         (&[ArrowDown, KeyS], DOWN),
         (&[ArrowLeft, KeyA], LEFT),
         (&[ArrowRight, KeyD], RIGHT),
-        (&[Space], CROSS),
-        (&[Escape, Backspace], CIRCLE),
+        (&[Space], JUMP),
+        (&[Escape, Backspace], BACK),
         (&[ShiftLeft, ShiftRight], SQUARE),
         (&[Tab], TRIANGLE),
         (&[KeyE], USE),
         (&[ControlLeft, ControlRight], R2),
         (&[KeyQ], L1),
         (&[KeyH], SELECT),
-        (&[Enter], START),
+        (&[Enter], CROSS),
     ];
     let mut held = 0;
     let mut tapped = 0;
@@ -317,13 +320,22 @@ fn draw_overlay(
     }
 }
 
-fn fullscreen(keys: Res<ButtonInput<KeyCode>>, mut windows: Query<&mut Window>) {
+/// F11 goes to a window and back, which keeps the size it last had
+fn fullscreen(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut windows: Query<&mut Window>,
+    mut windowed: Local<Option<Vec2>>,
+) {
     if keys.just_pressed(KeyCode::F11) {
         for mut window in &mut windows {
-            window.mode = match window.mode {
-                WindowMode::Windowed => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
-                _ => WindowMode::Windowed,
-            };
+            if window.mode == WindowMode::Windowed {
+                *windowed = Some(window.size());
+                window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
+            } else {
+                let size = windowed.unwrap_or(WINDOW.as_vec2());
+                window.mode = WindowMode::Windowed;
+                window.resolution.set(size.x, size.y);
+            }
         }
     }
 }

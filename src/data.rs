@@ -4,6 +4,8 @@
 pub const UNITS: f32 = 229.0;
 pub const NUM_FRAMES: i32 = 17; // standing + 16 of walking
 pub const NUM_RUN_FRAMES: i32 = 8;
+/// Of each jump: 8 steps of taking off, 8 in the air and 8 of landing
+pub const NUM_JUMP_FRAMES: i32 = 25;
 
 pub type V3 = [i32; 3];
 
@@ -23,7 +25,8 @@ pub struct Texture {
 
 pub struct Model {
     pub num_verts: usize,
-    /// NUM_FRAMES of standing and walking, then NUM_RUN_FRAMES of running
+    /// NUM_FRAMES of standing and walking, then NUM_RUN_FRAMES of running,
+    /// then NUM_JUMP_FRAMES of jumping on the spot and as many of leaping forwards
     pub verts: Vec<V3>,
     pub uvs: Vec<[i32; 2]>,
     pub tris: Vec<[usize; 3]>,

@@ -1,7 +1,7 @@
 //! Posing the characters and the pistol: the same integer maths as the PS1
 //! version, which works on vertex positions.
 
-use crate::data::{GameData, Model, NUM_FRAMES, NUM_RUN_FRAMES, V3};
+use crate::data::{GameData, Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RUN_FRAMES, V3};
 use crate::math::{icos, isin, ramp};
 
 pub const COCK_TIME: i32 = 80; // ticks the whole drawing and cocking takes
@@ -27,6 +27,8 @@ pub struct PoseInput {
     pub frame: i32,
     pub sprint: bool,
     pub anim: i32,
+    /// whether this is a leap, and how far into the jump it is, in 256ths of a frame
+    pub jump: Option<(bool, i32)>,
     pub equipped: bool,
     pub cock: i32,
     pub aim: i32,
@@ -180,11 +182,31 @@ fn die_pose(verts: &mut [V3], t: i32, dir: i32) {
     }
 }
 
+impl Pose {
+    /// Go only half of the way here from an earlier pose, to soften a change
+    pub fn ease_from(&mut self, old: &Pose) {
+        if old.body.len() != self.body.len() {
+            return;
+        }
+        let half = |new: &mut V3, old: &V3| *new = std::array::from_fn(|k| (new[k] + old[k]) / 2);
+        self.body.iter_mut().zip(&old.body).for_each(|(new, old)| half(new, old));
+        if old.gun.len() == self.gun.len() {
+            self.gun.iter_mut().zip(&old.gun).for_each(|(new, old)| half(new, old));
+            half(&mut self.hand, &old.hand);
+        }
+    }
+}
+
 pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
     let model = &data.models[p.model];
     let walk_length = (NUM_FRAMES - 1) * 18;
     let mut out = Pose {
-        body: if p.sprint {
+        body: if let Some((leap, at)) = p.jump {
+            let first = NUM_FRAMES + NUM_RUN_FRAMES + leap as i32 * NUM_JUMP_FRAMES;
+            let frame = (at >> 8).clamp(0, NUM_JUMP_FRAMES - 2);
+            let mix = (at - frame * 256).clamp(0, 256);
+            blend_frames(model, first + frame, first + frame + 1, mix)
+        } else if p.sprint {
             // Fewer frames are stored for running: blend between them
             let step = p.anim * NUM_RUN_FRAMES;
             let first = step / walk_length;

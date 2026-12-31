@@ -341,16 +341,16 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     // Button legend, bottom right
     c.left = right;
     if names.pad {
-        c.text(232, 200, "TRI:ITEMS");
+        c.text(176, 200, "O:JUMP TRI:ITEMS");
         if p.equipped {
             c.text(168, 188, "R2:AIM  R2+X:FIRE");
         }
         c.text(104, 212, "D-PAD:WALK/TURN SQUARE:RUN");
-        c.text(144, 224, "L1:CAM SEL:HUD O:MENU");
+        c.text(112, 224, "L1:CAM SEL:HUD START:MENU");
     } else {
-        c.text(232, 200, "TAB:ITEMS");
+        c.text(144, 200, "SPACE:JUMP TAB:ITEMS");
         if p.equipped {
-            c.text(136, 188, "CTRL:AIM  +SPACE:FIRE");
+            c.text(136, 188, "CTRL:AIM  +CLICK:FIRE");
         }
         c.text(120, 212, "ARROWS:MOVE  SHIFT:RUN");
         c.text(80, 224, "Q:CAM H:HUD ESC:MENU F11:FULL");

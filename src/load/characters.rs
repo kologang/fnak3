@@ -1,12 +1,12 @@
-//! The characters, which come standing with their arms out: this walks them, runs
-//! them and works out how their arms hold the pistol.
+//! The characters, which come standing with their arms out: this makes them walk,
+//! run and jump, and works out how their arms hold the pistol.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use bevy::math::{DMat3, DVec3};
 
 use super::{resize, solid_texture, units, Glb, Prim};
-use crate::data::{Model, NUM_FRAMES, NUM_RUN_FRAMES};
+use crate::data::{Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RUN_FRAMES};
 
 const UPPER: f64 = 56.0; // length of an upper arm
 /// The PS1's axes: y down, z away
@@ -114,6 +114,96 @@ fn run_pose(rest: &[DVec3], t: f64) -> Vec<DVec3> {
     posed
 }
 
+/// A moment of a jump. Angles are in degrees, and pairs are the left side and the
+/// right.
+struct Key {
+    /// which of the jump's frames this is
+    at: f64,
+    /// thighs forwards
+    hip: [f64; 2],
+    /// shins back
+    knee: [f64; 2],
+    /// toes down, from level
+    toe: [f64; 2],
+    /// arms forwards, from hanging
+    arm: [f64; 2],
+    elbow: f64,
+    /// arms down from the T-pose
+    lower: f64,
+    /// the back, forwards
+    lean: f64,
+    /// 1 = standing on the lowest foot, 0 = hips where they are when standing
+    ground: f64,
+}
+
+/// On the spot: crouch, spring up off both feet with the arms swung up, land in a
+/// crouch and stand
+#[rustfmt::skip]
+const JUMP: [Key; 7] = [
+    Key { at: 0.0, hip: [0.0; 2], knee: [0.0; 2], toe: [0.0; 2], arm: [0.0; 2], elbow: 0.0, lower: 78.0, lean: 0.0, ground: 1.0 },
+    Key { at: 5.5, hip: [52.0; 2], knee: [92.0; 2], toe: [0.0; 2], arm: [-50.0; 2], elbow: 15.0, lower: 74.0, lean: 32.0, ground: 1.0 },
+    Key { at: 8.0, hip: [2.0; 2], knee: [6.0; 2], toe: [38.0; 2], arm: [95.0; 2], elbow: 20.0, lower: 74.0, lean: 2.0, ground: 1.0 },
+    Key { at: 12.0, hip: [42.0, 30.0], knee: [70.0, 62.0], toe: [30.0; 2], arm: [125.0; 2], elbow: 30.0, lower: 68.0, lean: 8.0, ground: 0.0 },
+    Key { at: 16.0, hip: [18.0; 2], knee: [22.0; 2], toe: [12.0; 2], arm: [45.0; 2], elbow: 30.0, lower: 58.0, lean: 8.0, ground: 1.0 },
+    Key { at: 19.0, hip: [55.0; 2], knee: [95.0; 2], toe: [0.0; 2], arm: [15.0; 2], elbow: 30.0, lower: 60.0, lean: 36.0, ground: 1.0 },
+    Key { at: 24.0, hip: [0.0; 2], knee: [0.0; 2], toe: [0.0; 2], arm: [0.0; 2], elbow: 0.0, lower: 78.0, lean: 0.0, ground: 1.0 },
+];
+
+/// On the move: push off one leg, stretch out in the air, come down on the other
+/// leg and run on
+#[rustfmt::skip]
+const LEAP: [Key; 6] = [
+    Key { at: 0.0, hip: [15.0, 5.0], knee: [45.0, 25.0], toe: [10.0, 0.0], arm: [-20.0, 25.0], elbow: 70.0, lower: 76.0, lean: 14.0, ground: 1.0 },
+    Key { at: 8.0, hip: [65.0, -30.0], knee: [75.0, 8.0], toe: [10.0, 45.0], arm: [-45.0, 60.0], elbow: 75.0, lower: 72.0, lean: 16.0, ground: 1.0 },
+    Key { at: 12.0, hip: [74.0, -40.0], knee: [38.0, 42.0], toe: [-10.0, 75.0], arm: [-55.0, 80.0], elbow: 50.0, lower: 56.0, lean: 14.0, ground: 0.0 },
+    Key { at: 16.0, hip: [36.0, -12.0], knee: [12.0, 62.0], toe: [-8.0, 60.0], arm: [-15.0, 35.0], elbow: 55.0, lower: 60.0, lean: 10.0, ground: 1.0 },
+    Key { at: 20.0, hip: [44.0, 15.0], knee: [66.0, 85.0], toe: [0.0, 55.0], arm: [15.0, -5.0], elbow: 70.0, lower: 68.0, lean: 28.0, ground: 1.0 },
+    Key { at: 24.0, hip: [-8.0, 40.0], knee: [18.0, 65.0], toe: [10.0, 15.0], arm: [35.0, -25.0], elbow: 80.0, lower: 76.0, lean: 14.0, ground: 1.0 },
+];
+
+fn jump_pose(rest: &[DVec3], keys: &[Key], at: f64) -> Vec<DVec3> {
+    let rad = f64::to_radians;
+    let next = keys.iter().position(|k| k.at > at).unwrap_or(keys.len() - 1);
+    let (a, b) = (&keys[next - 1], &keys[next]);
+    let t = clamp((at - a.at) / (b.at - a.at));
+    let t = t * t * (3.0 - 2.0 * t);
+    let mix = |a: f64, b: f64| a + (b - a) * t;
+
+    let mut posed: Vec<DVec3> = rest
+        .iter()
+        .map(|&p| {
+            let mut q = p;
+            for (i, side) in [1.0, -1.0].into_iter().enumerate() {
+                let (leg, knee) = leg_weights(p, side);
+                let hip_turn = mix(a.hip[i], b.hip[i]);
+                let knee_turn = mix(a.knee[i], b.knee[i]);
+                // the foot first, making up for what the leg will turn it
+                let foot = knee * clamp((30.0 - p.y) / 12.0);
+                let toe = mix(a.toe[i], b.toe[i]) - (knee_turn - hip_turn);
+                q = rot(q, 0, foot * rad(toe), DVec3::new(0.0, 24.0, 0.0));
+                q = rot(q, 0, knee * rad(knee_turn), DVec3::new(0.0, 95.0, 0.0));
+                q = rot(q, 0, -leg * rad(hip_turn), DVec3::new(0.0, 185.0, 0.0));
+
+                let arm = if p.x * side > 0.0 { arm_weight(p) } else { 0.0 };
+                let fore = arm * clamp((p.x.abs() - 90.0) / 16.0);
+                let shoulder = DVec3::new(side * 42.0, 315.0, 0.0);
+                let lower = rad(mix(a.lower, b.lower));
+                q = rot(q, 2, -side * arm * lower, shoulder);
+                let elbow = DVec3::new(side * (42.0 + UPPER * lower.cos()), 315.0 - UPPER * lower.sin(), 0.0);
+                q = rot(q, 0, -fore * rad(mix(a.elbow, b.elbow)), elbow);
+                q = rot(q, 0, -arm * rad(mix(a.arm[i], b.arm[i])), shoulder);
+            }
+            rot(q, 0, clamp((p.y - 175.0) / 50.0) * rad(mix(a.lean, b.lean)), DVec3::new(0.0, 185.0, 0.0))
+        })
+        .collect();
+    let ground = mix(a.ground, b.ground);
+    let standing = grounded(rest, posed.clone());
+    for (q, on_floor) in posed.iter_mut().zip(standing) {
+        *q = q.lerp(on_floor, ground);
+    }
+    posed
+}
+
 /// Axes with x along "u" and y as close to up as that allows
 fn frame_of(u: DVec3) -> DMat3 {
     let up = (DVec3::Y - u * u.y).normalize();
@@ -201,6 +291,9 @@ fn character(glb: &Glb, prim: &Prim) -> Model {
     let mut frames = vec![walk_pose(&rest, 0.0, false)];
     frames.extend((0..NUM_FRAMES - 1).map(|k| walk_pose(&rest, k as f64 * TAU / 16.0, true)));
     frames.extend((0..NUM_RUN_FRAMES).map(|k| run_pose(&rest, k as f64 * TAU / 8.0)));
+    for keys in [&JUMP[..], &LEAP[..]] {
+        frames.extend((0..NUM_JUMP_FRAMES).map(|k| jump_pose(&rest, keys, k as f64)));
+    }
 
     // holding the pistol (the character's right hand is at -x)
     let right: Vec<usize> =

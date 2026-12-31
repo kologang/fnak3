@@ -21,18 +21,21 @@ Ubuntu, Bevy needs these to build:
 |---------------------|--------------|------------------------|
 | Walk and turn       | D-pad        | Arrows or WASD         |
 | Run                 | Square / X   | Shift                  |
-| Select, fire        | Cross / A    | Space (or left click)  |
-| Open the gate       | Cross / A    | E or Space             |
+| Jump or leap        | Circle / B   | Space                  |
+| Select in menus     | Cross / A    | Space or Enter         |
+| Fire while aiming   | Cross / A    | Left click or Enter    |
+| Open the gate       | Cross / A    | E                      |
 | Inventory           | Triangle / Y | Tab                    |
 | Aim                 | R2 / RT      | Ctrl (or right click)  |
 | Quick camera        | L1 / LB      | Q                      |
 | Coordinates and FPS | Select       | H                      |
-| Back / main menu    | Circle / B   | Esc or Backspace       |
+| Main menu, in game  | Start        | Esc or Backspace       |
+| Back, close items   | Circle / B   | Esc or Backspace       |
 | Join or leave (P2)  | Start        | -                      |
-| Full screen         | -            | F11                    |
+| Full screen or not  | -            | F11                    |
 
 The first gamepad is player 1 and the second is player 2, so split screen needs
-two gamepads. The keyboard always controls player 1.
+two gamepads. The game starts in full screen. The keyboard always controls player 1.
 
 The button names on screen follow what player 1 pressed last: keyboard or
 mouse, or gamepad.

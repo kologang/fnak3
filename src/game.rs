@@ -21,6 +21,8 @@ pub const L1: u16 = 1 << 9;
 pub const SELECT: u16 = 1 << 10;
 pub const START: u16 = 1 << 11;
 pub const USE: u16 = 1 << 12; // E on the keyboard: only opens the gate
+pub const JUMP: u16 = 1 << 13; // Space: jumps in the world, and selects elsewhere
+pub const BACK: u16 = 1 << 14; // Esc: to the main menu from the world, and back elsewhere
 
 pub const DT: i32 = 2; // 60ths of a second per tick
 const RATE: i32 = 60;
@@ -33,6 +35,14 @@ const SIGHT_RISE: i32 = 110; // and how much higher it sits
 const BODY: i32 = 30; // how far the player stays from walls
 const BLOCKED: i32 = -128;
 const FIRE_DELAY: i32 = 20;
+// Jumps: ticks until the feet leave the floor and ticks of landing, on the spot
+// and leaping; and upward speeds, in sixteenths of a unit per tick
+const TAKE_OFF: [i32; 2] = [12, 4];
+const LANDING: [i32; 2] = [18, 14];
+const JUMP_SPEED: i32 = 220;
+const WALK_LEAP: (i32, i32) = (185, 13); // up, forwards
+const RUN_LEAP: (i32, i32) = (200, 22);
+const TALL: i32 = 400; // the characters
 const GATE_MOVE: i32 = 90; // ticks to slide open or shut (1.5 s)
 const GATE_WAIT: i32 = 3; // seconds it stays open
 
@@ -66,6 +76,37 @@ pub enum Gate {
     Closing,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum JumpStage {
+    TakeOff,
+    Air,
+    Landing,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Jump {
+    /// forwards, from a walk or a run, rather than on the spot
+    leap: bool,
+    stage: JumpStage,
+    time: i32, // in this stage
+    up: i32,   // speed the jump starts with
+    speed: i32,
+}
+
+impl Jump {
+    /// How far through its frames the animation is, in 256ths of one
+    fn progress(&self, fall_speed: i32) -> i32 {
+        const STAGE: i32 = 8 * 256;
+        let part = |t: i32, of: i32| (t * STAGE / of).clamp(0, STAGE);
+        match self.stage {
+            JumpStage::TakeOff => part(self.time, TAKE_OFF[self.leap as usize]),
+            // (after a long drop: ready to land)
+            JumpStage::Air => STAGE + part(fall_speed + self.up, 2 * self.up),
+            JumpStage::Landing => 2 * STAGE + part(self.time, LANDING[self.leap as usize]),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Player {
     held: u16,
@@ -83,6 +124,8 @@ pub struct Player {
     pub height: i32, // the floor underfoot
     pub py: i32,     // where the feet are
     fall_speed: i32,
+    jump: Option<Jump>,
+    ease: i32, // ticks left of softening the change to another animation
     pub inventory: bool,
     pub equipped: bool,
     pub cock: i32,
@@ -210,6 +253,15 @@ impl Game {
         !self.in_gate(x, z) && self.floor_from(x, z, height) != BLOCKED
     }
 
+    /// The floor under (x, z) for somebody in the air with their feet at "feet"
+    fn floor_below(&self, x: i32, z: i32, feet: i32) -> i32 {
+        let Some(list) = self.column_at(x, z) else { return BLOCKED };
+        match self.levels(list).filter(|l| l.0 <= feet + 1).last() {
+            Some((floor, ceiling)) if ceiling >= feet + 15 && !self.in_gate(x, z) => floor,
+            _ => BLOCKED,
+        }
+    }
+
     /// How far back the camera can go from the player before it hits a wall
     fn camera_room(&self, px: i32, pz: i32, height: i32, yaw: i32) -> i32 {
         let mut dist = 60;
@@ -250,6 +302,8 @@ impl Game {
         p.cam_yaw = 1024;
         p.anim = 0;
         p.fall_speed = 0;
+        p.jump = None;
+        p.ease = 0;
         p.frame = 0;
         p.sprint = false;
         p.falling = false;
@@ -387,7 +441,7 @@ impl Game {
         let mut walk = (held & UP != 0) as i32 - (held & DOWN != 0) as i32;
 
         // Holding aim raises the pistol: no running, only careful steps
-        let aiming = p.equipped && held & R2 != 0 && p.cock >= COCK_TIME;
+        let aiming = p.equipped && held & R2 != 0 && p.cock >= COCK_TIME && p.jump.is_none();
         p.frame = 0; // standing
         p.sprint = walk > 0 && held & SQUARE != 0 && !aiming;
 
@@ -400,10 +454,27 @@ impl Game {
             p.sprint = false;
         }
 
+        // Jump on the spot, or leap when moving forwards
+        if hit & JUMP != 0 && p.jump.is_none() && p.fall_speed == 0 && !cocking && !aiming {
+            let (up, speed) = match (walk > 0, p.sprint) {
+                (false, _) => (JUMP_SPEED, 0),
+                (true, false) => WALK_LEAP,
+                (true, true) => RUN_LEAP,
+            };
+            p.jump = Some(Jump { leap: walk > 0, stage: JumpStage::TakeOff, time: 0, up, speed });
+            p.ease = 3;
+        }
+        if p.jump.is_some() {
+            turn = 0;
+            walk = 0;
+            p.sprint = false;
+            self.advance_jump(&mut p, held & UP != 0, dead, dt);
+        }
+
         p.yaw = (p.yaw + turn * 32 * dt) & 4095;
 
         // No walking in mid air
-        p.falling = p.fall_speed > 0;
+        p.falling = p.fall_speed > 0 && p.jump.is_none();
         if p.falling {
             walk = 0;
             p.sprint = false;
@@ -484,9 +555,31 @@ impl Game {
         // Small steps are taken at once, bigger drops fall with gravity
         let height_unit = self.data.map.height_unit;
         let ground_y = -p.height * height_unit;
-        if p.fall_speed == 0 && ground_y - p.py <= 5 * height_unit {
+        if let Some(jump) = p.jump.as_mut().filter(|j| j.stage == JumpStage::Air) {
+            for _ in 0..dt {
+                p.fall_speed += 10;
+                p.py += p.fall_speed >> 4;
+            }
+            // bump the head (but never go through the floor under a low ceiling)
+            let ceiling = self.column_at(p.px, p.pz).and_then(|list| {
+                self.levels(list).find(|l| l.0 == p.height && l.1 != 127).map(|l| l.1 * height_unit)
+            });
+            if let Some(ceiling) = ceiling {
+                let highest = (TALL - ceiling).min(ground_y);
+                if p.py < highest {
+                    p.py = highest;
+                    p.fall_speed = p.fall_speed.max(0);
+                }
+            }
+            if p.fall_speed > 0 && p.py >= ground_y {
+                p.py = ground_y;
+                p.fall_speed = 0;
+                (jump.stage, jump.time) = (JumpStage::Landing, 0);
+            }
+        } else if p.fall_speed == 0 && ground_y - p.py <= 5 * height_unit {
             p.py = ground_y;
         } else {
+            p.jump = None; // (landed on an edge, and slipped off)
             for _ in 0..dt {
                 p.fall_speed += 10;
                 p.py += p.fall_speed >> 4;
@@ -520,13 +613,15 @@ impl Game {
         // Ease up and down stairs, and move in quickly near walls. After a drop
         // the camera stays up until it is past the ledge
         let level = -p.cam_level * height_unit;
-        p.cam_h += (level.min(p.py) - p.cam_h) / 4;
+        // (and only half as high as a jump)
+        let follow = if p.jump.is_some() { (level + p.py) / 2 } else { p.py };
+        p.cam_h += (level.min(follow) - p.cam_h) / 4;
         let room_floor = p.cam_level.max(p.height);
         let room = self.camera_room(p.px, p.pz, room_floor, p.cam_yaw);
         p.cam_dist += (room - p.cam_dist) / if room < p.cam_dist { 2 } else { 8 };
 
         // Holding aim brings the camera in behind the pistol
-        let sighting = p.equipped && held & R2 != 0 && !cocking && !p.falling;
+        let sighting = p.equipped && held & R2 != 0 && !cocking && !p.falling && p.jump.is_none();
         if sighting {
             p.look = (p.look + 28 * dt).min(256);
         } else {
@@ -591,7 +686,7 @@ impl Game {
             if under == BLOCKED || under < p.height || under - p.height > 40 { p.height } else { under };
         p.view = (2048 - orbit) & 4095;
 
-        if hit & TRIANGLE != 0 && !cocking && !p.falling && self.round_time.is_none() {
+        if hit & TRIANGLE != 0 && !cocking && !p.falling && p.jump.is_none() && self.round_time.is_none() {
             p.inventory = true;
             p.spin = 3072;
         }
@@ -599,6 +694,65 @@ impl Game {
             p.show_info = !p.show_info; // first player only
         }
         self.players[index] = p;
+    }
+
+    /// The stages of a jump, and the way it goes across the floor
+    fn advance_jump(&self, p: &mut Player, onwards: bool, dead: bool, dt: i32) {
+        let Some(mut jump) = p.jump else { return };
+        jump.time += dt;
+        if dead {
+            jump.speed = 0;
+        }
+        match jump.stage {
+            JumpStage::TakeOff if jump.time >= TAKE_OFF[jump.leap as usize] => {
+                (jump.stage, jump.time) = (JumpStage::Air, 0);
+                p.fall_speed = -jump.up;
+            }
+            JumpStage::Landing => {
+                if !onwards {
+                    jump.speed = (jump.speed - 2 * dt).max(0);
+                }
+                if jump.time >= LANDING[jump.leap as usize] {
+                    p.jump = None;
+                    p.ease = 3;
+                    return;
+                }
+            }
+            _ => {}
+        }
+        p.jump = Some(jump);
+        if dead && jump.stage != JumpStage::Air {
+            p.jump = None;
+            return;
+        }
+
+        // One axis at a time, as when walking
+        let feet = (-p.py).div_euclid(self.data.map.height_unit);
+        let floor = |x: i32, z: i32, height: i32| {
+            if jump.stage == JumpStage::Air {
+                self.floor_below(x, z, feet)
+            } else if self.in_gate(x, z) {
+                BLOCKED
+            } else {
+                self.floor_from(x, z, height)
+            }
+        };
+        let nx = p.fx - isin(p.yaw) * jump.speed * dt;
+        let nz = p.fz - icos(p.yaw) * jump.speed * dt;
+        let reach_x = (nx - p.fx).signum() * BODY;
+        let reach_z = (nz - p.fz).signum() * BODY;
+        let under = floor(nx >> 12, p.pz, p.height);
+        if under != BLOCKED && floor((nx >> 12) + reach_x, p.pz, p.height) != BLOCKED {
+            p.fx = nx;
+            p.px = nx >> 12;
+            p.height = under;
+        }
+        let under = floor(p.px, nz >> 12, p.height);
+        if under != BLOCKED && floor(p.px, (nz >> 12) + reach_z, p.height) != BLOCKED {
+            p.fz = nz;
+            p.pz = nz >> 12;
+            p.height = under;
+        }
     }
 
     /// Move the gate along
@@ -651,13 +805,15 @@ impl Game {
     fn pose_player(&mut self, index: usize) {
         let p = &self.players[index];
         let death = (p.hearts <= 0).then(|| (self.round_time.unwrap_or(0), p.fall_dir));
-        self.poses[index] = pose::pose(
+        let jump = p.jump.filter(|_| p.hearts > 0).map(|j| (j.leap, j.progress(p.fall_speed)));
+        let mut posed = pose::pose(
             &self.data,
             &PoseInput {
                 model: p.model,
                 frame: p.frame,
                 sprint: p.sprint,
                 anim: p.anim,
+                jump,
                 equipped: p.equipped,
                 cock: p.cock,
                 aim: p.aim,
@@ -665,6 +821,11 @@ impl Game {
                 death,
             },
         );
+        if p.ease > 0 {
+            posed.ease_from(&self.poses[index]);
+            self.players[index].ease -= 1;
+        }
+        self.poses[index] = posed;
     }
 
     /// How solid the "won" or "lost" title is, 0-255
@@ -694,6 +855,20 @@ impl Game {
             self.players[i].held = held[i];
             self.players[i].hit = held[i] & !self.previous[i];
             self.previous[i] = held[i];
+
+            // Some buttons do other things in the world than in menus
+            let world = self.state == State::Play && !self.players[i].inventory && !self.players[i].choosing;
+            let swap = |hit: u16, from: u16, to: u16| if hit & from != 0 { hit & !from | to } else { hit };
+            let mut hit = self.players[i].hit;
+            if world {
+                hit = swap(hit, CIRCLE, JUMP);
+                if i == 0 {
+                    hit = swap(hit, START, BACK); // (the second player's joins and leaves)
+                }
+            } else {
+                hit = swap(swap(hit, JUMP, CROSS), BACK, CIRCLE);
+            }
+            self.players[i].hit = hit;
         }
         let hit = self.players[0].hit;
         let models = self.data.models.len();
@@ -806,7 +981,7 @@ impl Game {
         }
 
         let split = self.players[1].active;
-        let quit = hit & CIRCLE != 0 && !self.players[0].inventory;
+        let quit = hit & BACK != 0;
 
         // Alone, the world is paused while the inventory is open
         if split || !self.players[0].inventory {
@@ -931,6 +1106,71 @@ mod tests {
         assert!(beyond > 1000, "only {beyond}");
         // which one still cannot walk into
         assert!(!g.can_step(edge + 100, g.players[0].pz, 0));
+    }
+
+    #[test]
+    fn start_goes_to_the_menu_and_circle_does_not() {
+        let mut g = playing();
+        press(&mut g, 0, CIRCLE);
+        assert!(g.state == State::Play);
+        hold(&mut g, 60, [0, 0]);
+        press(&mut g, 0, TRIANGLE);
+        assert!(g.players[0].inventory);
+        press(&mut g, 0, START);
+        assert!(g.state == State::Play && g.players[0].inventory);
+        press(&mut g, 0, CIRCLE);
+        assert!(!g.players[0].inventory && g.players[0].jump.is_none());
+        press(&mut g, 0, START);
+        assert!(g.state == State::Menu);
+        // on the keyboard: Space selects here, without a jump to start with
+        press(&mut g, 0, JUMP);
+        press(&mut g, 0, JUMP);
+        assert!(g.state == State::Play && g.players[0].jump.is_none());
+        press(&mut g, 0, BACK);
+        assert!(g.state == State::Menu);
+    }
+
+    /// Jump with "held" down: how high and how far it goes
+    fn jump(g: &mut Game, held: u16) -> (i32, i32) {
+        let (x, z) = (g.players[0].px, g.players[0].pz);
+        g.tick([held | CIRCLE, 0]);
+        let mut top = 0;
+        for _ in 0..100 {
+            if g.players[0].jump.is_none() {
+                break;
+            }
+            top = top.max(-g.players[0].py);
+            g.tick([held, 0]);
+        }
+        let p = &g.players[0];
+        assert!(p.jump.is_none() && p.py == 0 && p.fall_speed == 0, "never landed");
+        (top, isqrt((p.px - x).pow(2) + (p.pz - z).pow(2)))
+    }
+
+    #[test]
+    fn jumps_and_leaps() {
+        // turned round, along the road, with room ahead
+        let mut g = playing();
+        hold(&mut g, 16, [RIGHT, 0]);
+        let (up, along) = jump(&mut g, 0);
+        assert!((100..200).contains(&up) && along == 0, "on the spot: {up} {along}");
+        g.tick([UP, 0]);
+        let (up, walked) = jump(&mut g, UP);
+        assert!((80..160).contains(&up) && walked > 400, "walking: {up} {walked}");
+        g.tick([UP | SQUARE, 0]);
+        let (up, ran) = jump(&mut g, UP | SQUARE);
+        assert!((100..180).contains(&up) && ran > walked + 200, "running: {up} {ran}");
+    }
+
+    #[test]
+    fn cannot_leap_through_the_closed_gate() {
+        let mut g = playing();
+        for _ in 0..12 {
+            g.tick([UP | SQUARE, 0]);
+            g.tick([UP | SQUARE | CIRCLE, 0]);
+            hold(&mut g, 45, [UP | SQUARE, 0]);
+        }
+        assert!(g.players[0].px > g.data.map.gate_x1, "jumped through the gate");
     }
 
     #[test]
