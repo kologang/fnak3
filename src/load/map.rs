@@ -1,10 +1,10 @@
-//! The map: what is drawn, the sliding gate, trees as crossed cutouts, and the
-//! grid of floors that says where one can walk.
+//! The map: what is drawn, the sliding gate, the scenery around it, and the grid
+//! of floors that says where one can walk.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use bevy::math::{DVec2, DVec3};
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
 
 use super::{fifteen_bit, resize, Glb, Prim};
 use crate::data::{Map, MapTri, Texture};
@@ -15,12 +15,14 @@ const X0: f64 = -95.0;
 const X1: f64 = 110.0;
 const Z0: f64 = -45.0;
 const Z1: f64 = 78.0;
+const VIEW: f64 = 40.0; // how far beyond it things are still drawn
 const SPAWN: (f64, f64) = (105.0, 16.0);
 const CELL: f64 = 0.4; // of the collision grid
 const BODY_HEIGHT: f64 = 1.5;
 const OPEN: f64 = 1e9;
 const TREES: [&str; 5] = ["BarkDecidious", "Trees_04", "Trees_05", "Trees", "Trees_01"];
-const SKIP: [&str; 7] = [
+/// Only for show: one walks through these
+const SCENERY: [&str; 7] = [
     "Background",
     "Background_01",
     "GrassTall",
@@ -41,22 +43,25 @@ fn inside(c: DVec3) -> bool {
     X0 < c.x && c.x < X1 && Z0 < c.z && c.z < Z1
 }
 
+/// Near enough to the playable area to be seen from it
+fn visible(lo: DVec3, hi: DVec3) -> bool {
+    hi.x > X0 - VIEW && lo.x < X1 + VIEW && hi.z > Z0 - VIEW && lo.z < Z1 + VIEW
+}
+
 fn bounds<'a>(points: impl Iterator<Item = &'a DVec3>) -> (DVec3, DVec3) {
     points.fold((DVec3::MAX, DVec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)))
 }
 
-/// Cut into small pieces, keeping those within the playable area
+/// Cut into small pieces, keeping those that can be seen
 fn split(t: Tri, out: &mut Vec<Tri>) {
     let (lo, hi) = bounds(t.v.iter());
-    if !(hi.x > X0 && lo.x < X1 && hi.z > Z0 && lo.z < Z1) {
+    if !visible(lo, hi) {
         return;
     }
     let edge = |i: usize| t.v[i].distance(t.v[(i + 1) % 3]);
     let longest = (1..3).fold(0, |best, i| if edge(i) > edge(best) { i } else { best });
     if edge(longest) <= 8.0 {
-        if inside((t.v[0] + t.v[1] + t.v[2]) / 3.0) {
-            out.push(t);
-        }
+        out.push(t);
         return;
     }
     let (a, b, c) = (longest, (longest + 1) % 3, (longest + 2) % 3);
@@ -64,53 +69,6 @@ fn split(t: Tri, out: &mut Vec<Tri>) {
     let mu = (t.u[a] + t.u[b]) / 2.0;
     split(Tri { v: [t.v[a], mv, t.v[c]], u: [t.u[a], mu, t.u[c]], ..t }, out);
     split(Tri { v: [mv, t.v[b], t.v[c]], u: [mu, t.u[b], t.u[c]], ..t }, out);
-}
-
-/// Draw a tree side on, to stand in for all of them
-fn render_tree(glb: &Glb, parts: &[&Prim], lo: DVec3, hi: DVec3) -> RgbaImage {
-    const N: i32 = 64;
-    let n = N as f64;
-    let mut image = RgbaImage::new(N as u32, N as u32);
-    let mut depth = vec![-1e9; (N * N) as usize];
-    let mut textures = HashMap::new();
-    for part in parts {
-        let texture = textures.entry(part.material).or_insert_with(|| resize(&glb.image(part.material), 128));
-        for t in &part.tris {
-            let v = t.map(|i| part.pos[i]);
-            let x = v.map(|p| (p.x - lo.x) / (hi.x - lo.x) * n);
-            let y = v.map(|p| (hi.y - p.y) / (hi.y - lo.y) * n);
-            let den = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2]);
-            if den.abs() < 1e-6 {
-                continue;
-            }
-            let range = |c: [f64; 3]| {
-                let low = c[0].min(c[1]).min(c[2]) as i32;
-                let high = c[0].max(c[1]).max(c[2]) as i32;
-                low.max(0)..(high + 1).min(N)
-            };
-            for py in range(y) {
-                for px in range(x) {
-                    let (cx, cy) = (px as f64 + 0.5, py as f64 + 0.5);
-                    let a = ((y[1] - y[2]) * (cx - x[2]) + (x[2] - x[1]) * (cy - y[2])) / den;
-                    let b = ((y[2] - y[0]) * (cx - x[2]) + (x[0] - x[2]) * (cy - y[2])) / den;
-                    let c = 1.0 - a - b;
-                    if a < 0.0 || b < 0.0 || c < 0.0 {
-                        continue;
-                    }
-                    let uv = part.uv[t[0]] * a + part.uv[t[1]] * b + part.uv[t[2]] * c;
-                    let at = |c: f64| (c.rem_euclid(1.0) * 128.0) as u32 % 128;
-                    let colour: Rgba<u8> = *texture.get_pixel(at(uv.x), at(uv.y));
-                    let d = a * v[0].z + b * v[1].z + c * v[2].z;
-                    let slot = (py * N + px) as usize;
-                    if colour[3] > 127 && d > depth[slot] {
-                        depth[slot] = d;
-                        image.put_pixel(px as u32, py as u32, colour);
-                    }
-                }
-            }
-        }
-    }
-    image
 }
 
 /// Some plants' pictures have no see-through pixels, only a black background:
@@ -126,12 +84,12 @@ fn cut_out_black(image: &mut RgbaImage) {
     }
 }
 
-/// 64x64 in the PS1's colours, with its see-through pixels
-fn map_texture(image: &RgbaImage) -> Texture {
-    let rgba = resize(image, 64)
+/// In the PS1's colours, with its see-through pixels: those under "cutoff"
+fn map_texture(image: &RgbaImage, size: u32, cutoff: u8) -> Texture {
+    let rgba = resize(image, size)
         .pixels()
         .flat_map(|p| {
-            if p[3] < 128 {
+            if p[3] < cutoff {
                 return [0; 4];
             }
             let c = [0, 1, 2].map(|k| fifteen_bit(p[k]));
@@ -139,7 +97,7 @@ fn map_texture(image: &RgbaImage) -> Texture {
             [c[0], c[1], c[2], 255]
         })
         .collect();
-    Texture { size: 64, rgba }
+    Texture { size, rgba }
 }
 
 /// Places where a person fits in one square of the grid, each a floor and a
@@ -313,11 +271,12 @@ pub fn load(glb: &Glb) -> Map {
             twin.extend(prim.pos.iter().copied());
         }
         let n = name(material);
-        if SKIP.contains(&n.as_str()) {
-            continue;
-        }
-        if TREES.contains(&n.as_str()) {
+        let tree = TREES.contains(&n.as_str());
+        if tree {
             trees.push(prim);
+        }
+        if tree || SCENERY.contains(&n.as_str()) {
+            tris.extend(each);
             continue;
         }
         for t in each {
@@ -333,7 +292,7 @@ pub fn load(glb: &Glb) -> Map {
         }
     }
 
-    // Trees: group the parts that stand on the same spot
+    // One bumps into trees' trunks: group the parts that stand on the same spot
     let middle = |p: &Prim| {
         let (lo, hi) = bounds(p.pos.iter());
         (lo + hi) / 2.0
@@ -346,44 +305,13 @@ pub fn load(glb: &Glb) -> Map {
             None => groups.push((c, vec![part])),
         }
     }
-    let size = |parts: &[&Prim]| parts.iter().map(|p| p.tris.len()).sum::<usize>();
-    let sample = groups
-        .iter()
-        .fold(None::<&Vec<&Prim>>, |best, g| match best {
-            Some(b) if size(b) >= size(&g.1) => Some(b),
-            _ => Some(&g.1),
-        })
-        .expect("a tree");
     let box_of = |parts: &[&Prim]| bounds(parts.iter().flat_map(|p| p.pos.iter()));
-    let tree_material = glb.doc.materials().len(); // one past the model's own
-    let (lo, hi) = box_of(sample);
-    let tree_image = render_tree(glb, sample, lo, hi);
-
     let mut trunks = Vec::new();
     for (c, parts) in &groups {
         let (lo, hi) = box_of(parts);
-        if !inside(*c) || hi.y - lo.y < 2.0 {
-            continue;
+        if inside(*c) && hi.y - lo.y >= 2.0 {
+            trunks.push(*c);
         }
-        let w = (hi.x - lo.x).max(hi.z - lo.z) / 2.0;
-        for (dx, dz) in [(w, 0.0), (0.0, w)] {
-            let a = DVec3::new(c.x - dx, lo.y, c.z - dz);
-            let b = DVec3::new(c.x + dx, lo.y, c.z + dz);
-            let h = DVec3::new(0.0, hi.y - lo.y, 0.0);
-            let (low, high) = (0.02, 0.98);
-            let uv = DVec2::new;
-            drawn.push(Tri {
-                v: [a, b, b + h],
-                u: [uv(low, high), uv(high, high), uv(high, low)],
-                material: tree_material,
-            });
-            drawn.push(Tri {
-                v: [a, b + h, a + h],
-                u: [uv(low, high), uv(high, low), uv(low, low)],
-                material: tree_material,
-            });
-        }
-        trunks.push(*c);
     }
 
     let mut moving = Vec::new();
@@ -393,24 +321,31 @@ pub fn load(glb: &Glb) -> Map {
 
     let used: BTreeSet<usize> = drawn.iter().chain(&moving).map(|t| t.material).collect();
     let used: Vec<usize> = used.into_iter().collect();
-    let plant = |m: usize| m != tree_material && name(m).starts_with("NaturePlants");
-    let picture = |m: usize| {
-        if m == tree_material {
-            return tree_image.clone();
-        }
-        let mut image = glb.image(m);
-        if plant(m) {
-            cut_out_black(&mut image);
-        }
-        image
-    };
-    let textures = used.iter().map(|&m| map_texture(&picture(m))).collect();
-    let two_sided: Vec<bool> = used
+    let plant = |m: usize| name(m).starts_with("NaturePlants");
+    let scenery = |m: usize| TREES.contains(&name(m).as_str()) || SCENERY.contains(&name(m).as_str());
+    let textures = used
         .iter()
         .map(|&m| {
-            m == tree_material || plant(m) || glb.material(m).alpha_mode() == gltf::material::AlphaMode::Mask
+            let mut image = glb.image(m);
+            if plant(m) {
+                cut_out_black(&mut image);
+            }
+            // the leaves are finer than the walls, and the forest behind is wide
+            let size = match name(m) {
+                n if n.starts_with("Background") => 256,
+                _ if scenery(m) => 128,
+                _ => 64,
+            };
+            let cutoff = if scenery(m) { glb.material(m).alpha_cutoff().unwrap_or(0.5) } else { 0.5 };
+            map_texture(&image, size, (cutoff * 255.0) as u8 + 1)
         })
+        .collect::<Vec<_>>();
+    let two_sided: Vec<bool> = used
+        .iter()
+        .map(|&m| plant(m) || glb.material(m).alpha_mode() == gltf::material::AlphaMode::Mask)
         .collect();
+    let edges: Vec<Option<f64>> =
+        used.iter().zip(&textures).map(|(&m, t)| scenery(m).then_some(0.5 / t.size as f64)).collect();
 
     let grid = collision(&solid, &trunks);
     let ps = |v: DVec3| DVec3::new(v.x * S, -(v.y - grid.start) * S, -v.z * S);
@@ -426,10 +361,20 @@ pub fn load(glb: &Glb) -> Map {
         };
         // whole repeats of the texture do not matter: keep the numbers small
         let base = t.u[0].min(t.u[1]).min(t.u[2]).floor();
+        // Pictures that do not repeat stop half a pixel short of their edges, or the
+        // bottom of a tree would show again above its top
+        let mut u = t.u.map(|u| u - base);
+        if let Some(edge) = edges[tex] {
+            for k in 0..2 {
+                if u.iter().all(|u| u[k] <= 1.001) {
+                    u.iter_mut().for_each(|u| u[k] = u[k].clamp(edge, 1.0 - edge));
+                }
+            }
+        }
         let order = [0, 2, 1]; // clockwise on screen = front, as on the PS1
         MapTri {
             pos: order.map(|i| super::units(v[i])),
-            uv: order.map(|i| (t.u[i] - base).as_vec2().to_array()),
+            uv: order.map(|i| u[i].as_vec2().to_array()),
             tex,
             flags: two_sided[tex] as i32 * (ground as i32) + flat as i32 * 2 + terrain as i32 * 4,
         }

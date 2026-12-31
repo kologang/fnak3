@@ -26,10 +26,9 @@ use crate::pose::place_gun;
 pub const COLORS: [[u8; 3]; 3] = [[0, 0, 80], [60, 0, 0], [0, 50, 20]];
 const MODELS: usize = 5;
 const WORLD: usize = 0;
-// The PS1's fog darkens evenly on screen, from full light 2048 units short of the
-// far end. Bevy blends fog in linear light, so these are fitted to look alike:
-// (start, end) alone and in split screen
-const FOG: [(f32, f32); 2] = [(1450.0, 3150.0), (500.0, 2250.0)];
+// The fog, black: (start, end) alone and in split screen. The PS1's ended at 3150
+// and 2250, which hid the forest along the road.
+const FOG: [(f32, f32); 2] = [(1450.0, 7000.0), (1000.0, 6000.0)];
 
 /// A position in the PS1 game's units, in Bevy's space
 fn world(x: i32, y: i32, z: i32) -> Vec3 {

@@ -57,8 +57,8 @@ The background colour chosen in the options is saved in
 Replace a file in `assets/models` or `assets/sounds` and start the game again. The
 loader (`src/load`) still expects things about them:
 
-- `deathmatch.glb`: the gates are the objects `D_M` and `D_M.001`; trees and left
-  out scenery are told apart by material name; the playable area and spawn point
+- `deathmatch.glb`: the gates are the objects `D_M` and `D_M.001`; trees and
+  scenery one walks through are told apart by material name; the playable area and spawn point
   are set at the top of `map.rs`.
 - `psx_characters_pack.glb`: one mesh for each character, standing in a T-pose.
   The character select screen shows five.
@@ -73,5 +73,7 @@ porting by hand.
   level of detail (the whole map is drawn in full).
 - `bevy_psx`'s palette, colour quantising and dithering are off, to keep the PS1
   game's colours. They are set in `PsxSettings` in `src/main.rs`.
+- The tall grass, plants and forest around the map are there, the trees are the
+  model's own, and the fog is further away so that they show.
 - The muzzle flash is solid rather than added onto the picture.
 - The sliding gate has its twin next to it (`D_M.001`) complete.

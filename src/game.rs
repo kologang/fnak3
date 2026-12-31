@@ -922,6 +922,18 @@ mod tests {
     }
 
     #[test]
+    fn scenery_goes_on_beyond_the_walkable_map() {
+        let g = game();
+        let m = &g.data.map;
+        let edge = m.grid_x0 + ((m.grid_w as i64 * m.grid_cell_mm as i64) >> 4) as i32;
+        // cutouts, standing up: grass and trees across the road
+        let beyond = m.tris.iter().filter(|t| t.flags & 3 == 1 && t.pos.iter().all(|p| p[0] > edge)).count();
+        assert!(beyond > 1000, "only {beyond}");
+        // which one still cannot walk into
+        assert!(!g.can_step(edge + 100, g.players[0].pz, 0));
+    }
+
+    #[test]
     fn second_gate_is_there_and_solid() {
         let g = game();
         let m = &g.data.map;
