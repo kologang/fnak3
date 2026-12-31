@@ -1,0 +1,74 @@
+# fnak3
+
+The PS1 game (`~/code/ps1/game_claude`), ported to Bevy 0.20 and drawn through
+[`bevy_psx`](bevy_psx) at 320x240 with vertex snapping.
+
+## Running
+
+    cargo run
+
+The first build compiles all of Bevy and takes several minutes. On Debian or
+Ubuntu, Bevy needs these to build:
+
+    sudo apt install pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+
+## Controls
+
+| Action              | Gamepad      | Keyboard (player 1)    |
+|---------------------|--------------|------------------------|
+| Walk and turn       | D-pad        | Arrows or WASD         |
+| Run                 | Square / X   | Shift                  |
+| Select, fire        | Cross / A    | Space (or left click)  |
+| Open the gate       | Cross / A    | E or Space             |
+| Inventory           | Triangle / Y | Tab                    |
+| Aim                 | R2 / RT      | Ctrl (or right click)  |
+| Quick camera        | L1 / LB      | Q                      |
+| Coordinates and FPS | Select       | H                      |
+| Back / main menu    | Circle / B   | Esc or Backspace       |
+| Join or leave (P2)  | Start        | -                      |
+| Full screen         | -            | F11                    |
+
+The first gamepad is player 1 and the second is player 2, so split screen needs
+two gamepads. The keyboard always controls player 1.
+
+The button names on screen follow what player 1 pressed last: keyboard or
+mouse, or gamepad.
+
+The background colour chosen in the options is saved in
+`~/.config/fnak3/settings.txt`.
+
+## Layout
+
+- `src/game.rs`: rules, movement, collision, gate, shooting, rounds (no Bevy)
+- `src/pose.rs`: arm, pistol and death poses
+- `src/scene.rs`: cameras, meshes, materials, fog
+- `src/hud.rs`: text, hearts, menus
+- `src/main.rs`: app, input, sound
+- `src/load/`: builds the map, characters and pistol from the models
+- `assets/models`, `assets/sounds`: the game's files, read when it starts
+
+`cargo test` checks the gates, hits, round restart and sounds.
+
+## Changing the models
+
+Replace a file in `assets/models` or `assets/sounds` and start the game again. The
+loader (`src/load`) still expects things about them:
+
+- `deathmatch.glb`: the gates are the objects `D_M` and `D_M.001`; trees and left
+  out scenery are told apart by material name; the playable area and spawn point
+  are set at the top of `map.rs`.
+- `psx_characters_pack.glb`: one mesh for each character, standing in a T-pose.
+  The character select screen shows five.
+- `usp.glb`: the slide is found by how many triangles its pieces have.
+
+The models are the source now: changes to the PS1 game's code or converters need
+porting by hand.
+
+## Differences from the PS1 version
+
+- The picture is sharper: no affine texture warping, no 15-bit colour, and no
+  level of detail (the whole map is drawn in full).
+- `bevy_psx`'s palette, colour quantising and dithering are off, to keep the PS1
+  game's colours. They are set in `PsxSettings` in `src/main.rs`.
+- The muzzle flash is solid rather than added onto the picture.
+- The sliding gate has its twin next to it (`D_M.001`) complete.

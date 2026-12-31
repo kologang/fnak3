@@ -1,0 +1,91 @@
+//! The game's data, as `load` builds it from the models. All positions are in PS1
+//! units (229 per metre, y pointing down) and angles are 4096 to a turn.
+
+pub const UNITS: f32 = 229.0;
+pub const NUM_FRAMES: i32 = 17; // standing + 16 of walking
+pub const NUM_RUN_FRAMES: i32 = 8;
+
+pub type V3 = [i32; 3];
+
+pub struct MapTri {
+    pub pos: [V3; 3],
+    /// in whole textures
+    pub uv: [[f32; 2]; 3],
+    pub tex: usize,
+    /// 1 = two-sided, 2 = floor or ceiling, 4 = terrain
+    pub flags: i32,
+}
+
+pub struct Texture {
+    pub size: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub struct Model {
+    pub num_verts: usize,
+    /// NUM_FRAMES of standing and walking, then NUM_RUN_FRAMES of running
+    pub verts: Vec<V3>,
+    pub uvs: Vec<[i32; 2]>,
+    pub tris: Vec<[usize; 3]>,
+    pub tex: Texture,
+    // the arm poses for holding the pistol; the right arm's vertices come first
+    pub arm_verts: Vec<usize>,
+    pub arm_weights: Vec<i32>,
+    pub arm_right: usize,
+    pub arm_poses: Vec<V3>,
+    pub palm: Vec<usize>,
+    pub chest: usize,
+    pub grip: V3,
+}
+
+impl Model {
+    pub fn frame(&self, frame: usize) -> &[V3] {
+        &self.verts[frame * self.num_verts..(frame + 1) * self.num_verts]
+    }
+}
+
+pub struct Gun {
+    pub verts: Vec<V3>,
+    pub slide: Vec<bool>,
+    pub tris: Vec<[usize; 3]>,
+    pub uvs: Vec<[i32; 2]>,
+    pub tex: Texture,
+    pub muzzle_y: i32,
+    pub muzzle_z: i32,
+}
+
+pub struct Map {
+    pub tris: Vec<MapTri>,
+    pub gate: Vec<MapTri>,
+    pub textures: Vec<Texture>,
+    // collision: a grid of floor heights
+    pub span_rows: Vec<i32>,
+    pub span_runs: Vec<[i32; 2]>,
+    pub span_start: Vec<i32>,
+    pub spans: Vec<i32>,
+    pub grid_w: i32,
+    pub grid_h: i32,
+    pub grid_x0: i32,
+    pub grid_z0: i32,
+    pub grid_cell_mm: i32,
+    pub spawn_x: i32,
+    pub spawn_z: i32,
+    pub height_unit: i32,
+    pub gate_x0: i32,
+    pub gate_x1: i32,
+    pub gate_z0: i32,
+    pub gate_z1: i32,
+    pub gate_slide: i32,
+}
+
+pub struct GameData {
+    pub map: Map,
+    pub models: Vec<Model>,
+    pub gun: Gun,
+}
+
+impl GameData {
+    pub fn load() -> Self {
+        crate::load::game_data()
+    }
+}

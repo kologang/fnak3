@@ -1,0 +1,236 @@
+//! Posing the characters and the pistol: the same integer maths as the PS1
+//! version, which works on vertex positions.
+
+use crate::data::{GameData, Model, NUM_FRAMES, NUM_RUN_FRAMES, V3};
+use crate::math::{icos, isin, ramp};
+
+pub const COCK_TIME: i32 = 80; // ticks the whole drawing and cocking takes
+const LOW_PITCH: i32 = 820; // how far the arm hangs below aiming (72 degrees)
+const ARM_READY: usize = 0; // pistol drawn in close, other hand on the slide
+const ARM_PULLED: usize = 1; // slide pulled back
+const ARM_AIM: usize = 2; // arm straight out
+
+/// What a player looks like this tick
+#[derive(Default, Clone)]
+pub struct Pose {
+    pub body: Vec<V3>,
+    /// empty when no pistol is held
+    pub gun: Vec<V3>,
+    pub hand: V3,
+    pub pitch: i32,
+    pub firing: bool,
+}
+
+/// The parts of a player's state that decide the pose
+pub struct PoseInput {
+    pub model: usize,
+    pub frame: i32,
+    pub sprint: bool,
+    pub anim: i32,
+    pub equipped: bool,
+    pub cock: i32,
+    pub aim: i32,
+    pub fire_time: i32,
+    /// ticks since this player died, and which way they fall
+    pub death: Option<(i32, i32)>,
+}
+
+/// A blend of two frames, "mix" out of 256 of the way from the first
+fn blend_frames(model: &Model, from: i32, to: i32, mix: i32) -> Vec<V3> {
+    let a = model.frame(from as usize);
+    let b = model.frame(to as usize);
+    a.iter().zip(b).map(|(a, b)| std::array::from_fn(|k| a[k] + (((b[k] - a[k]) * mix) >> 8))).collect()
+}
+
+/// The pistol's vertices at a position, "scale" 0 = full stored size, 2 = hand
+/// sized. "back" is how far the slide is pulled, in stored units, and "pitch"
+/// how far the barrel points downwards.
+pub fn place_gun(data: &GameData, at: V3, scale: i32, back: i32, pitch: i32) -> Vec<V3> {
+    let (c, s) = (icos(pitch), isin(pitch));
+    let gun = &data.gun;
+    gun.verts
+        .iter()
+        .zip(&gun.slide)
+        .map(|(v, &slides)| {
+            let gy = v[1];
+            let gz = v[2] + if slides { back } else { 0 };
+            [
+                at[0] + (v[0] >> scale),
+                at[1] + (((gy * c - gz * s) >> 12) >> scale),
+                at[2] + (((gy * s + gz * c) >> 12) >> scale),
+            ]
+        })
+        .collect()
+}
+
+/// Put the pistol arm(s) into a pose. "t" is the time into the cocking animation
+/// (COCK_TIME or more: finished). Afterwards "aim" (0-256) raises the right arm
+/// from hanging to straight out, and "tilt" turns it for the swing of walking and
+/// the kick of a shot. Gives the place of the right hand, how far the barrel
+/// points down and how far the slide is back.
+fn hold_gun(model: &Model, blended: &mut [V3], t: i32, aim: i32, tilt: i32) -> (V3, i32, i32) {
+    let still = model.frame(0);
+    // The arms move with the chest, which leans and bobs while running
+    let chest: V3 = std::array::from_fn(|k| blended[model.chest][k] - still[model.chest][k]);
+    let [dx, dy, dz] = chest;
+
+    let cocking = t < COCK_TIME;
+    let down = if cocking { 0 } else { 256 - aim };
+    let angle = if cocking { 0 } else { ((LOW_PITCH * down) >> 8) + tilt };
+    let (c, s) = (icos(angle), isin(angle));
+    // the right shoulder
+    let (sy, sz) = (-315 + dy, dz);
+
+    // Once cocked only the right arm is posed
+    let total = model.arm_verts.len();
+    let count = if cocking { total } else { model.arm_right };
+
+    for i in 0..count {
+        let left = i >= model.arm_right;
+        let (from, to, mix, amount);
+        if t < 32 {
+            // bring both hands together
+            (from, to, mix, amount) = (ARM_READY, ARM_READY, 0, ramp(t, 0, 24));
+        } else if t < 52 {
+            // pull the slide
+            (from, to, mix, amount) = (ARM_READY, ARM_PULLED, ramp(t, 32, 44), 256);
+        } else if left {
+            // let go: the left arm drops back
+            (from, to, mix, amount) = (ARM_PULLED, ARM_PULLED, 0, 256 - ramp(t, 52, 72));
+        } else {
+            // push the pistol out straight
+            (from, to, mix, amount) = (ARM_READY, ARM_AIM, ramp(t, 54, COCK_TIME), 256);
+        }
+
+        let a = model.arm_poses[from * total + i];
+        let b = model.arm_poses[to * total + i];
+        let weight = (model.arm_weights[i] * amount) >> 8;
+        let v = &mut blended[model.arm_verts[i]];
+        let mut x = a[0] + (((b[0] - a[0]) * mix) >> 8) + dx;
+        let mut y = a[1] + (((b[1] - a[1]) * mix) >> 8) + dy;
+        let mut z = a[2] + (((b[2] - a[2]) * mix) >> 8) + dz;
+        if !left {
+            let (ry, rz) = (y - sy, z - sz);
+            y = sy + ((ry * c - rz * s) >> 12);
+            z = sz + ((ry * s + rz * c) >> 12);
+            x += (rz * down * 70) >> 16; // hang clear of the hip
+        }
+        v[0] += ((x - v[0]) * weight) / 255;
+        v[1] += ((y - v[1]) * weight) / 255;
+        v[2] += ((z - v[2]) * weight) / 255;
+    }
+
+    let mut sum = [0; 3];
+    for &i in &model.palm {
+        for k in 0..3 {
+            sum[k] += blended[i][k];
+        }
+    }
+    // Each character has its own offset, measured from its hand
+    let n = model.palm.len() as i32;
+    let (gy, gz) = (model.grip[1], model.grip[2]);
+    let hand = [
+        sum[0] / n + model.grip[0],
+        sum[1] / n + ((gy * c - gz * s) >> 12),
+        sum[2] / n + ((gy * s + gz * c) >> 12),
+    ];
+
+    // The slide follows the hand back, then snaps shut when released
+    let back = if t < 52 { (ramp(t, 32, 44) * 48) >> 8 } else { 48 - ((ramp(t, 52, 56) * 48) >> 8) };
+    (hand, angle, back)
+}
+
+/// Fold a pose into a death "t" ticks after the last hit, the way Counter
+/// Strike's players go down: jolted, knees giving way, then flat with a bounce
+fn die_pose(verts: &mut [V3], t: i32, dir: i32) {
+    let jolt = ramp(t, 0, 8) - ramp(t, 12, 32);
+    let buckle = ramp(t, 6, 28) - ramp(t, 36, 56) * 3 / 4;
+    let drop = if t < 16 {
+        0
+    } else if t < 54 {
+        (t - 16) * 256 / 38
+    } else {
+        256
+    };
+    let mut angle = (drop * drop) >> 6; // speeds up: 1024 is flat
+    if t > 54 && t < 70 {
+        angle -= (isin((t - 54) * 2048 / 16) * 80) >> 12;
+    }
+    let (c, s) = (icos(angle), isin(angle) * dir);
+    let lift = (32 * isin(angle)) >> 12; // lie on the floor, not in it
+
+    for v in verts {
+        let [mut x, mut y, mut z] = *v;
+        let h = -y;
+
+        if h > 200 {
+            z += dir * ((jolt * (h - 200)) >> 10);
+        }
+        let knee = 100 - (h - 110).abs();
+        if knee > 0 {
+            z -= (buckle * knee) >> 9;
+        }
+        y += (buckle * h.min(200)) >> 10;
+        if h > 150 && h < 340 && x.abs() > 55 {
+            // arms flung out
+            x += if x > 0 { (drop * 36) >> 8 } else { -((drop * 36) >> 8) };
+        }
+
+        *v = [x, ((y * c + z * s) >> 12) - lift, (z * c - y * s) >> 12];
+    }
+}
+
+pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
+    let model = &data.models[p.model];
+    let walk_length = (NUM_FRAMES - 1) * 18;
+    let mut out = Pose {
+        body: if p.sprint {
+            // Fewer frames are stored for running: blend between them
+            let step = p.anim * NUM_RUN_FRAMES;
+            let first = step / walk_length;
+            blend_frames(
+                model,
+                NUM_FRAMES + first,
+                NUM_FRAMES + (first + 1) % NUM_RUN_FRAMES,
+                (step % walk_length) * 256 / walk_length,
+            )
+        } else {
+            model.frame(p.frame as usize).to_vec()
+        },
+        ..Default::default()
+    };
+
+    if !p.equipped {
+        if let Some((t, dir)) = p.death {
+            out.body = model.frame(0).to_vec();
+            die_pose(&mut out.body, t, dir);
+        }
+        return out;
+    }
+
+    // The lowered arm swings a little with the steps, and a shot kicks it up
+    // before it settles
+    let mut tilt = 0;
+    if p.frame != 0 {
+        let phase = p.anim * 4096 / walk_length;
+        tilt = -(isin(phase) * if p.sprint { 300 } else { 140 }) >> 12;
+        tilt = (tilt * (256 - p.aim)) >> 8;
+    }
+    if p.fire_time < 16 {
+        tilt -= (16 - p.fire_time) * 9;
+    }
+
+    let (hand, pitch, mut back) = hold_gun(model, &mut out.body, p.cock, p.aim, tilt);
+    out.hand = hand;
+    out.pitch = pitch;
+    out.firing = p.fire_time < 6 && p.death.is_none();
+    if out.firing {
+        back = 40; // the slide blows back
+    }
+    out.gun = place_gun(data, hand, 2, back, pitch);
+    if let Some((t, dir)) = p.death {
+        die_pose(&mut out.body, t, dir);
+        die_pose(&mut out.gun, t, dir);
+    }
+    out
+}

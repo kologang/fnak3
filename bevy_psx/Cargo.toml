@@ -1,0 +1,23 @@
+[package]
+name = "bevy_psx"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+authors = ["Piotr Świercz <tajo48@proton.me>"]
+description = "A Bevy plugin that provides authentic PlayStation 1 (PSX) style rendering capabilities, including low-resolution rendering, vertex snapping, and palette quantization"
+homepage = "https://github.com/tajo48/bevy_psx"
+repository = "https://github.com/tajo48/bevy_psx"
+readme = "README.md"
+keywords = ["bevy", "psx", "retro", "rendering", "gamedev"]
+categories = ["game-development", "graphics", "rendering"]
+
+[lib]
+name = "bevy_psx"
+path = "src/lib.rs"
+
+[dependencies]
+bevy = "0.20.1"
+
+[[example]]
+name = "simple_psx"
+path = "examples/simple_psx.rs"

@@ -1,0 +1,302 @@
+//! fnak3: the PS1 game, ported to Bevy and drawn with bevy_psx.
+
+mod data;
+mod game;
+mod hud;
+mod load;
+mod math;
+mod pose;
+mod scene;
+mod settings;
+
+use std::sync::Arc;
+
+use bevy::{
+    asset::RenderAssetUsages,
+    image::ImageSampler,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    window::{MonitorSelection, WindowMode, WindowResolution},
+};
+use bevy_psx::prelude::*;
+
+use crate::game::*;
+
+/// Seconds per tick: the PS1 version ran at 30 frames a second
+const TICK: f32 = 1.0 / 30.0;
+
+#[derive(Resource)]
+pub struct Running(pub Game);
+
+#[derive(Resource, Default)]
+struct Clock {
+    owed: f32,
+    /// buttons pressed since the last tick, so that a quick tap is not lost
+    tapped: [u16; 2],
+    frames: u32,
+    second: f32,
+    fps: u32,
+    /// whether player 1 last pressed something on a gamepad rather than the
+    /// keyboard or mouse: the button names on screen follow it
+    pad_last: Option<bool>,
+}
+
+#[derive(Resource)]
+struct Sounds {
+    shot: Handle<AudioSource>,
+    hurt: Handle<AudioSource>,
+}
+
+#[derive(Component)]
+struct Overlay(Handle<Image>);
+
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "fnak3".into(),
+                resolution: WindowResolution::new(960, 720),
+                ..default()
+            }),
+            ..default()
+        }))
+        // set before the plugin, which keeps what is already there
+        .insert_resource(PsxRenderSettings {
+            render_resolution: UVec2::new(320, 240),
+            base_resolution: UVec2::new(320, 240),
+            aspect_ratio_matching: false,
+            pixelated: true,
+        })
+        .insert_resource(PsxSettings {
+            snap_amount: 160.0, // whole pixels across 320, as on the PS1
+            snap_enabled: true,
+            quantize_enabled: false,
+            use_palette: false,
+            dither_enabled: false,
+            ..default()
+        })
+        .add_plugins(PsxCameraPlugin)
+        .insert_resource(ClearColor(Color::BLACK))
+        .insert_resource(Running(new_game()))
+        .init_resource::<Clock>()
+        .add_systems(Startup, (scene::setup, setup_overlay_and_sounds))
+        .add_systems(
+            Update,
+            (
+                run_game,
+                (scene::update_views, scene::update_world, scene::update_stage, draw_overlay),
+                fullscreen,
+            )
+                .chain(),
+        )
+        .run();
+}
+
+/// A fresh game, with the options as they were last left
+fn new_game() -> Game {
+    let mut game = Game::new(Arc::new(data::GameData::load()));
+    if let Some(path) = settings::path() {
+        game.color = settings::load_color(&path);
+    }
+    game
+}
+
+fn setup_overlay_and_sounds(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    asset_server: Res<AssetServer>,
+) {
+    let mut image = Image::new_fill(
+        Extent3d { width: 320, height: 240, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        &[0, 0, 0, 0],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::nearest();
+    let image = images.add(image);
+    // in front of bevy_psx's picture of the world
+    commands.spawn((Sprite::from_image(image.clone()), Transform::from_xyz(0.0, 0.0, 1.0), Overlay(image)));
+
+    commands.insert_resource(Sounds {
+        shot: asset_server.load("sounds/shot.wav"),
+        hurt: asset_server.load("sounds/hurt.wav"),
+    });
+}
+
+fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> (u16, u16) {
+    use KeyCode::*;
+    let map: &[(&[KeyCode], u16)] = &[
+        (&[ArrowUp, KeyW], UP),
+        (&[ArrowDown, KeyS], DOWN),
+        (&[ArrowLeft, KeyA], LEFT),
+        (&[ArrowRight, KeyD], RIGHT),
+        (&[Space], CROSS),
+        (&[Escape, Backspace], CIRCLE),
+        (&[ShiftLeft, ShiftRight], SQUARE),
+        (&[Tab], TRIANGLE),
+        (&[KeyE], USE),
+        (&[ControlLeft, ControlRight], R2),
+        (&[KeyQ], L1),
+        (&[KeyH], SELECT),
+        (&[Enter], START),
+    ];
+    let mut held = 0;
+    let mut tapped = 0;
+    for (codes, button) in map {
+        if keys.any_pressed(codes.iter().copied()) {
+            held |= button;
+        }
+        if keys.any_just_pressed(codes.iter().copied()) {
+            tapped |= button;
+        }
+    }
+    // and the mouse: right to aim, left to fire
+    if mouse.pressed(MouseButton::Right) {
+        held |= R2;
+    }
+    if mouse.just_pressed(MouseButton::Left) {
+        held |= CROSS;
+        tapped |= CROSS;
+    }
+    (held, tapped)
+}
+
+fn gamepad(pad: &Gamepad) -> (u16, u16) {
+    use GamepadButton::*;
+    let map = [
+        (DPadUp, UP),
+        (DPadDown, DOWN),
+        (DPadLeft, LEFT),
+        (DPadRight, RIGHT),
+        (South, CROSS),
+        (East, CIRCLE),
+        (West, SQUARE),
+        (North, TRIANGLE),
+        (RightTrigger2, R2),
+        (LeftTrigger, L1),
+        (Select, SELECT),
+        (Start, START),
+    ];
+    let mut held = 0;
+    let mut tapped = 0;
+    for (button, bit) in map {
+        if pad.pressed(button) {
+            held |= bit;
+        }
+        if pad.just_pressed(button) {
+            tapped |= bit;
+        }
+    }
+    (held, tapped)
+}
+
+fn run_game(
+    mut commands: Commands,
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    pads: Query<(Entity, &Gamepad)>,
+    sounds: Res<Sounds>,
+    mut clock: ResMut<Clock>,
+    mut game: ResMut<Running>,
+) {
+    // The first controller and the keyboard are player 1, the second player 2
+    let mut pads: Vec<_> = pads.iter().collect();
+    pads.sort_by_key(|p| p.0);
+    let mut held = [0u16; 2];
+    let (keys_held, keys_tapped) = keyboard(&keys, &mouse);
+    held[0] = keys_held;
+    clock.tapped[0] |= keys_tapped;
+    for (i, (_, pad)) in pads.iter().take(2).enumerate() {
+        let (h, t) = gamepad(pad);
+        held[i] |= h;
+        clock.tapped[i] |= t;
+    }
+
+    // (a second gamepad is player 2's, and does not count)
+    if keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some() {
+        clock.pad_last = Some(false);
+    }
+    if pads.first().is_some_and(|(_, pad)| pad.get_just_pressed().next().is_some()) {
+        clock.pad_last = Some(true);
+    }
+
+    let color = game.0.color;
+    clock.owed = (clock.owed + time.delta_secs()).min(4.0 * TICK);
+    while clock.owed >= TICK {
+        clock.owed -= TICK;
+        let tapped = std::mem::take(&mut clock.tapped);
+        game.0.tick([held[0] | tapped[0], held[1] | tapped[1]]);
+        for sound in &game.0.sounds {
+            let source = match sound {
+                Sound::Shot => &sounds.shot,
+                Sound::Hurt => &sounds.hurt,
+            };
+            commands.spawn((AudioPlayer::new(source.clone()), PlaybackSettings::DESPAWN));
+        }
+    }
+
+    if game.0.color != color {
+        if let Some(path) = settings::path() {
+            if let Err(error) = settings::save_color(&path, game.0.color) {
+                warn!("cannot save {}: {error}", path.display());
+            }
+        }
+    }
+
+    clock.frames += 1;
+    clock.second += time.delta_secs();
+    if clock.second >= 0.5 {
+        clock.fps = (clock.frames as f32 / clock.second).round() as u32;
+        clock.frames = 0;
+        clock.second = 0.0;
+    }
+}
+
+fn draw_overlay(
+    game: Res<Running>,
+    clock: Res<Clock>,
+    pads: Query<&Gamepad>,
+    windows: Query<&Window>,
+    mut images: ResMut<Assets<Image>>,
+    mut overlay: Query<(&Overlay, &mut Transform)>,
+) {
+    let Ok((overlay, mut transform)) = overlay.single_mut() else { return };
+    if let Some(mut image) = images.get_mut(&overlay.0) {
+        if let Some(pixels) = image.data.as_mut() {
+            // before anything is pressed, go by whether a gamepad is there
+            hud::draw(pixels, &game.0, clock.fps, clock.pad_last.unwrap_or(!pads.is_empty()));
+        }
+    }
+    // Fill the window the way bevy_psx fits the picture underneath
+    if let Ok(window) = windows.single() {
+        let scale = (window.width() / 320.0).min(window.height() / 240.0);
+        transform.scale = Vec3::new(scale, scale, 1.0);
+    }
+}
+
+fn fullscreen(keys: Res<ButtonInput<KeyCode>>, mut windows: Query<&mut Window>) {
+    if keys.just_pressed(KeyCode::F11) {
+        for mut window in &mut windows {
+            window.mode = match window.mode {
+                WindowMode::Windowed => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+                _ => WindowMode::Windowed,
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::audio::{AudioSource, Decodable};
+
+    #[test]
+    fn sounds_decode() {
+        for name in ["shot.wav", "hurt.wav"] {
+            let bytes = std::fs::read(crate::load::asset_dir().join("sounds").join(name)).unwrap();
+            let source = AudioSource { bytes: bytes.into() };
+            assert!(source.decoder().count() > 2000, "{name}");
+        }
+    }
+}

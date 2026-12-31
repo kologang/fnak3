@@ -1,0 +1,385 @@
+//! Text, hearts, frames and titles, drawn pixel by pixel on a 320x240 picture
+//! laid over the 3D view, with an 8x8 pixel grid for letters like the PS1's.
+
+use bevy::prelude::*;
+
+use crate::game::{Game, State, MAX_HEARTS};
+use crate::scene::is_split;
+
+const W: i32 = 320;
+const H: i32 = 240;
+
+pub struct Canvas<'a> {
+    pixels: &'a mut [u8],
+    /// added to every y: the top of the half being drawn
+    top: i32,
+}
+
+impl Canvas<'_> {
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3], alpha: u8) {
+        let y = y + self.top;
+        let a = alpha as u32;
+        for py in y.max(0)..(y + h).min(H) {
+            for px in x.max(0)..(x + w).min(W) {
+                let at = ((py * W + px) * 4) as usize;
+                let dst = &mut self.pixels[at..at + 4];
+                let under = dst[3] as u32 * (255 - a) / 255;
+                let out = a + under;
+                if out == 0 {
+                    continue;
+                }
+                for k in 0..3 {
+                    dst[k] = ((c[k] as u32 * a + dst[k] as u32 * under) / out) as u8;
+                }
+                dst[3] = out as u8;
+            }
+        }
+    }
+
+    fn solid(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
+        self.rect(x, y, w, h, c, 255);
+    }
+
+    fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, grey: u8) {
+        let c = [grey; 3];
+        self.solid(x, y, w, 1, c);
+        self.solid(x, y + h - 1, w, 1, c);
+        self.solid(x, y, 1, h, c);
+        self.solid(x + w - 1, y, 1, h, c);
+    }
+
+    fn text(&mut self, x: i32, y: i32, text: &str) {
+        for (i, letter) in text.chars().enumerate() {
+            let rows = glyph(letter);
+            // the tails of these hang below the line
+            let drop = if "gjpqy".contains(letter) { 2 } else { 0 };
+            for (row, bits) in rows.iter().enumerate() {
+                for col in 0..5 {
+                    if bits & (16 >> col) != 0 {
+                        self.solid(x + i as i32 * 8 + col + 1, y + drop + row as i32, 1, 1, [255; 3]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A small picture made of rows of bits, each drawn "scale" big
+    fn bits(&mut self, x: i32, y: i32, rows: &[u16], width: i32, scale: i32, c: [u8; 3], alpha: u8) {
+        for (row, bits) in rows.iter().enumerate() {
+            for col in 0..width {
+                if bits & (1 << (width - 1 - col)) != 0 {
+                    self.rect(x + col * scale, y + row as i32 * scale, scale, scale, c, alpha);
+                }
+            }
+        }
+    }
+
+    /// Five of them: red ones are left, dark ones are lost
+    fn hearts(&mut self, y: i32, hearts: i32) {
+        const SHAPE: [u16; 8] = [0x0c6, 0x1ef, 0x1ff, 0x1ff, 0x0fe, 0x07c, 0x038, 0x010];
+        for i in 0..MAX_HEARTS {
+            let x = 8 + i * 12;
+            if i < hearts {
+                self.bits(x, y, &SHAPE, 9, 1, [225, 20, 35], 255);
+                self.solid(x + 2, y + 1, 1, 2, [255, 170, 170]);
+            } else {
+                self.bits(x, y, &SHAPE, 9, 1, [55, 40, 45], 255);
+            }
+        }
+    }
+
+    /// "YOU WON" or "YOU LOST" in big letters, "alpha" from 0 to 255
+    fn title(&mut self, won: bool, mid: i32, alpha: u8) {
+        let text = if won { "YOU WON" } else { "YOU LOST" };
+        let colour = if won { [40, 225, 70] } else { [235, 30, 30] };
+        let start = 160 - (text.len() as i32 * 6 - 1) * 5 / 2;
+        // the shadow first, then the letters
+        for (offset, colour) in [(3, [0, 0, 0]), (0, colour)] {
+            for (i, letter) in text.chars().enumerate() {
+                let rows = glyph(letter).map(u16::from);
+                self.bits(start + i as i32 * 30 + offset, mid - 17 + offset, &rows, 5, 5, colour, alpha);
+            }
+        }
+    }
+}
+
+fn glyph(c: char) -> [u8; 7] {
+    match c {
+        'A' => [14, 17, 17, 31, 17, 17, 17],
+        'B' => [30, 17, 17, 30, 17, 17, 30],
+        'C' => [14, 17, 16, 16, 16, 17, 14],
+        'D' => [30, 17, 17, 17, 17, 17, 30],
+        'E' => [31, 16, 16, 30, 16, 16, 31],
+        'F' => [31, 16, 16, 30, 16, 16, 16],
+        'G' => [14, 17, 16, 23, 17, 17, 15],
+        'H' => [17, 17, 17, 31, 17, 17, 17],
+        'I' => [14, 4, 4, 4, 4, 4, 14],
+        'J' => [7, 2, 2, 2, 2, 18, 12],
+        'K' => [17, 18, 20, 24, 20, 18, 17],
+        'L' => [16, 16, 16, 16, 16, 16, 31],
+        'M' => [17, 27, 21, 21, 17, 17, 17],
+        'N' => [17, 25, 25, 21, 19, 19, 17],
+        'O' => [14, 17, 17, 17, 17, 17, 14],
+        'P' => [30, 17, 17, 30, 16, 16, 16],
+        'Q' => [14, 17, 17, 17, 21, 18, 13],
+        'R' => [30, 17, 17, 30, 20, 18, 17],
+        'S' => [15, 16, 16, 14, 1, 1, 30],
+        'T' => [31, 4, 4, 4, 4, 4, 4],
+        'U' => [17, 17, 17, 17, 17, 17, 14],
+        'V' => [17, 17, 17, 17, 17, 10, 4],
+        'W' => [17, 17, 17, 21, 21, 27, 17],
+        'X' => [17, 17, 10, 4, 10, 17, 17],
+        'Y' => [17, 17, 10, 4, 4, 4, 4],
+        'Z' => [31, 1, 2, 4, 8, 16, 31],
+        'a' => [0, 0, 14, 1, 15, 17, 15],
+        'b' => [16, 16, 30, 17, 17, 17, 30],
+        'c' => [0, 0, 14, 16, 16, 17, 14],
+        'd' => [1, 1, 15, 17, 17, 17, 15],
+        'e' => [0, 0, 14, 17, 31, 16, 14],
+        'f' => [6, 9, 8, 28, 8, 8, 8],
+        'g' => [15, 17, 17, 15, 1, 17, 14],
+        'h' => [16, 16, 22, 25, 17, 17, 17],
+        'i' => [4, 0, 12, 4, 4, 4, 14],
+        'j' => [2, 0, 6, 2, 2, 18, 12],
+        'k' => [16, 16, 18, 20, 24, 20, 18],
+        'l' => [12, 4, 4, 4, 4, 4, 14],
+        'm' => [0, 0, 26, 21, 21, 21, 21],
+        'n' => [0, 0, 22, 25, 17, 17, 17],
+        'o' => [0, 0, 14, 17, 17, 17, 14],
+        'p' => [30, 17, 17, 17, 30, 16, 16],
+        'q' => [15, 17, 17, 17, 15, 1, 1],
+        'r' => [0, 0, 22, 25, 16, 16, 16],
+        's' => [0, 0, 15, 16, 14, 1, 30],
+        't' => [8, 8, 28, 8, 8, 9, 6],
+        'u' => [0, 0, 17, 17, 17, 19, 13],
+        'v' => [0, 0, 17, 17, 17, 10, 4],
+        'w' => [0, 0, 17, 17, 21, 21, 10],
+        'x' => [0, 0, 17, 10, 4, 10, 17],
+        'y' => [17, 17, 17, 15, 1, 17, 14],
+        'z' => [0, 0, 31, 2, 4, 8, 31],
+        '!' => [4, 4, 4, 4, 4, 0, 4],
+        '0' => [14, 17, 19, 21, 25, 17, 14],
+        '1' => [4, 12, 4, 4, 4, 4, 14],
+        '2' => [14, 17, 1, 2, 4, 8, 31],
+        '3' => [30, 1, 1, 14, 1, 1, 30],
+        '4' => [2, 6, 10, 18, 31, 2, 2],
+        '5' => [31, 16, 30, 1, 1, 17, 14],
+        '6' => [6, 8, 16, 30, 17, 17, 14],
+        '7' => [31, 1, 2, 4, 8, 8, 8],
+        '8' => [14, 17, 17, 14, 17, 17, 14],
+        '9' => [14, 17, 17, 15, 1, 2, 12],
+        ':' => [0, 4, 4, 0, 4, 4, 0],
+        '.' => [0, 0, 0, 0, 0, 12, 12],
+        ',' => [0, 0, 0, 0, 4, 4, 8],
+        '/' => [1, 1, 2, 4, 8, 16, 16],
+        '-' => [0, 0, 0, 31, 0, 0, 0],
+        '+' => [0, 4, 4, 31, 4, 4, 0],
+        '<' => [2, 4, 8, 16, 8, 4, 2],
+        '>' => [8, 4, 2, 1, 2, 4, 8],
+        _ => [0; 7],
+    }
+}
+
+/// Button names, for whatever the first player is holding
+struct Names {
+    pad: bool,
+}
+
+impl Names {
+    fn pick(&self, pad: &'static str, keys: &'static str) -> &'static str {
+        if self.pad {
+            pad
+        } else {
+            keys
+        }
+    }
+}
+
+fn centred(c: &mut Canvas, y: i32, text: &str) {
+    c.text(160 - text.len() as i32 * 4, y, text);
+}
+
+const CREDITS: [&str; 9] = [
+    "MADE WITH BEVY",
+    "",
+    "AUTHOR - XAR",
+    "",
+    "Player Models - Shazly",
+    "DeathMatch Map - Elbolillo",
+    "USP Gun - Iron Minecart2",
+    "",
+    "THANKS FOR PLAYING!",
+];
+
+fn menu(c: &mut Canvas, game: &Game, names: &Names) {
+    match game.state {
+        State::Menu => {
+            centred(c, 50, "FNAK 3");
+            for (i, item) in ["START GAME", "OPTIONS", "CREDITS"].iter().enumerate() {
+                c.text(120, 100 + i as i32 * 20, item);
+                if i == game.menu_item {
+                    c.text(104, 100 + i as i32 * 20, ">");
+                }
+            }
+            centred(c, 200, names.pick("D-PAD: MOVE   X: SELECT", "ARROWS: MOVE   SPACE: SELECT"));
+        }
+        State::Options => {
+            c.text(80, 100, "BACKGROUND: ");
+            c.text(176, 100, ["BLUE", "RED", "GREEN"][game.color]);
+            centred(c, 200, names.pick("LEFT/RIGHT: CHANGE  O: BACK", "LEFT/RIGHT: CHANGE  ESC: BACK"));
+        }
+        State::Credits => {
+            for (i, line) in CREDITS.iter().enumerate() {
+                centred(c, 60 + i as i32 * 12, line);
+            }
+            centred(c, 200, names.pick("O: BACK", "ESC: BACK"));
+        }
+        _ => {}
+    }
+}
+
+fn select(c: &mut Canvas, game: &Game, names: &Names) {
+    let name = format!("PLAYER {}", game.players[0].model + 1);
+    c.text(16, 12, "CHOOSE YOUR PLAYER");
+    c.text(128, 196, &name);
+    c.text(112, 196, "<");
+    c.text(200, 196, ">");
+    c.solid(116, 206, 88, 12, [60, 0, 0]);
+    c.text(136, 208, "SELECT");
+    centred(c, 221, names.pick("L/R: CHANGE  X: SELECT  O: BACK", "ARROWS  SPACE: SELECT  ESC: BACK"));
+}
+
+/// Silent Hill style: the items in a row across the middle, with the name of the
+/// chosen one and what you can do with it underneath
+fn inventory(c: &mut Canvas, equipped: bool, names: &Names) {
+    c.text(16, 12, "ITEMS");
+    c.frame(216, 8, 96, 52, 70);
+    c.text(232, 12, "EQUIPPED");
+    if !equipped {
+        c.text(248, 36, "NONE");
+    }
+    // Empty places on both sides of the chosen item
+    for side in [false, true] {
+        c.frame(if side { 236 } else { 44 }, 98, 40, 40, 45);
+        c.frame(if side { 286 } else { -6 }, 104, 28, 28, 25);
+    }
+    c.frame(100, 74, 120, 90, 120);
+    c.text(132, 172, "HANDGUN");
+    c.solid(116, 188, 88, 14, [60, 0, 0]);
+    c.text(if equipped { 132 } else { 140 }, 192, if equipped { "UNEQUIP" } else { "EQUIP" });
+    centred(c, 222, names.pick("X: SELECT   TRIANGLE: EXIT", "SPACE: SELECT   TAB: EXIT"));
+}
+
+/// The inventory squeezed into half the screen
+fn small_inventory(c: &mut Canvas, equipped: bool, view: usize, names: &Names) {
+    let top = if view == 1 { 4 } else { 12 };
+    c.text(8, top, "ITEMS");
+    if equipped {
+        c.text(232, top, "EQUIPPED");
+    }
+    c.text(132, top + 72, "HANDGUN");
+    c.solid(116, top + 82, 88, 12, [60, 0, 0]);
+    c.text(if equipped { 132 } else { 140 }, top + 84, if equipped { "UNEQUIP" } else { "EQUIP" });
+    c.text(8, top + 84, if view == 1 { "X: SELECT" } else { names.pick("X: SELECT", "SPACE") });
+}
+
+/// Over one player's view of the world
+fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names: &Names) {
+    let p = &game.players[index];
+    let view_h = if split { 120 } else { 240 };
+    let alpha = game.title_alpha();
+    if alpha > 0 {
+        c.title(p.hearts > 0, view_h / 3 + 2, alpha as u8);
+    }
+    let heart_y = if !split {
+        222
+    } else if index == 1 {
+        100
+    } else {
+        108
+    };
+    c.hearts(heart_y, p.hearts);
+
+    let at_gate = game.gate == crate::game::Gate::Closed && game.near_gate(p.px, p.pz);
+    // position in game units; Y is the height, upwards
+    let (x, y, z) = (p.px, -p.py, p.pz);
+    if split {
+        if at_gate {
+            c.text(
+                112,
+                96,
+                if index == 1 { "X: OPEN GATE" } else { names.pick("X: OPEN GATE", "E: OPEN GATE") },
+            );
+        }
+        c.text(296, heart_y, if index == 1 { "P2" } else { "P1" });
+        if p.show_info {
+            c.text(8, 14, &format!("X:{x} Y:{y} Z:{z}"));
+            c.text(248, 14, &format!("FPS:{fps:3}"));
+        }
+        return;
+    }
+
+    // Button legend, bottom right
+    if names.pad {
+        c.text(232, 200, "TRI:ITEMS");
+        if p.equipped {
+            c.text(168, 188, "R2:AIM  R2+X:FIRE");
+        }
+        c.text(104, 212, "D-PAD:WALK/TURN SQUARE:RUN");
+        c.text(144, 224, "L1:CAM SEL:HUD O:MENU");
+    } else {
+        c.text(232, 200, "TAB:ITEMS");
+        if p.equipped {
+            c.text(136, 188, "CTRL:AIM  +SPACE:FIRE");
+        }
+        c.text(120, 212, "ARROWS:MOVE  SHIFT:RUN");
+        c.text(80, 224, "Q:CAM H:HUD ESC:MENU F11:FULL");
+    }
+    if at_gate {
+        c.text(112, 180, names.pick("X: OPEN GATE", "E: OPEN GATE"));
+    }
+    if p.show_info {
+        c.text(8, 16, &format!("X: {x}"));
+        c.text(8, 26, &format!("Y: {y}"));
+        c.text(8, 36, &format!("Z: {z}"));
+        c.text(256, 16, &format!("FPS:{fps:3}"));
+    }
+}
+
+/// Draw the whole overlay
+pub fn draw(pixels: &mut [u8], game: &Game, fps: u32, pad: bool) {
+    pixels.fill(0);
+    let names = Names { pad };
+    let c = &mut Canvas { pixels, top: 0 };
+
+    match game.state {
+        State::Menu | State::Options | State::Credits => menu(c, game, &names),
+        State::Select => select(c, game, &names),
+        State::Play if !is_split(game) => {
+            if game.players[0].inventory {
+                inventory(c, game.players[0].equipped, &names);
+            } else {
+                world(c, game, 0, false, fps, &names);
+            }
+        }
+        State::Play => {
+            for view in 0..2 {
+                c.top = view as i32 * 120;
+                let p = &game.players[view];
+                if p.choosing {
+                    c.text(8, 6, "PLAYER 2 JOINS");
+                    c.text(208, 56, &format!("< PLAYER {} >", p.model + 1));
+                    c.text(8, 88, "L/R: CHANGE  X: JOIN");
+                    c.text(8, 100, "START: LEAVE");
+                } else if p.inventory {
+                    small_inventory(c, p.equipped, view, &names);
+                } else {
+                    world(c, game, view, true, fps, &names);
+                }
+            }
+            // The line between the two halves
+            c.top = 0;
+            c.solid(0, 120, W, 1, [90; 3]);
+        }
+    }
+}

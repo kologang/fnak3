@@ -1,0 +1,982 @@
+//! The game itself, with no drawing: menus, movement, collision, the gate, the
+//! pistol, hits and rounds. A close port of the PS1 version's main.c. One tick
+//! is two of the PS1's 60 Hz frames (it ran at 30), and times are in 60ths.
+
+use std::sync::Arc;
+
+use crate::data::{GameData, NUM_FRAMES, V3};
+use crate::math::{icos, isin, isqrt, ramp};
+use crate::pose::{self, Pose, PoseInput, COCK_TIME};
+
+pub const UP: u16 = 1 << 0;
+pub const DOWN: u16 = 1 << 1;
+pub const LEFT: u16 = 1 << 2;
+pub const RIGHT: u16 = 1 << 3;
+pub const CROSS: u16 = 1 << 4;
+pub const CIRCLE: u16 = 1 << 5;
+pub const SQUARE: u16 = 1 << 6;
+pub const TRIANGLE: u16 = 1 << 7;
+pub const R2: u16 = 1 << 8;
+pub const L1: u16 = 1 << 9;
+pub const SELECT: u16 = 1 << 10;
+pub const START: u16 = 1 << 11;
+pub const USE: u16 = 1 << 12; // E on the keyboard: only opens the gate
+
+pub const DT: i32 = 2; // 60ths of a second per tick
+const RATE: i32 = 60;
+
+const CAM_DIST: i32 = 710;
+const CAM_HEIGHT: i32 = 450;
+const SIGHT_DIST: i32 = 520; // how far behind the camera is while aiming
+const SIGHT_DROP: i32 = 140; // how far down it looks (less = more level)
+const SIGHT_RISE: i32 = 110; // and how much higher it sits
+const BODY: i32 = 30; // how far the player stays from walls
+const BLOCKED: i32 = -128;
+const FIRE_DELAY: i32 = 20;
+const GATE_MOVE: i32 = 90; // ticks to slide open or shut (1.5 s)
+const GATE_WAIT: i32 = 3; // seconds it stays open
+
+pub const MAX_HEARTS: i32 = 5;
+const TITLE_START: i32 = 30; // the body gets a moment before the title
+const TITLE_FADE: i32 = 45;
+const TITLE_STAY: i32 = 180; // 3 seconds, from when it starts to appear
+const ROUND_END: i32 = TITLE_START + TITLE_STAY + TITLE_FADE;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Menu,
+    Play,
+    Options,
+    Credits,
+    Select,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sound {
+    Shot,
+    Hurt,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Gate {
+    #[default]
+    Closed,
+    Opening,
+    Open,
+    Closing,
+}
+
+#[derive(Clone, Default)]
+pub struct Player {
+    held: u16,
+    hit: u16,
+    pub active: bool,
+    pub choosing: bool,
+    pub model: usize,
+    pub spin: i32,
+    pub px: i32,
+    pub pz: i32,
+    fx: i32, // position in 1/4096 units
+    fz: i32,
+    pub yaw: i32,
+    pub anim: i32,
+    pub height: i32, // the floor underfoot
+    pub py: i32,     // where the feet are
+    fall_speed: i32,
+    pub inventory: bool,
+    pub equipped: bool,
+    pub cock: i32,
+    pub aim: i32,
+    pub fire_time: i32,
+    look: i32, // 0 = usual camera, 256 = sighting along the pistol
+    pub hearts: i32,
+    fall_dir: i32,
+    death_swing: i32,
+    pub show_info: bool,
+    pub frame: i32,
+    pub sprint: bool,
+    falling: bool,
+    cam_yaw: i32,
+    cam_h: i32,
+    cam_dist: i32,
+    cam_level: i32,
+    swing: i32,
+    // the camera: where it is, the way round it faces, and its downward tilt
+    pub cam_x: i32,
+    pub cam_y: i32,
+    pub cam_z: i32,
+    pub view: i32,
+    pub tilt_c: i32,
+    pub tilt_s: i32,
+}
+
+impl Player {
+    pub fn is_playing(&self) -> bool {
+        self.active && !self.choosing
+    }
+}
+
+pub struct Game {
+    pub data: Arc<GameData>,
+    pub state: State,
+    pub menu_item: usize,
+    pub color: usize,
+    pub players: [Player; 2],
+    pub gate: Gate,
+    gate_time: i32,
+    pub gate_slide: i32,
+    /// ticks since somebody died, None while all live
+    pub round_time: Option<i32>,
+    pub poses: [Pose; 2],
+    /// sounds started during the last tick
+    pub sounds: Vec<Sound>,
+    previous: [u16; 2],
+}
+
+impl Game {
+    pub fn new(data: Arc<GameData>) -> Self {
+        Game {
+            data,
+            state: State::Menu,
+            menu_item: 0,
+            color: 0,
+            players: Default::default(),
+            gate: Gate::Closed,
+            gate_time: 0,
+            gate_slide: 0,
+            round_time: None,
+            poses: Default::default(),
+            sounds: Vec::new(),
+            previous: [0; 2],
+        }
+    }
+
+    /* Collision */
+
+    /// Which list of levels the square of the grid at (x, z) has
+    fn column_at(&self, x: i32, z: i32) -> Option<usize> {
+        let map = &self.data.map;
+        let col = ((x - map.grid_x0) * 16) / map.grid_cell_mm;
+        let row = ((z - map.grid_z0) * 16) / map.grid_cell_mm;
+        if col < 0 || row < 0 || col >= map.grid_w || row >= map.grid_h {
+            return None;
+        }
+        // Find the last run in this row that starts at or before the column
+        let mut low = map.span_rows[row as usize] as usize;
+        let mut high = map.span_rows[row as usize + 1] as usize - 1;
+        while low < high {
+            let mid = (low + high + 1) / 2;
+            if map.span_runs[mid][0] <= col {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        Some(map.span_runs[low][1] as usize)
+    }
+
+    /// The (floor, ceiling) pairs of a square, from the lowest up
+    fn levels(&self, list: usize) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let map = &self.data.map;
+        let range = map.span_start[list] as usize..map.span_start[list + 1] as usize;
+        range.map(|i| (map.spans[i * 2], map.spans[i * 2 + 1]))
+    }
+
+    /// The floor you would be on after moving to (x, z) from a floor at
+    /// "height": up to 0.5 m higher or any distance lower.
+    pub fn floor_from(&self, x: i32, z: i32, height: i32) -> i32 {
+        let Some(list) = self.column_at(x, z) else { return BLOCKED };
+        match self.levels(list).filter(|l| l.0 <= height + 5).last() {
+            Some((floor, ceiling)) if ceiling >= height + 14 => floor,
+            _ => BLOCKED,
+        }
+    }
+
+    fn in_gate(&self, x: i32, z: i32) -> bool {
+        let m = &self.data.map;
+        x > m.gate_x0 - 20
+            && x < m.gate_x1 + 20
+            && z > m.gate_z0 + self.gate_slide
+            && z < m.gate_z1 + self.gate_slide
+    }
+
+    /// Close enough to the doorway, on either side, to use it
+    pub fn near_gate(&self, x: i32, z: i32) -> bool {
+        let m = &self.data.map;
+        x > m.gate_x0 - 350 && x < m.gate_x1 + 350 && z > m.gate_z0 && z < m.gate_z1
+    }
+
+    fn can_step(&self, x: i32, z: i32, height: i32) -> bool {
+        !self.in_gate(x, z) && self.floor_from(x, z, height) != BLOCKED
+    }
+
+    /// How far back the camera can go from the player before it hits a wall
+    fn camera_room(&self, px: i32, pz: i32, height: i32, yaw: i32) -> i32 {
+        let mut dist = 60;
+        while dist < CAM_DIST {
+            let x = px + ((isin(yaw) * (dist + 60)) >> 12);
+            let z = pz + ((icos(yaw) * (dist + 60)) >> 12);
+            if self.floor_from(x, z, height) == BLOCKED || self.in_gate(x, z) {
+                break;
+            }
+            dist += 60;
+        }
+        dist.min(CAM_DIST).max(240)
+    }
+
+    /* Players */
+
+    /// Put a player on the road in front of the gate, facing it
+    fn spawn(&mut self, index: usize) {
+        let (spawn_x, spawn_z) = (self.data.map.spawn_x, self.data.map.spawn_z);
+        let height_unit = self.data.map.height_unit;
+        let px = spawn_x;
+        let mut pz = spawn_z + index as i32 * 160;
+        if self.floor_from(px, pz, 0) == BLOCKED {
+            pz = spawn_z;
+        }
+        let height = self.floor_from(px, pz, 0);
+        let p = &mut self.players[index];
+        p.px = px;
+        p.pz = pz;
+        p.fx = px * 4096;
+        p.fz = pz * 4096;
+        p.height = height;
+        p.cam_level = height;
+        p.py = -height * height_unit;
+        p.cam_h = p.py;
+        p.cam_dist = CAM_DIST;
+        p.yaw = 1024;
+        p.cam_yaw = 1024;
+        p.anim = 0;
+        p.fall_speed = 0;
+        p.frame = 0;
+        p.sprint = false;
+        p.falling = false;
+        p.inventory = false;
+        p.equipped = false;
+        p.swing = 0;
+        p.aim = 0;
+        p.cock = COCK_TIME;
+        p.fire_time = 100;
+        p.look = 0;
+        p.show_info = false;
+        p.hearts = MAX_HEARTS;
+        self.poses[index] = Pose::default();
+    }
+
+    /// Whether a bullet can pass through (x, z) at "height"
+    fn open_at(&self, x: i32, z: i32, height: i32) -> bool {
+        match self.column_at(x, z) {
+            Some(list) if !self.in_gate(x, z) => {
+                self.levels(list).any(|(floor, ceiling)| floor <= height && height <= ceiling)
+            }
+            _ => false,
+        }
+    }
+
+    /// How far the pistol is to the side of the middle of its owner, as a step
+    /// across the floor
+    fn gun_offset(&self, index: usize) -> (i32, i32) {
+        let side = self.poses[index].hand[0];
+        let yaw = self.players[index].yaw;
+        ((icos(yaw) * side) >> 12, -(isin(yaw) * side) >> 12)
+    }
+
+    /// The shot goes where the shooter faces. It hits the other player if they
+    /// are close enough to that line and nothing solid is in between
+    fn shoot(&mut self, index: usize) {
+        let p = self.players[index].clone();
+        let other = index ^ 1;
+        let target = self.players[other].clone();
+        if !target.is_playing() || target.hearts <= 0 || self.round_time.is_some() {
+            return;
+        }
+
+        let (dx, dz) = (-isin(p.yaw), -icos(p.yaw));
+        let (side_x, side_z) = self.gun_offset(index);
+        let mut rx = target.px - p.px - side_x;
+        let mut rz = target.pz - p.pz - side_z;
+        // (64 bit, as the PS1's numbers only just fit)
+        let along = ((rx as i64 * dx as i64 + rz as i64 * dz as i64) >> 12) as i32;
+        let beside = ((rx as i64 * dz as i64 - rz as i64 * dx as i64).abs() >> 12) as i32;
+        // (some leeway up and down, as the pistol cannot be tilted)
+        if along <= 0 || along > 8000 || beside > 90 || (target.py - p.py).abs() > 460 {
+            return;
+        }
+
+        // from chest to chest, a step at a time
+        rx += side_x;
+        rz += side_z;
+        let height_unit = self.data.map.height_unit;
+        let from = -p.py / height_unit + 12;
+        let to = -target.py / height_unit + 12;
+        let steps = along / 60;
+        for i in 1..steps {
+            if !self.open_at(p.px + rx * i / steps, p.pz + rz * i / steps, from + (to - from) * i / steps) {
+                return;
+            }
+        }
+
+        self.sounds.push(Sound::Hurt);
+        self.players[other].hearts -= 1;
+        if self.players[other].hearts > 0 {
+            return;
+        }
+
+        // Shot from behind: fall on the face, otherwise on the back, unless
+        // there is a wall that way and room the other way
+        let (fx, fz) = (-isin(target.yaw), -icos(target.yaw));
+        let dir = if dx * fx + dz * fz > 0 { -1 } else { 1 };
+        let room: [bool; 2] = std::array::from_fn(|i| {
+            let way = if i == 1 { -dir } else { dir };
+            let x = target.px - ((fx * way * 360) >> 12);
+            let z = target.pz - ((fz * way * 360) >> 12);
+            self.floor_from(x, z, target.height) != BLOCKED
+        });
+
+        // Watch it from whichever side has space, away from the shooter
+        let mut best = i32::MIN;
+        let mut swing = 800;
+        for side in [-800, 800] {
+            let orbit = (target.cam_yaw + side) & 4095;
+            let away = self.camera_room(target.px, target.pz, target.height, orbit);
+            let x = target.px + ((isin(orbit) * away) >> 12);
+            let z = target.pz + ((icos(orbit) * away) >> 12);
+            let score = away * 2 + (x - p.px).abs() + (z - p.pz).abs();
+            if score > best {
+                best = score;
+                swing = side;
+            }
+        }
+
+        let t = &mut self.players[other];
+        t.fall_dir = if !room[0] && room[1] { -dir } else { dir };
+        t.death_swing = swing;
+        self.round_time = Some(0);
+        self.players[0].inventory = false;
+        self.players[1].inventory = false;
+    }
+
+    /// One player's controls, movement, pistol and camera
+    fn update_player(&mut self, index: usize, dt: i32) {
+        let mut p = self.players[index].clone();
+        let dead = p.hearts <= 0;
+        let (held, hit) = if dead { (0, 0) } else { (p.held, p.hit) };
+
+        if p.inventory {
+            p.spin = (p.spin + 16 * dt) & 4095;
+            if hit & (TRIANGLE | CIRCLE) != 0 {
+                p.inventory = false;
+            } else if hit & CROSS != 0 {
+                p.inventory = false;
+                p.equipped = !p.equipped;
+                if p.equipped {
+                    p.cock = 0;
+                }
+            }
+            p.frame = 0;
+            p.sprint = false;
+            p.anim = 0;
+            self.players[index] = p;
+            return;
+        }
+
+        // Tank controls: left/right turn, up walks forward, down backs up
+        let mut turn = (held & RIGHT != 0) as i32 - (held & LEFT != 0) as i32;
+        let mut walk = (held & UP != 0) as i32 - (held & DOWN != 0) as i32;
+
+        // Holding aim raises the pistol: no running, only careful steps
+        let aiming = p.equipped && held & R2 != 0 && p.cock >= COCK_TIME;
+        p.frame = 0; // standing
+        p.sprint = walk > 0 && held & SQUARE != 0 && !aiming;
+
+        // Stand still while cocking the pistol
+        let cocking = p.equipped && p.cock < COCK_TIME;
+        if cocking {
+            p.cock += dt;
+            turn = 0;
+            walk = 0;
+            p.sprint = false;
+        }
+
+        p.yaw = (p.yaw + turn * 32 * dt) & 4095;
+
+        // No walking in mid air
+        p.falling = p.fall_speed > 0;
+        if p.falling {
+            walk = 0;
+            p.sprint = false;
+        }
+
+        if (walk != 0 || turn != 0) && !p.falling {
+            let speed = if p.sprint { 20 } else { walk * if aiming { 6 } else { 10 } };
+            let nx = p.fx - isin(p.yaw) * speed * dt;
+            let nz = p.fz - icos(p.yaw) * speed * dt;
+
+            // One axis at a time, so that you slide along walls
+            let reach_x = (nx - p.fx).signum() * BODY;
+            let reach_z = (nz - p.fz).signum() * BODY;
+            if self.can_step((nx >> 12) + reach_x, p.pz, p.height) && self.can_step(nx >> 12, p.pz, p.height)
+            {
+                p.fx = nx;
+                p.px = p.fx >> 12;
+                p.height = self.floor_from(p.px, p.pz, p.height);
+            }
+            if self.can_step(p.px, (nz >> 12) + reach_z, p.height) && self.can_step(p.px, nz >> 12, p.height)
+            {
+                p.fz = nz;
+                p.pz = p.fz >> 12;
+                p.height = self.floor_from(p.px, p.pz, p.height);
+            }
+
+            // The legs keep pace with the distance covered, and the cycle runs
+            // backwards when backing up. Turning on the spot steps slowly. A
+            // running stride covers more ground than a walking one.
+            let length = (NUM_FRAMES - 1) * 18;
+            let pace = if p.sprint {
+                13
+            } else if speed != 0 {
+                speed
+            } else {
+                6
+            };
+            p.anim = (p.anim + length + pace * dt) % length;
+            p.frame = 1 + p.anim / 18;
+        } else {
+            p.anim = 0;
+        }
+
+        // Carry on forwards while falling, to land clear of the ledge
+        if p.falling {
+            let nx = p.fx - isin(p.yaw) * 8 * dt;
+            let nz = p.fz - icos(p.yaw) * 8 * dt;
+            if self.can_step(nx >> 12, nz >> 12, p.height) {
+                p.fx = nx;
+                p.fz = nz;
+                p.px = p.fx >> 12;
+                p.pz = p.fz >> 12;
+                p.height = self.floor_from(p.px, p.pz, p.height);
+            }
+        }
+
+        // Raise or lower the pistol, and fire it
+        if cocking {
+            p.aim = 256; // cocking ends with the arm straight out
+        } else if aiming && !p.falling {
+            p.aim = (p.aim + 24 * dt).min(256);
+        } else {
+            p.aim = (p.aim - 16 * dt).max(0);
+        }
+
+        if p.fire_time < 100 {
+            p.fire_time += dt;
+        }
+        let fired = aiming && p.aim == 256 && hit & CROSS != 0 && p.fire_time >= FIRE_DELAY;
+        if fired {
+            p.fire_time = 0;
+            self.sounds.push(Sound::Shot);
+            self.players[index] = p.clone();
+            self.shoot(index);
+            // shooting closes inventories when it kills
+        }
+
+        // Small steps are taken at once, bigger drops fall with gravity
+        let height_unit = self.data.map.height_unit;
+        let ground_y = -p.height * height_unit;
+        if p.fall_speed == 0 && ground_y - p.py <= 5 * height_unit {
+            p.py = ground_y;
+        } else {
+            for _ in 0..dt {
+                p.fall_speed += 10;
+                p.py += p.fall_speed >> 4;
+            }
+            if p.py >= ground_y {
+                p.py = ground_y;
+                p.fall_speed = 0;
+            }
+        }
+
+        // The action button opens the gate
+        if self.gate == Gate::Closed
+            && hit & (CROSS | USE) != 0
+            && self.near_gate(p.px, p.pz)
+            && !cocking
+            && !aiming
+        {
+            self.gate = Gate::Opening;
+            self.gate_time = 0;
+        }
+
+        // The camera lags behind and swings round to the character's back.
+        // Holding L1 brings it round quickly.
+        let diff = ((p.yaw - p.cam_yaw + 2048) & 4095) - 2048;
+        let mut step = diff * dt / if held & L1 != 0 || p.look != 0 { 6 } else { 24 };
+        if step == 0 && diff != 0 {
+            step = diff.signum();
+        }
+        p.cam_yaw = (p.cam_yaw + step) & 4095;
+
+        // Ease up and down stairs, and move in quickly near walls. After a drop
+        // the camera stays up until it is past the ledge
+        let level = -p.cam_level * height_unit;
+        p.cam_h += (level.min(p.py) - p.cam_h) / 4;
+        let room_floor = p.cam_level.max(p.height);
+        let room = self.camera_room(p.px, p.pz, room_floor, p.cam_yaw);
+        p.cam_dist += (room - p.cam_dist) / if room < p.cam_dist { 2 } else { 8 };
+
+        // Holding aim brings the camera in behind the pistol
+        let sighting = p.equipped && held & R2 != 0 && !cocking && !p.falling;
+        if sighting {
+            p.look = (p.look + 28 * dt).min(256);
+        } else {
+            p.look = (p.look - 24 * dt).max(0);
+        }
+
+        // Swing round to the front to watch the cocking, then back, and watch a
+        // death from the side
+        let swing_to = if dead {
+            p.death_swing
+        } else if cocking && p.cock < 62 {
+            1450
+        } else {
+            0
+        };
+        let mut swing_step = (swing_to - p.swing) * dt / 10;
+        if swing_step == 0 && swing_to != p.swing {
+            swing_step = (swing_to - p.swing).signum();
+        }
+        p.swing += swing_step;
+        let mut orbit = (p.cam_yaw + p.swing) & 4095;
+        let mut dist = p.cam_dist;
+        if p.swing != 0 {
+            let room = self.camera_room(p.px, p.pz, p.height, orbit);
+            let near = p.cam_dist - ((p.cam_dist - 480) * p.swing.abs()) / 1450;
+            dist = room.min(near);
+        }
+
+        // Sighting: exactly behind, closer, and across in line with the pistol,
+        // so that it points straight up the middle of the screen
+        let (mut side_x, mut side_z) = (0, 0);
+        if p.look != 0 {
+            let off = ((p.yaw - orbit + 2048) & 4095) - 2048;
+            orbit = (orbit + ((off * p.look) >> 8)) & 4095;
+            if dist > SIGHT_DIST {
+                dist -= ((dist - SIGHT_DIST) * p.look) >> 8;
+            }
+            self.players[index].yaw = p.yaw;
+            (side_x, side_z) = self.gun_offset(index);
+            side_x = (side_x * p.look) >> 8;
+            side_z = (side_z * p.look) >> 8;
+        }
+
+        p.cam_x = p.px + side_x + ((isin(orbit) * dist) >> 12);
+        p.cam_z = p.pz + side_z + ((icos(orbit) * dist) >> 12);
+        // (and higher, to see over the shoulder)
+        p.cam_y = p.cam_h - CAM_HEIGHT - ((SIGHT_RISE * p.look) >> 8);
+
+        // Aim at a point a little below the character's chest, so that the view
+        // tilts down when the camera is higher than usual
+        let mut drop = (p.py - p.cam_y - if dead { 130 } else { 200 }).clamp(250, 1000);
+        // (and looks further ahead while sighting)
+        drop -= ((drop - SIGHT_DROP) * p.look) >> 8;
+        let reach_to = if dist < 500 && p.swing == 0 && p.look == 0 { 710 } else { dist };
+        let length = isqrt(drop * drop + reach_to * reach_to);
+        p.tilt_c = reach_to * 4096 / length;
+        p.tilt_s = drop * 4096 / length;
+
+        // The camera has its own floor, found the same way as the player's
+        let under = self.floor_from(p.cam_x, p.cam_z, p.cam_level);
+        p.cam_level =
+            if under == BLOCKED || under < p.height || under - p.height > 40 { p.height } else { under };
+        p.view = (2048 - orbit) & 4095;
+
+        if hit & TRIANGLE != 0 && !cocking && !p.falling && self.round_time.is_none() {
+            p.inventory = true;
+            p.spin = 3072;
+        }
+        if hit & SELECT != 0 && index == 0 {
+            p.show_info = !p.show_info; // first player only
+        }
+        self.players[index] = p;
+    }
+
+    /// Move the gate along
+    fn update_gate(&mut self, elapsed: i32) {
+        match self.gate {
+            Gate::Opening => {
+                self.gate_time += elapsed;
+                if self.gate_time >= GATE_MOVE {
+                    self.gate = Gate::Open;
+                    self.gate_time = 0;
+                }
+            }
+            Gate::Open => {
+                self.gate_time += elapsed;
+                // Never shut it on a player: wait until the doorway is clear
+                let m = &self.data.map;
+                let in_way = self.players.iter().any(|p| {
+                    p.is_playing()
+                        && p.px > m.gate_x0 - 80
+                        && p.px < m.gate_x1 + 80
+                        && p.pz > m.gate_z0 - 80
+                        && p.pz < m.gate_z1 + 80
+                });
+                if self.gate_time >= RATE * GATE_WAIT && !in_way {
+                    self.gate = Gate::Closing;
+                    self.gate_time = 0;
+                }
+            }
+            Gate::Closing => {
+                self.gate_time += elapsed;
+                if self.gate_time >= GATE_MOVE {
+                    self.gate = Gate::Closed;
+                }
+            }
+            Gate::Closed => {}
+        }
+
+        // Ease in and out: t * t * (3 - 2t), with 4096 as 1.0
+        let t = self.gate_time.min(GATE_MOVE) * 4096 / GATE_MOVE;
+        let eased = (((t * t) >> 12) * (3 * 4096 - 2 * t)) >> 12;
+        let eased = match self.gate {
+            Gate::Closed => 0,
+            Gate::Open => 4096,
+            Gate::Closing => 4096 - eased,
+            Gate::Opening => eased,
+        };
+        self.gate_slide = (self.data.map.gate_slide * eased) >> 12;
+    }
+
+    fn pose_player(&mut self, index: usize) {
+        let p = &self.players[index];
+        let death = (p.hearts <= 0).then(|| (self.round_time.unwrap_or(0), p.fall_dir));
+        self.poses[index] = pose::pose(
+            &self.data,
+            &PoseInput {
+                model: p.model,
+                frame: p.frame,
+                sprint: p.sprint,
+                anim: p.anim,
+                equipped: p.equipped,
+                cock: p.cock,
+                aim: p.aim,
+                fire_time: p.fire_time,
+                death,
+            },
+        );
+    }
+
+    /// How solid the "won" or "lost" title is, 0-255
+    pub fn title_alpha(&self) -> i32 {
+        match self.round_time {
+            Some(t) if t >= TITLE_START => {
+                let fade_in = ramp(t, TITLE_START, TITLE_START + TITLE_FADE);
+                let fade_out = ramp(t, TITLE_START + TITLE_STAY, ROUND_END);
+                (fade_in - fade_out).min(255)
+            }
+            _ => 0,
+        }
+    }
+
+    fn reset_world(&mut self) {
+        self.gate = Gate::Closed;
+        self.gate_slide = 0;
+        self.gate_time = 0;
+        self.round_time = None;
+    }
+
+    /// Advance by one tick. "held" are the buttons down on each controller.
+    pub fn tick(&mut self, held: [u16; 2]) {
+        let dt = DT;
+        self.sounds.clear();
+        for i in 0..2 {
+            self.players[i].held = held[i];
+            self.players[i].hit = held[i] & !self.previous[i];
+            self.previous[i] = held[i];
+        }
+        let hit = self.players[0].hit;
+        let models = self.data.models.len();
+
+        match self.state {
+            State::Menu => {
+                if hit & UP != 0 {
+                    self.menu_item = (self.menu_item + 2) % 3;
+                }
+                if hit & DOWN != 0 {
+                    self.menu_item = (self.menu_item + 1) % 3;
+                }
+                if hit & (CROSS | START) != 0 {
+                    self.state = [State::Select, State::Options, State::Credits][self.menu_item];
+                    self.players[0].spin = 0;
+                    self.players[0].active = true;
+                    self.players[0].choosing = false;
+                    self.players[1].active = false;
+                    self.reset_world();
+                    self.spawn(0);
+                }
+            }
+            State::Select => {
+                let one = &mut self.players[0];
+                if hit & LEFT != 0 {
+                    one.model = (one.model + models - 1) % models;
+                }
+                if hit & RIGHT != 0 {
+                    one.model = (one.model + 1) % models;
+                }
+                one.spin = (one.spin + 24 * dt / 2) & 4095;
+
+                // Start the game on the next tick with the chosen character
+                if hit & (CROSS | START) != 0 {
+                    self.state = State::Play;
+                    self.update_player(0, dt);
+                    self.pose_player(0);
+                }
+                if hit & CIRCLE != 0 {
+                    self.state = State::Menu;
+                }
+            }
+            State::Play => self.tick_play(dt),
+            State::Options | State::Credits => {
+                if hit & CIRCLE != 0 {
+                    self.state = State::Menu;
+                }
+                if self.state == State::Options {
+                    if hit & LEFT != 0 {
+                        self.color = (self.color + 2) % 3;
+                    }
+                    if hit & RIGHT != 0 {
+                        self.color = (self.color + 1) % 3;
+                    }
+                }
+            }
+        }
+    }
+
+    fn tick_play(&mut self, dt: i32) {
+        let hit = self.players[0].hit;
+        let models = self.data.models.len();
+
+        // Start on the second controller joins, and leaves again
+        if self.players[1].hit & START != 0 {
+            if self.players[1].active {
+                self.players[1].active = false;
+                self.players[0].hearts = MAX_HEARTS;
+                self.round_time = None;
+            } else {
+                let next = (self.players[0].model + 1) % models;
+                let two = &mut self.players[1];
+                two.active = true;
+                two.choosing = true;
+                two.model = next;
+                two.spin = 0;
+            }
+            self.players[1].hit = 0;
+        }
+        if self.players[1].active && self.players[1].choosing {
+            let two = &mut self.players[1];
+            if two.hit & LEFT != 0 {
+                two.model = (two.model + models - 1) % models;
+            }
+            if two.hit & RIGHT != 0 {
+                two.model = (two.model + 1) % models;
+            }
+            two.spin = (two.spin + 24 * dt) & 4095;
+            if two.hit & CROSS != 0 {
+                two.choosing = false;
+                two.hit = 0;
+                two.held = 0;
+                self.spawn(1);
+                self.players[0].hearts = MAX_HEARTS;
+            }
+        }
+
+        // Once the title has gone, everything starts over
+        if let Some(t) = self.round_time {
+            if t + dt >= ROUND_END {
+                self.reset_world();
+                for i in 0..2 {
+                    let show = self.players[i].show_info;
+                    self.spawn(i);
+                    self.players[i].show_info = show;
+                }
+            } else {
+                self.round_time = Some(t + dt);
+            }
+        }
+
+        let split = self.players[1].active;
+        let quit = hit & CIRCLE != 0 && !self.players[0].inventory;
+
+        // Alone, the world is paused while the inventory is open
+        if split || !self.players[0].inventory {
+            self.update_player(0, dt);
+            if self.players[1].is_playing() {
+                self.update_player(1, dt);
+            }
+            self.update_gate(dt);
+        } else {
+            self.update_player(0, dt);
+        }
+
+        for i in 0..2 {
+            if self.players[i].is_playing() {
+                self.pose_player(i);
+            }
+        }
+
+        if quit {
+            self.state = State::Menu;
+            self.players[1].active = false;
+        }
+    }
+}
+
+/// Where the barrel's flame is: ten triangles around the muzzle, in the
+/// owner's own space. "turn" spins the star.
+pub fn flash_shape(data: &GameData, pose: &Pose, turn: i32) -> Vec<[V3; 3]> {
+    let (c, s) = (icos(pose.pitch), isin(pose.pitch));
+    // Corners around the muzzle: sideways, up (negative) and forwards
+    // (negative). The first four are the white hot middle.
+    let mut shape: Vec<[V3; 3]> = vec![
+        [[0, 0, 0], [0, -8, -8], [0, 0, -44]],
+        [[0, 0, 0], [0, 8, -8], [0, 0, -44]],
+        [[0, 0, 0], [-8, 0, -8], [0, 0, -44]],
+        [[0, 0, 0], [8, 0, -8], [0, 0, -44]],
+    ];
+    // and a star facing along the barrel, which is what you see from behind
+    for i in 0..6 {
+        let angle = turn + i * 683;
+        let reach = if i & 1 == 1 { 14 } else { 24 };
+        shape.push([
+            [0, 0, -2],
+            [(icos(angle - 400) * 5) >> 12, (isin(angle - 400) * 5) >> 12, -3],
+            [(icos(angle) * reach) >> 12, (isin(angle) * reach) >> 12, -5],
+        ]);
+    }
+
+    let muzzle_y = data.gun.muzzle_y >> 2;
+    let muzzle_z = (data.gun.muzzle_z >> 2) - 2;
+    for corner in shape.iter_mut().flatten() {
+        let (py, pz) = (corner[1] + muzzle_y, corner[2] + muzzle_z);
+        *corner = [
+            corner[0] + pose.hand[0],
+            pose.hand[1] + ((py * c - pz * s) >> 12),
+            pose.hand[2] + ((py * s + pz * c) >> 12),
+        ];
+    }
+    shape
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game() -> Game {
+        Game::new(Arc::new(GameData::load()))
+    }
+
+    fn press(g: &mut Game, pad: usize, buttons: u16) {
+        let mut held = [0; 2];
+        held[pad] = buttons;
+        g.tick(held);
+        g.tick([0; 2]);
+    }
+
+    fn hold(g: &mut Game, ticks: i32, held: [u16; 2]) {
+        for _ in 0..ticks {
+            g.tick(held);
+        }
+    }
+
+    fn playing() -> Game {
+        let mut g = game();
+        press(&mut g, 0, CROSS);
+        press(&mut g, 0, CROSS);
+        g
+    }
+
+    #[test]
+    fn walks_and_stops_at_the_closed_gate() {
+        let mut g = playing();
+        let start = g.players[0].px;
+        hold(&mut g, 10, [UP, 0]);
+        assert_eq!(start - g.players[0].px, 10 * 10 * DT);
+        hold(&mut g, 300, [UP, 0]);
+        assert!(g.players[0].px > g.data.map.gate_x1, "walked through the gate");
+    }
+
+    #[test]
+    fn gate_opens_and_shuts_again() {
+        let mut g = playing();
+        hold(&mut g, 300, [UP, 0]);
+        press(&mut g, 0, CROSS);
+        hold(&mut g, 60, [0, 0]);
+        assert!(g.gate == Gate::Open);
+        // it waits while someone stands in the doorway, then shuts
+        hold(&mut g, 200, [0, 0]);
+        assert!(g.gate == Gate::Open);
+        hold(&mut g, 20, [DOWN, 0]);
+        hold(&mut g, 100, [0, 0]);
+        assert!(g.gate == Gate::Closed);
+    }
+
+    #[test]
+    fn second_gate_is_there_and_solid() {
+        let g = game();
+        let m = &g.data.map;
+        let z = (m.gate_z0 + m.gate_z1) / 2 + m.gate_slide;
+        let in_second = |t: &&crate::data::MapTri| {
+            t.pos.iter().all(|p| p[0] >= m.gate_x0 - 2 && p[0] <= m.gate_x1 + 2 && p[2] > m.gate_z1)
+        };
+        assert_eq!(m.tris.iter().filter(in_second).filter(|t| t.tex == m.gate[0].tex).count(), m.gate.len());
+        // walking from the road side into the middle of it
+        let mut x = m.gate_x1 + 100;
+        let height = g.floor_from(x, z, 0);
+        while x > m.gate_x0 - 100 && g.can_step(x, z, height) {
+            x -= 10;
+        }
+        assert!(x > m.gate_x0 - 100, "walked through the second gate");
+    }
+
+    #[test]
+    fn five_hits_end_the_round_and_it_restarts() {
+        let mut g = playing();
+        press(&mut g, 1, START);
+        press(&mut g, 1, CROSS);
+        press(&mut g, 0, TRIANGLE);
+        press(&mut g, 0, CROSS);
+        hold(&mut g, 60, [0, 0]);
+        // turn to face the second player, standing to the side
+        hold(&mut g, 16, [RIGHT, 0]);
+        assert_eq!(g.players[0].yaw, 2048);
+        hold(&mut g, 20, [R2, 0]);
+        for shot in 1..=5 {
+            g.tick([R2 | CROSS, 0]);
+            assert!(g.sounds.contains(&Sound::Shot));
+            assert!(g.sounds.contains(&Sound::Hurt), "shot {shot} missed");
+            assert_eq!(g.players[1].hearts, MAX_HEARTS - shot);
+            hold(&mut g, 14, [R2, 0]);
+        }
+        assert!(g.round_time.is_some());
+        hold(&mut g, 40, [0, 0]);
+        assert!(g.title_alpha() > 0);
+        hold(&mut g, 120, [0, 0]);
+        assert!(g.round_time.is_none());
+        assert_eq!(g.players[1].hearts, MAX_HEARTS);
+        assert!(!g.players[0].equipped);
+    }
+
+    #[test]
+    fn a_miss_makes_no_cry() {
+        let mut g = playing();
+        press(&mut g, 1, START);
+        press(&mut g, 1, CROSS);
+        press(&mut g, 0, TRIANGLE);
+        press(&mut g, 0, CROSS);
+        hold(&mut g, 60, [R2, 0]);
+        g.tick([R2 | CROSS, 0]);
+        assert_eq!(g.sounds, vec![Sound::Shot]);
+        assert_eq!(g.players[1].hearts, MAX_HEARTS);
+    }
+}
