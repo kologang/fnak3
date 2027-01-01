@@ -215,8 +215,8 @@ Nitro burns blue from the exhausts. A full tank, the bar over the hearts, lasts 
 seconds and fills up again in twelve.
 
 They drive as in GTA San Andreas: gears, tyres that grip up to a limit, steering
-that closes with speed and a handbrake (Space, or R1) that locks the
-rear wheels: it stops the car, also on the gas, and throws it into a slide in a bend. After three
+that closes with speed and a handbrake (Space, or R1) that lets the
+rear slide. After three
 seconds upside down a car explodes. That kills everybody in it or within 5 metres,
 hurts those within 9, and sets off other cars close by. A car knocks over
 whoever it hits: that costs one to three hearts, and from 13 metres a second on it

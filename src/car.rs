@@ -737,7 +737,7 @@ impl Game {
         let drive = if braking || speed.abs() > top { 0.0 } else { pedal * pull };
         // Nitro: once empty, it has to fill up a little before it lights again
         let ready = self::ready(car);
-        car.burning = c.nitro && !c.handbrake && c.pedal > 0.0 && !braking && !car.wreck && ready;
+        car.burning = c.nitro && c.pedal > 0.0 && !braking && !car.wreck && ready;
         let used = if car.burning { -STEP / NITRO_TIME } else { STEP / NITRO_FILL };
         car.tank = (car.tank + used).clamp(0.0, 1.0);
         let revs = if car.driver().is_none() { 0.0 } else { 0.15 + 0.85 * (speed.abs() / top).min(1.0) };
@@ -799,13 +799,12 @@ impl Game {
             let mut long;
             if locked {
                 side = side.clamp(-limit * h.handbrake, limit * h.handbrake);
-                long = stopping.clamp(-limit * 0.9, limit * 0.9);
+                long = stopping.clamp(-limit * 0.4, limit * 0.4);
             } else {
                 // (the brakes are stronger in front)
                 let most = brake * STEP * if front { 0.3 } else { 0.2 };
                 long = stopping.clamp(-most, most);
-                // (the handbrake is stronger than the engine)
-                long += if c.handbrake { 0.0 } else { drive * STEP / 4.0 };
+                long += drive * STEP / 4.0;
             }
             let wanted = side.hypot(long);
             if wanted > limit {
@@ -1726,26 +1725,6 @@ mod tests {
         let (with, without) = (slide(JUMP), slide(0));
         println!("sideways {with} with the handbrake, {without} without");
         assert!(with > 0.3 && with > 2.0 * without, "{with} {without}");
-    }
-
-    #[test]
-    fn the_handbrake_stops_it_even_on_the_gas() {
-        let speed = |buttons: u32| {
-            let mut g = driving();
-            hold(&mut g, 60, [UP, 0]);
-            let before = g.cars[0].vel.length();
-            hold(&mut g, 45, [UP | buttons, 0]);
-            let after = g.cars[0].vel.length();
-            println!("from {before} to {after}");
-            (before, after)
-        };
-        let (before, after) = speed(JUMP);
-        assert!(before > 7.0 && after < before - 5.0, "{before} {after}");
-        assert!(speed(0).1 > before);
-        // and it stays there
-        let mut g = driving();
-        hold(&mut g, 60, [UP | JUMP, 0]);
-        assert!(g.cars[0].vel.length() < 0.5);
     }
 
     #[test]
