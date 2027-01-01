@@ -1,5 +1,6 @@
 //! fnak3: the PS1 game, ported to Bevy and drawn with bevy_psx.
 
+mod browser;
 mod car;
 mod carview;
 mod console;
@@ -13,6 +14,7 @@ mod load;
 mod math;
 mod net;
 mod pads;
+mod pc;
 mod pose;
 mod scene;
 mod settings;
@@ -89,17 +91,20 @@ fn point(
     pads: Res<Pads>,
     render: Res<PsxRenderSettings>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+    pc: Res<pc::Pc>,
     mut pointer: ResMut<Pointer>,
 ) {
     let Ok((window, mut cursor)) = windows.single_mut() else { return };
     let game = &game.0;
     let me = &game.players[game.viewer(0)];
-    let in_world = game.shown() == State::Play && !me.inventory && !me.choosing;
+    let in_world = game.shown() == State::Play && !me.inventory && !me.choosing && !me.using;
     pointer.caught = in_world && !console.open && pads.menu().is_none() && window.focused;
     let mode = if pointer.caught { CursorGrabMode::Locked } else { CursorGrabMode::None };
-    if cursor.grab_mode != mode {
+    // (the PC has an arrow of its own)
+    let visible = !pointer.caught && !pc.used;
+    if cursor.grab_mode != mode || cursor.visible != visible {
         cursor.grab_mode = mode;
-        cursor.visible = !pointer.caught;
+        cursor.visible = visible;
     }
     let size = render.render_resolution;
     let at = window.cursor_position().filter(|_| !pointer.caught).map(|at| {
@@ -155,14 +160,19 @@ fn main() {
         .init_resource::<Pointer>()
         .insert_resource(Console::with_address(&settings.address))
         .init_resource::<Net>()
+        .init_resource::<pc::Pc>()
         .insert_resource(Pads::new(settings.pads.clone()))
         .insert_resource(Saved(settings))
-        .add_systems(Startup, (scene::setup, carview::setup, enemyview::setup, sound::setup, setup_overlay))
+        .add_systems(
+            Startup,
+            (scene::setup, carview::setup, enemyview::setup, pc::setup, sound::setup, setup_overlay),
+        )
         .add_systems(PreUpdate, fit_resolution)
         .add_systems(
             Update,
             (
                 console::update,
+                pc::input,
                 point,
                 run_game,
                 save_settings,
@@ -175,10 +185,12 @@ fn main() {
                     draw_overlay,
                 ),
                 (carview::update_cars, carview::update_fire, carview::update_jets, carview::update_engines),
+                pc::show,
                 fullscreen,
             )
                 .chain(),
         )
+        .add_systems(Last, pc::close)
         .run();
 }
 
@@ -360,6 +372,7 @@ fn run_game(
     mut console: ResMut<Console>,
     mut net: ResMut<Net>,
     mut clock: ResMut<Clock>,
+    mut pc: ResMut<pc::Pc>,
     mut game: ResMut<Running>,
 ) {
     // The keyboard is player 1's, and the gamepads whose "pads" says
@@ -381,6 +394,11 @@ fn run_game(
             held[i] = h;
             clock.tapped[i] |= t;
         }
+    }
+
+    // (the red cross on the PC's screen)
+    if let Some(view) = pc.leave.take() {
+        clock.tapped[view] |= BACK;
     }
 
     // Player 1 looks around with the mouse, and owners of gamepads with the right stick

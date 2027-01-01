@@ -166,6 +166,35 @@ pub struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
+    /// All of a picture
+    pub fn on(pixels: &mut [u8], width: i32, height: i32) -> Canvas<'_> {
+        Canvas { pixels, width, height, left: 0, top: 0 }
+    }
+
+    /// Big letters, close together
+    pub fn big(&mut self, x: i32, y: i32, text: &str, colour: [u8; 3], scale: i32) {
+        for (i, letter) in text.chars().enumerate() {
+            let letter = if can_draw(letter) { letter } else { '?' };
+            let drop = if "gjpqy".contains(letter) { 2 } else { 0 };
+            for (row, bits) in glyph(letter).iter().enumerate() {
+                for col in (0..5).filter(|col| bits & (16 >> col) != 0) {
+                    let at = (x + (i as i32 * 6 + col) * scale, y + (drop + row as i32) * scale);
+                    self.solid(at.0, at.1, scale, scale, colour);
+                }
+            }
+        }
+    }
+
+    /// A picture at its own size, as much of it as fits
+    pub fn picture(&mut self, x: i32, y: i32, picture: &image::RgbaImage) {
+        let wide = (picture.width() as i32).min(self.width - x).max(0) as usize * 4;
+        let rows = picture.as_raw().chunks_exact(picture.width() as usize * 4);
+        for (row, from) in rows.enumerate().take((self.height - y).max(0) as usize) {
+            let at = ((y as usize + row) * self.width as usize + x as usize) * 4;
+            self.pixels[at..at + wide].copy_from_slice(&from[..wide]);
+        }
+    }
+
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3], alpha: u8) {
         let (x, y) = (x + self.left, y + self.top);
         let a = alpha as u32;
@@ -186,7 +215,7 @@ impl Canvas<'_> {
         }
     }
 
-    fn solid(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
+    pub fn solid(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
         self.rect(x, y, w, h, c, 255);
     }
 
@@ -399,7 +428,7 @@ fn centred(c: &mut Canvas, y: i32, text: &str) {
     c.text(160 - text.chars().count() as i32 * 4, y, text);
 }
 
-const CREDITS: [&str; 16] = [
+const CREDITS: [&str; 17] = [
     "MADE WITH BEVY",
     "",
     "AUTHOR - XAR",
@@ -414,6 +443,7 @@ const CREDITS: [&str; 16] = [
     "BMW Car - shinpansen",
     "T-Shirt - OldTÜRK34",
     "Enemy 1 - Jellypack",
+    "PC - Tomitos",
     "",
     "THANKS FOR PLAYING!",
 ];
@@ -700,6 +730,14 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     } else {
         108
     };
+    if p.zoom > 0 {
+        // at the PC only its screen shows, and that somebody is hurting them
+        if p.hearts < MAX_HEARTS {
+            (c.left, c.top) = (0, bottom);
+            c.hearts(heart_y, p.hearts);
+        }
+        return;
+    }
     if p.sighting() {
         // the middle of the view is where the shot goes
         (c.left, c.top) = (c.width / 2, top + real_h / 2);
@@ -709,6 +747,11 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     c.hearts(heart_y, p.hearts);
 
     let at_gate = game.can_open_gate(p);
+    if game.can_use_pc(p) {
+        let pad = (index == 1 && split) || names.pad;
+        (c.left, c.top) = (middle, bottom);
+        centred(c, if split { 96 } else { 180 }, if pad { "X: USE PC" } else { "E: USE PC" });
+    }
     let door = if let Some(car) = game.car_of(p) {
         // (rolling is for whoever drives)
         let over = car.up().y < 0.35 && car.driver() == Some(index);

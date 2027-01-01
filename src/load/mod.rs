@@ -7,6 +7,7 @@ mod characters;
 mod enemy;
 mod gun;
 mod map;
+mod pc;
 mod shirts;
 
 pub use characters::Wardrobe;
@@ -37,6 +38,7 @@ pub fn game_data() -> GameData {
         models: wardrobe.plain(),
         wardrobe,
         enemy: enemy::load(&Glb::open(&models.join("enemy.glb"))),
+        pc: pc::load(&Glb::open(&models.join("pc.glb"))),
         gun: gun::load(&Glb::open(&models.join("usp.glb"))),
         cars: crate::car::CAR_NAMES
             .map(|n| car::load(&Glb::open(&models.join(format!("{n}.glb"))), n))

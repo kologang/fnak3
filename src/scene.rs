@@ -120,6 +120,15 @@ pub struct Assets3d {
     flash_meshes: [Handle<Mesh>; 2],
 }
 
+/// How far the picture is in front of the eye, in its pixels
+pub fn focal(split: bool) -> f32 {
+    if split {
+        180.0
+    } else {
+        320.0
+    }
+}
+
 pub fn image(t: &Texture, sampler: ImageSamplerDescriptor) -> Image {
     let mut image = Image::new(
         Extent3d { width: t.size, height: t.size, depth_or_array_layers: 1 },
@@ -560,7 +569,7 @@ pub fn update_views(
     let split = is_split(game);
     let size = render.render_resolution;
     let height = if split { size.y / 2 } else { size.y };
-    let focal: f32 = if split { 180.0 } else { 320.0 };
+    let focal = focal(split);
 
     for (view, mut camera, mut projection, mut transform, mut fog, mut layers) in &mut cameras {
         let i = view.0;
@@ -590,8 +599,8 @@ pub fn update_views(
         let me = game.viewer(i);
         *layers = if shows == Shows::World {
             let seen = if game.players[me].in_first() { OWN + me } else { OUTSIDE + me };
-            if game.shown() == State::Skin {
-                // (they stand in front of themselves)
+            if game.shown() == State::Skin || game.players[me].zoom > 0 {
+                // (they stand in front of themselves, and would be in the way of the PC)
                 RenderLayers::from_layers(&[WORLD, OUTSIDE + (me ^ 1)])
             } else {
                 RenderLayers::from_layers(&[WORLD, OUTSIDE + (me ^ 1), seen])
@@ -608,7 +617,18 @@ pub fn update_views(
             let orbit = (2048 - p.view) as f32 * TAU / 4096.0;
             let (cos, sin) = (p.tilt_c as f32 / 4096.0, p.tilt_s as f32 / 4096.0);
             let forward = Vec3::new(-orbit.sin() * cos, -sin, orbit.cos() * cos);
-            Transform::from_translation(world(p.cam_x, p.cam_y, p.cam_z)).looking_to(forward, Vec3::Y)
+            let eye =
+                Transform::from_translation(world(p.cam_x, p.cam_y, p.cam_z)).looking_to(forward, Vec3::Y);
+            if p.zoom > 0 {
+                // on the way to the PC's screen
+                let to = crate::pc::in_front(&game.data, Vec2::new(size.x as f32, height as f32), focal);
+                let t = p.zoom as f32 / crate::game::ZOOM as f32;
+                let t = t * t * (3.0 - 2.0 * t);
+                Transform::from_translation(eye.translation.lerp(to.translation, t))
+                    .with_rotation(eye.rotation.slerp(to.rotation, t))
+            } else {
+                eye
+            }
         } else {
             Transform::default()
         };
@@ -800,7 +820,7 @@ pub fn update_stage(
 ) {
     let game = &game.0;
     let split = is_split(game);
-    let focal: f32 = if split { 180.0 } else { 320.0 };
+    let focal = focal(split);
     let middle = if split { 60.0 } else { 120.0 };
     // a point of the 320x240 (or 320x120) in the middle of the view's screen,
     // "distance" PS1 units away

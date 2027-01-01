@@ -87,6 +87,9 @@ pub const MAX_HEARTS: i32 = 5;
 const TITLE_START: i32 = 30; // the body gets a moment before the title
 const TITLE_FADE: i32 = 45;
 const TITLE_STAY: i32 = 180; // 3 seconds, from when it starts to appear
+/// 60ths of a second to lean in to the PC's screen, and from how far one can
+pub const ZOOM: i32 = 40;
+const PC_REACH: f32 = 380.0;
 const TITLE_END: i32 = TITLE_START + TITLE_STAY + TITLE_FADE;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -318,6 +321,9 @@ pub struct Player {
     pub view: i32,
     pub tilt_c: i32,
     pub tilt_s: i32,
+    /// sits at the PC, and how close to its screen the camera is, up to ZOOM
+    pub using: bool,
+    pub zoom: i32,
 }
 
 impl Player {
@@ -342,6 +348,7 @@ impl Player {
             && (0..NUM_FRAMES).contains(&self.frame)
             && (0..(NUM_FRAMES - 1) * 18).contains(&self.anim)
             && (0..=MAX_HEARTS).contains(&self.hearts)
+            && (0..=ZOOM).contains(&self.zoom)
             && (-1..=1).contains(&self.fall_dir)
             && (-MAX_LOOK..=MAX_LOOK).contains(&self.pitch)
             && [
@@ -537,7 +544,9 @@ wire!(Player {
     cam_z,
     view,
     tilt_c,
-    tilt_s
+    tilt_s,
+    using,
+    zoom
 });
 
 pub struct Game {
@@ -859,6 +868,26 @@ impl Game {
     /// than jumping
     pub fn can_open_gate(&self, p: &Player) -> bool {
         self.gate == Gate::Closed && !p.noclip && self.near_gate(p.px, p.pz)
+    }
+
+    /// Whether it lets somebody use the PC, who stands in front of it and looks there
+    pub fn can_use_pc(&self, p: &Player) -> bool {
+        let pc = &self.data.pc;
+        let (x, y, z) = crate::car::in_units((pc.screen[0] + pc.screen[2]) / 2.0);
+        let out = pc.faces();
+        let (dx, dz) = ((x - p.px) as f32, (z - p.pz) as f32);
+        let away = dx.hypot(dz);
+        let ahead = -(isin(p.cam_yaw) as f32 * dx + icos(p.cam_yaw) as f32 * dz) / 4096.0;
+        // (game z goes the other way)
+        let in_front = -dx * out.x + dz * out.z;
+        away < PC_REACH
+            && ahead > away * 0.5
+            && in_front > away * 0.5
+            && (100..400).contains(&(p.py - y))
+            && !p.noclip
+            && p.jump.is_none()
+            && p.car.is_none()
+            && !self.players.iter().any(|other| other.using)
     }
 
     pub fn can_step(&self, x: i32, z: i32, height: i32) -> bool {
@@ -1325,6 +1354,7 @@ impl Game {
             && !aiming
             && !p.noclip
             && !self.can_open_gate(&p)
+            && !self.can_use_pc(&p)
         {
             let (now, most) = (p.speed(), JUMP_LIMIT * 4096);
             if now > most {
@@ -1466,6 +1496,9 @@ impl Game {
         if hit & (CROSS | USE) != 0 && self.can_open_gate(&p) && !busy {
             self.gate = Gate::Opening;
             self.gate_time = 0;
+        } else if hit & (CROSS | USE) != 0 && self.can_use_pc(&p) && !busy {
+            p.using = true;
+            (p.vx, p.vz) = (0, 0);
         }
 
         // The camera goes where one looks. Holding L1 brings it round to the
@@ -1952,7 +1985,8 @@ impl Game {
             self.use_menu(Self::in_menus(hit), DT);
         } else {
             let p = &self.players[self.viewer(0)];
-            if hit & (BACK | START) != 0 && !p.inventory && !p.choosing {
+            // (at the PC they only leave that)
+            if hit & (BACK | START) != 0 && !p.inventory && !p.choosing && !p.using {
                 self.go(State::Paused, 0);
             }
         }
@@ -2118,6 +2152,18 @@ impl Game {
 
     fn tick_play(&mut self, dt: i32) {
         let models = self.data.models.len();
+
+        // Whoever sits at the PC does nothing else, until they leave or are made to
+        for i in 0..2 {
+            let p = &mut self.players[i];
+            if p.using {
+                let stays = p.is_playing() && p.hearts > 0 && p.down.is_none();
+                p.using = stays && p.hit & (BACK | START) == 0;
+                (p.hit, p.held) = (0, 0);
+                self.turned[i] = [0; 2];
+            }
+            p.zoom = (p.zoom + if p.using { dt } else { -dt }).clamp(0, ZOOM);
+        }
 
         // Start on the second controller joins, and leaves again
         if self.players[1].hit & START != 0 {
@@ -2320,6 +2366,69 @@ mod tests {
         let mut g = game();
         press(&mut g, 0, CROSS);
         g
+    }
+
+    /// In front of the PC, looking at it
+    fn at_the_pc() -> Game {
+        let mut g = playing();
+        g.players[0].move_to(10538, 1079, g.players[0].height);
+        g.players[0].face(1024);
+        hold(&mut g, 2, [0, 0]);
+        g
+    }
+
+    #[test]
+    fn sits_down_at_the_pc_and_gets_up() {
+        for (button, leave) in [(USE, BACK), (CROSS, START)] {
+            let mut g = at_the_pc();
+            assert!(g.can_use_pc(&g.players[0]));
+            press(&mut g, 0, button);
+            assert!(g.players[0].using && g.players[0].jump.is_none());
+            let at = (g.players[0].px, g.players[0].pz, g.players[0].cam_yaw);
+            g.turned[0] = [300, 0];
+            hold(&mut g, 30, [UP | CROSS, 0]);
+            let p = &g.players[0];
+            assert!(p.zoom == ZOOM && (p.px, p.pz, p.cam_yaw) == at);
+            // and the menu stays closed
+            hold(&mut g, 3, [leave, 0]);
+            assert!(!g.players[0].using && g.over.is_none());
+            hold(&mut g, 30, [0, 0]);
+            assert!(g.players[0].zoom == 0 && g.can_use_pc(&g.players[0]));
+            press(&mut g, 0, leave);
+            assert!(g.over.is_some());
+        }
+        // not with one's back to it, from behind the wall, or from far away
+        let mut g = at_the_pc();
+        g.players[0].face(3072);
+        assert!(!g.can_use_pc(&g.players[0]));
+        g.players[0].face(1024);
+        g.players[0].px += 400;
+        assert!(!g.can_use_pc(&g.players[0]));
+        g.players[0].px = 10100;
+        g.players[0].face(3072);
+        assert!(!g.can_use_pc(&g.players[0]));
+    }
+
+    #[test]
+    fn one_at_a_time_and_only_while_alive() {
+        let mut g = at_the_pc();
+        press(&mut g, 1, START);
+        press(&mut g, 1, CROSS);
+        press(&mut g, 1, CROSS);
+        let height = g.players[0].height;
+        g.players[1].move_to(10538, 1150, height);
+        g.players[1].face(1024);
+        hold(&mut g, 2, [0, 0]);
+        press(&mut g, 0, USE);
+        assert!(g.players[0].using && !g.can_use_pc(&g.players[1]));
+        g.hurt(0, MAX_HEARTS, (0, 0));
+        hold(&mut g, 1, [0, 0]);
+        assert!(!g.players[0].using);
+        press(&mut g, 1, CROSS);
+        assert!(g.players[1].using);
+        // Start gets player 2 up, and does not take them out of the game
+        hold(&mut g, 3, [0, START]);
+        assert!(!g.players[1].using && g.players[1].active);
     }
 
     #[test]

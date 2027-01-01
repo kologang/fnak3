@@ -2671,12 +2671,14 @@ dependencies = [
 
 [[package]]
 name = "fnak3"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
+ "base64",
  "bevy",
  "bevy_psx",
  "gltf",
  "image",
+ "serde_json",
 ]
 
 [[package]]

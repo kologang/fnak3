@@ -1,6 +1,6 @@
 [package]
 name = "fnak3"
-version = "0.0.20"
+version = "0.0.21"
 edition = "2021"
 
 [dependencies]
@@ -9,6 +9,9 @@ bevy_psx = { path = "bevy_psx" }
 # to read the models (see src/load)
 gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_pbrSpecularGlossiness"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# to talk to the browser of the PC (see src/browser.rs)
+serde_json = "1"
+base64 = "0.23"
 
 [profile.dev]
 opt-level = 1

@@ -158,6 +158,28 @@ in the world stays as it is.
 SKIN in the main menu is where one chooses a character and a T-shirt, for playing
 alone, as player 1 and online. In split screen player 2 chooses both when joining.
 
+## The PC
+
+There is a PC on the table in the ruined building. In front of it, E or X on a gamepad
+sits down at it. The first time it shows Windows XD starting, and then a real web
+browser, which begins at YouTube. Esc, Start or the red cross leaves it, and what it
+plays goes on, heard from where it stands and no further than 24 metres away.
+
+| At the PC            | Gamepad        | Keyboard and mouse    |
+|----------------------|----------------|-----------------------|
+| Point                | Left stick     | Mouse                 |
+| Click                | X              | Left button           |
+| Scroll               | Right stick    | Wheel                 |
+| Back, forward        | L1, R1         | The mouse's own buttons |
+| Address or search    |                | Ctrl+L, or click on it |
+| Copy, cut, paste     |                | Ctrl+C, X, V          |
+
+It needs Chromium, Chrome, Brave or Edge installed, from a package, from Flatpak or as
+usual on Windows and macOS. `FNAK3_BROWSER` can name another program of that kind. The
+game runs it without a window, with a profile of its own, and closes it at the end.
+Downloads are off. One player at a time can use the PC, only player 1 can type, and
+in a network game everybody has their own pages and sound.
+
 OPTIONS has the menus' background colour, the volume of all sounds, and the
 crosshair: its size, gap, thickness and colour, and whether it has a dot and an
 outline.
@@ -177,6 +199,8 @@ All of that, the gamepads' players and the address last joined are saved in
 - `src/fence.rs`: the wire mesh fence, and how it falls over
 - `src/car.rs`: cars: driving, crashes, explosions, getting in and out
 - `src/carview.rs`: draws them and their fire, and plays their engines
+- `src/pc.rs`: the PC: its screen, mouse, keyboard and sound
+- `src/browser.rs`: runs the web browser behind it
 - `src/hud.rs`: text, hearts, menus, the console's looks
 - `src/net.rs`: hosting and joining servers
 - `src/wire.rs`: the game's state as bytes, for sending
@@ -188,7 +212,8 @@ All of that, the gamepads' players and the address last joined are saved in
 - `assets/models`, `assets/sounds`: the game's files, read when it starts
 
 `cargo test` checks the gates, hits, respawning, cars, cheats, sounds and
-playing over a network.
+playing over a network. `cargo test -- --ignored a_real_browser` also starts the browser
+of the PC.
 
 ## Changing the models
 
@@ -206,6 +231,8 @@ loader (`src/load`) still expects things about them:
   what their wheels and doors are called.
 - `renault.glb`: the body and wheels hang from a node called `Car`, and the wheels'
   names start with `Tire`. How it drives is set in `src/car.rs`.
+- `pc.glb`: `src/load/pc.rs` puts its parts on the table, by their names, and says
+  where the glass of the monitor is.
 - `drip.glb`: the T-shirts are the objects called `t_shirt`, each around its own
   middle. `src/load/shirts.rs` fits them on the characters.
 - `usp.glb`: the slide is found by how many triangles its pieces have.
@@ -228,3 +255,6 @@ porting by hand.
 
 The car is [PSX Low-poly Car - Renault](https://sketchfab.com/3d-models/psx-low-poly-car-renault-652615054a504e4b94933b870118e434)
 by korkskrew2000, under [CC BY-SA 4.0](http://creativecommons.org/licenses/by-sa/4.0/).
+
+The PC is [PSX Retro Computer](https://sketchfab.com/3d-models/psx-retro-computer-7e7f8a9dfa1f4b34abde94bb02b9f46c)
+by Tomitos, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).

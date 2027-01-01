@@ -120,6 +120,22 @@ pub struct CarModel {
     pub textures: Vec<Texture>,
 }
 
+/// The PC on the table, where it stands in the world
+pub struct Pc {
+    pub parts: Vec<CarPart>,
+    pub textures: Vec<Texture>,
+    /// the corners of the screen: upper left, upper right, lower right, lower left
+    pub screen: [Vec3; 4],
+}
+
+impl Pc {
+    /// Which way the screen faces
+    pub fn faces(&self) -> Vec3 {
+        let [a, b, _, d] = self.screen;
+        (d - a).cross(b - a).normalize()
+    }
+}
+
 /// The size of the squares that floors are sorted into
 pub const GROUND_CELL: i32 = 400;
 
@@ -183,6 +199,7 @@ pub struct GameData {
     pub wardrobe: Wardrobe,
     pub gun: Gun,
     pub enemy: EnemyModel,
+    pub pc: Pc,
     /// in the order of `car::CAR_NAMES`
     pub cars: Vec<CarModel>,
 }

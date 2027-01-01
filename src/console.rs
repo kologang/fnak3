@@ -42,7 +42,7 @@ pub struct Line {
 }
 
 impl Line {
-    fn new(text: &str) -> Line {
+    pub fn new(text: &str) -> Line {
         Line { text: text.into(), cursor: text.chars().count() }
     }
 
@@ -57,7 +57,7 @@ impl Line {
     }
 
     /// Put some text in at the cursor, without what is not "allowed"
-    fn insert(&mut self, text: &str, most: usize, allowed: fn(char) -> bool) {
+    pub fn insert(&mut self, text: &str, most: usize, allowed: fn(char) -> bool) {
         for c in text.chars().filter(|&c| allowed(c)).take(most.saturating_sub(self.end())) {
             self.text.insert(self.byte(0), c);
             self.cursor += 1;
@@ -65,7 +65,7 @@ impl Line {
     }
 
     /// Type a key's letters, those "allowed", or move about
-    fn edit(&mut self, event: &KeyboardInput, ctrl: bool, most: usize, allowed: fn(char) -> bool) {
+    pub fn edit(&mut self, event: &KeyboardInput, ctrl: bool, most: usize, allowed: fn(char) -> bool) {
         match &event.logical_key {
             Key::Backspace if self.cursor > 0 => {
                 self.text.remove(self.byte(1));
@@ -103,6 +103,8 @@ pub struct Console {
     at: usize,
     /// keys pressed while it was open, and not let go since: not for the game
     taken: Vec<KeyCode>,
+    /// the keyboard is for the PC in the world, all but Esc
+    lent: bool,
 }
 
 impl Console {
@@ -132,7 +134,16 @@ impl Console {
 
     /// Whether a key is the console's rather than the game's
     pub fn took(&self, code: KeyCode) -> bool {
-        self.has_keyboard() || self.taken.contains(&code)
+        self.has_keyboard() || self.lent && code != KeyCode::Escape || self.taken.contains(&code)
+    }
+
+    /// The keyboard goes to the PC, or comes back from it
+    pub fn lend(&mut self, on: bool, keys: &ButtonInput<KeyCode>) {
+        if self.lent && !on {
+            let held = keys.get_pressed().filter(|&&code| code != KeyCode::Escape);
+            self.taken.extend(held);
+        }
+        self.lent = on;
     }
 
     fn submit(&mut self, game: &mut Game) {
@@ -181,7 +192,8 @@ impl Console {
 
     fn key(&mut self, event: &KeyboardInput, ctrl: bool, game: &mut Game) {
         // (F12 is Yakuake's, and the other one Counter-Strike's)
-        if matches!(event.key_code, KeyCode::F12 | KeyCode::Backquote) {
+        if event.key_code == KeyCode::F12 || event.key_code == KeyCode::Backquote && (self.open || !self.lent)
+        {
             if !event.repeat {
                 self.open = !self.open;
             }
