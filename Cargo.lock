@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "fnak3"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bevy",
  "bevy_psx",

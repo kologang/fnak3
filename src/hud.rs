@@ -206,10 +206,12 @@ fn centred(c: &mut Canvas, y: i32, text: &str) {
     c.text(160 - text.len() as i32 * 4, y, text);
 }
 
-const CREDITS: [&str; 9] = [
+const CREDITS: [&str; 11] = [
     "MADE WITH BEVY",
     "",
     "AUTHOR - XAR",
+    "",
+    "PSX Shader - tajo48",
     "",
     "Player Models - Shazly",
     "DeathMatch Map - Elbolillo",
