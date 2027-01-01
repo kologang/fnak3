@@ -8,10 +8,12 @@ mod game;
 mod hud;
 mod load;
 mod math;
+mod net;
 mod pads;
 mod pose;
 mod scene;
 mod settings;
+mod wire;
 
 use std::sync::Arc;
 
@@ -26,6 +28,7 @@ use bevy_psx::prelude::*;
 
 use crate::console::Console;
 use crate::game::*;
+use crate::net::Net;
 use crate::pads::Pads;
 use crate::settings::Settings;
 
@@ -101,6 +104,7 @@ fn main() {
         .insert_resource(Running(game))
         .init_resource::<Clock>()
         .init_resource::<Console>()
+        .init_resource::<Net>()
         .insert_resource(Pads::new(settings.pads.clone()))
         .insert_resource(Saved(settings))
         .add_systems(Startup, (scene::setup, carview::setup, setup_overlay_and_sounds))
@@ -179,7 +183,7 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, conso
             tapped |= button;
         }
     }
-    if console.open {
+    if console.has_keyboard() {
         return (held, tapped);
     }
     // and the mouse: right to aim, left to fire
@@ -273,7 +277,8 @@ fn run_game(
     gamepads: Query<(Entity, &Gamepad, Option<&Name>)>,
     mut pads: ResMut<Pads>,
     sounds: Res<Sounds>,
-    console: Res<Console>,
+    mut console: ResMut<Console>,
+    mut net: ResMut<Net>,
     mut clock: ResMut<Clock>,
     mut game: ResMut<Running>,
 ) {
@@ -308,7 +313,8 @@ fn run_game(
         clock.pad_last = Some(true);
     }
 
-    if buttons.is_some() {
+    net.poll(&mut game.0, &mut console);
+    if buttons.is_some() || net.is_on() {
         clock.owed = (clock.owed + time.delta_secs()).min(4.0 * TICK);
     } else {
         // the gamepad menu is open, and the game waits
@@ -318,8 +324,7 @@ fn run_game(
     while clock.owed >= TICK {
         clock.owed -= TICK;
         let tapped = std::mem::take(&mut clock.tapped);
-        game.0.tick([held[0] | tapped[0], held[1] | tapped[1]]);
-        for sound in &game.0.sounds {
+        for sound in net.tick(&mut game.0, [held[0] | tapped[0], held[1] | tapped[1]]) {
             let source = match sound {
                 Sound::Shot => &sounds.shot,
                 Sound::Hurt => &sounds.hurt,

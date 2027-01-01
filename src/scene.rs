@@ -45,7 +45,7 @@ fn turn(yaw: i32) -> Quat {
 
 /// Whether the game is drawn in two halves
 pub fn is_split(game: &Game) -> bool {
-    game.state == State::Play && game.players[1].active
+    game.state == State::Play && game.players[1].active && game.online.is_none()
 }
 
 #[derive(Component)]
@@ -390,12 +390,17 @@ enum Shows {
 }
 
 fn shows(game: &Game, view: usize) -> Shows {
-    let p = &game.players[view];
+    let p = &game.players[game.viewer(view)];
     match game.state {
         State::Select if view == 0 => Shows::Select,
-        State::Play if view == 0 || p.active => {
+        State::Play if view == 0 || is_split(game) => {
             if p.choosing {
-                Shows::Join
+                // (as large as at the start, with a screen of one's own)
+                if game.online.is_some() {
+                    Shows::Select
+                } else {
+                    Shows::Join
+                }
             } else if p.inventory {
                 Shows::Inventory
             } else {
@@ -456,7 +461,7 @@ pub fn update_views(
         fog.falloff = FogFalloff::Linear { start: start / UNITS, end: end / UNITS };
 
         *transform = if shows == Shows::World {
-            let p = &game.players[i];
+            let p = &game.players[game.viewer(i)];
             let orbit = (2048 - p.view) as f32 * TAU / 4096.0;
             let (cos, sin) = (p.tilt_c as f32 / 4096.0, p.tilt_s as f32 / 4096.0);
             let forward = Vec3::new(-orbit.sin() * cos, -sin, orbit.cos() * cos);
@@ -581,7 +586,7 @@ pub fn update_stage(
         let mut placed = None;
         match *part {
             Stage::Model(view, model) => {
-                let p = &game.players[view];
+                let p = &game.players[game.viewer(view)];
                 match shows(game, view) {
                     // The chosen character large and turning in the middle, the
                     // others smaller and darker behind, two on each side
@@ -616,7 +621,7 @@ pub fn update_stage(
             }
             Stage::Gun(view) => {
                 if shows(game, view) == Shows::Inventory {
-                    let spin = turn(game.players[view].spin);
+                    let spin = turn(game.players[game.viewer(view)].spin);
                     let at = if split {
                         let top = if view == 1 { 4.0 } else { 12.0 };
                         on_screen(160.0, top + 39.0, 900.0 * focal / 320.0)
@@ -627,7 +632,7 @@ pub fn update_stage(
                 }
             }
             Stage::EquippedGun => {
-                if !split && shows(game, 0) == Shows::Inventory && game.players[0].equipped {
+                if !split && shows(game, 0) == Shows::Inventory && game.players[game.viewer(0)].equipped {
                     let at = on_screen(264.0, 40.0, 1500.0);
                     placed = Some(Transform::from_translation(at).with_rotation(turn(3072)));
                 }

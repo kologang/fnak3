@@ -10,6 +10,7 @@ use crate::car::{Car, Controls};
 use crate::data::{GameData, GROUND_CELL, NUM_FRAMES, V3};
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Pose, PoseInput, COCK_TIME};
+use crate::wire::{wire, wire_enum, Wire};
 
 pub const UP: u32 = 1 << 0;
 pub const DOWN: u32 = 1 << 1;
@@ -72,9 +73,23 @@ const ROUND_END: i32 = TITLE_START + TITLE_STAY + TITLE_FADE;
 pub enum State {
     Menu,
     Play,
+    /// hosting or joining a server
+    Multiplayer,
+    /// typing a host's address
+    Join,
+    /// connecting, or for the host to start
+    Waiting,
     Options,
     Credits,
     Select,
+}
+
+/// What the menus ask of net.rs
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Request {
+    Host,
+    Join,
+    Leave,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -188,6 +203,30 @@ impl Player {
         self.active && !self.choosing
     }
 
+    /// Whether everything that has to be in some range is, in one from elsewhere
+    fn makes_sense(&self, models: usize) -> bool {
+        let small = |v: i32| (-(1 << 20)..1 << 20).contains(&v);
+        let places = [self.px, self.pz, self.py, self.cam_x, self.cam_y, self.cam_z, self.cam_h];
+        let others = [self.cam_dist, self.cam_level, self.fall_speed, self.swing, self.death_swing];
+        let angles = [self.yaw, self.spin, self.cam_yaw, self.cam_goal, self.view];
+        self.model < models
+            && places.into_iter().chain(others).chain(angles).chain(self.slope).all(small)
+            && [self.fx >> 12, self.fz >> 12].into_iter().all(small)
+            && [self.safe.0, self.safe.1, self.tilt_c, self.tilt_s].into_iter().all(small)
+            && (-128..128).contains(&self.height)
+            && (-128..128).contains(&self.safe.2)
+            && (0..NUM_FRAMES).contains(&self.frame)
+            && (0..(NUM_FRAMES - 1) * 18).contains(&self.anim)
+            && (0..=MAX_HEARTS).contains(&self.hearts)
+            && (-1..=1).contains(&self.fall_dir)
+            && [self.cock, self.aim, self.fire_time, self.look, self.ease, self.safe_time]
+                .iter()
+                .all(|v| (0..1000).contains(v))
+            && self.jump.is_none_or(|j| {
+                (0..1000).contains(&j.time) && (1..1000).contains(&j.up) && (0..1000).contains(&j.speed)
+            })
+    }
+
     /// Standing or walking, with their hands free
     pub fn on_feet(&self) -> bool {
         self.jump.is_none() && self.fall_speed == 0 && !(self.equipped && self.cock < COCK_TIME)
@@ -228,6 +267,59 @@ impl Player {
     }
 }
 
+wire_enum!(Gate { Closed, Opening, Open, Closing });
+wire_enum!(JumpStage { TakeOff, Air, Landing });
+wire!(Jump { leap, stage, time, up, speed });
+wire!(Player {
+    held,
+    hit,
+    active,
+    choosing,
+    model,
+    spin,
+    px,
+    pz,
+    fx,
+    fz,
+    yaw,
+    anim,
+    height,
+    py,
+    fall_speed,
+    jump,
+    slope,
+    ease,
+    inventory,
+    equipped,
+    cock,
+    aim,
+    fire_time,
+    look,
+    hearts,
+    fall_dir,
+    death_swing,
+    show_info,
+    frame,
+    sprint,
+    falling,
+    noclip,
+    safe,
+    car,
+    safe_time,
+    cam_goal,
+    cam_yaw,
+    cam_h,
+    cam_dist,
+    cam_level,
+    swing,
+    cam_x,
+    cam_y,
+    cam_z,
+    view,
+    tilt_c,
+    tilt_s
+});
+
 pub struct Game {
     pub data: Arc<GameData>,
     pub state: State,
@@ -251,6 +343,11 @@ pub struct Game {
     pub blasts: Vec<(Vec3, f32)>,
     /// the number the last car got
     pub next_car: u32,
+    /// the player at this computer, when the other one is at another
+    pub online: Option<usize>,
+    pub request: Option<Request>,
+    /// what to say about the server
+    pub notice: String,
     previous: [u32; 2],
 }
 
@@ -273,8 +370,109 @@ impl Game {
             cars: Vec::new(),
             blasts: Vec::new(),
             next_car: 0,
+            online: None,
+            request: None,
+            notice: String::new(),
             previous: [0; 2],
         }
+    }
+
+    /* Over the network */
+
+    /// The player that a half of the screen, or all of it, is for
+    pub fn viewer(&self, view: usize) -> usize {
+        self.online.unwrap_or(view)
+    }
+
+    /// The buttons a player held in the last tick
+    pub fn last_held(&self, index: usize) -> u32 {
+        self.previous[index]
+    }
+
+    /// Buttons that are down already, and so not pressed in the next tick
+    pub fn ignore_held(&mut self, held: u32) {
+        self.previous = [held; 2];
+    }
+
+    /// Everything about the world that changes, for the other computer
+    pub fn snapshot(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.players.put(&mut out);
+        (self.gate, self.gate_time, self.gate_slide).put(&mut out);
+        (self.round_time, self.sv_cheats, self.host_cheats).put(&mut out);
+        self.cars.put(&mut out);
+        (self.blasts.clone(), self.next_car, self.previous).put(&mut out);
+        out
+    }
+
+    /// Take over what "snapshot" gave there. False, and nothing changes, if it
+    /// makes no sense
+    pub fn restore(&mut self, mut from: &[u8]) -> bool {
+        type State = ([Player; 2], (Gate, i32, i32), (Option<i32>, bool, bool));
+        let Some((players, gate, rules)) = State::get(&mut from) else { return false };
+        let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
+        let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
+        let sound = players.iter().all(|p| p.makes_sense(self.data.models.len()))
+            && cars.iter().all(|car| car.makes_sense(self.data.cars.len()))
+            && cars.len() <= crate::car::MAX_CARS
+            && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
+            && (0..=self.data.map.gate_slide).contains(&gate.2)
+            && rules.0.is_none_or(|t| (0..=ROUND_END).contains(&t));
+        if !sound || !from.is_empty() {
+            return false;
+        }
+        self.players = players;
+        (self.gate, self.gate_time, self.gate_slide) = gate;
+        (self.round_time, self.sv_cheats, self.host_cheats) = rules;
+        self.cars = cars;
+        (self.blasts, self.next_car, self.previous) = (blasts, next_car, previous);
+        true
+    }
+
+    /// Player 2 comes, and chooses a character first
+    pub fn join(&mut self) {
+        let next = (self.players[0].model + 1) % self.data.models.len();
+        let two = &mut self.players[1];
+        two.active = true;
+        two.choosing = true;
+        two.model = next;
+        two.spin = 0;
+    }
+
+    /// and goes
+    pub fn part(&mut self) {
+        self.unseat(1);
+        self.players[1].active = false;
+        self.players[0].hearts = MAX_HEARTS;
+        self.round_time = None;
+    }
+
+    /// The server is over, or was not there
+    pub fn leave_online(&mut self, state: State) {
+        self.online = None;
+        self.state = state;
+        self.menu_item = 0;
+        self.players[1].active = false;
+        self.sv_cheats &= state == State::Menu;
+        self.host_cheats &= state == State::Menu;
+    }
+
+    /// A new game, with a character to choose first
+    fn begin(&mut self) {
+        self.state = State::Select;
+        self.notice.clear();
+        self.players[0].spin = 0;
+        self.players[0].active = true;
+        self.players[0].choosing = false;
+        self.players[1].active = false;
+        self.reset_world();
+        self.spawn(0);
+    }
+
+    /// The same, for others to join
+    pub fn host(&mut self) {
+        self.begin();
+        self.request = Some(Request::Host);
     }
 
     /* Collision */
@@ -689,7 +887,7 @@ impl Game {
                 p.inventory = true;
                 p.spin = 3072;
             }
-            if hit & (SELECT | INFO) != 0 && index == 0 {
+            if hit & (SELECT | INFO) != 0 && (index == 0 || self.online.is_some()) {
                 p.show_info = !p.show_info;
             }
             self.players[index] = p;
@@ -972,7 +1170,7 @@ impl Game {
             p.inventory = true;
             p.spin = 3072;
         }
-        if hit & (SELECT | INFO) != 0 && index == 0 {
+        if hit & (SELECT | INFO) != 0 && (index == 0 || self.online.is_some()) {
             p.show_info = !p.show_info; // first player only
         }
         self.players[index] = p;
@@ -1198,19 +1396,48 @@ impl Game {
         match self.state {
             State::Menu => {
                 if hit & UP != 0 {
-                    self.menu_item = (self.menu_item + 2) % 3;
+                    self.menu_item = (self.menu_item + 3) % 4;
                 }
                 if hit & DOWN != 0 {
-                    self.menu_item = (self.menu_item + 1) % 3;
+                    self.menu_item = (self.menu_item + 1) % 4;
                 }
                 if hit & (CROSS | START) != 0 {
-                    self.state = [State::Select, State::Options, State::Credits][self.menu_item];
-                    self.players[0].spin = 0;
-                    self.players[0].active = true;
-                    self.players[0].choosing = false;
-                    self.players[1].active = false;
-                    self.reset_world();
-                    self.spawn(0);
+                    match self.menu_item {
+                        0 => self.begin(),
+                        1 => (self.state, self.menu_item) = (State::Multiplayer, 0),
+                        2 => self.state = State::Options,
+                        _ => self.state = State::Credits,
+                    }
+                }
+            }
+            State::Multiplayer => {
+                if hit & (UP | DOWN) != 0 {
+                    self.menu_item ^= 1;
+                }
+                if hit & CIRCLE != 0 {
+                    (self.state, self.menu_item) = (State::Menu, 1);
+                    self.notice.clear();
+                } else if hit & (CROSS | START) != 0 {
+                    self.notice.clear();
+                    if self.menu_item == 0 {
+                        self.state = State::Join;
+                    } else {
+                        self.host();
+                    }
+                }
+            }
+            // (the keyboard types the address: see console.rs)
+            State::Join => {
+                if hit & CIRCLE != 0 {
+                    (self.state, self.menu_item) = (State::Multiplayer, 0);
+                    self.notice.clear();
+                } else if hit & (CROSS | START) != 0 {
+                    self.request = Some(Request::Join);
+                }
+            }
+            State::Waiting => {
+                if hit & (CIRCLE | START) != 0 {
+                    self.request = Some(Request::Leave);
                 }
             }
             State::Select => {
@@ -1257,17 +1484,9 @@ impl Game {
         // Start on the second controller joins, and leaves again
         if self.players[1].hit & START != 0 {
             if self.players[1].active {
-                self.unseat(1);
-                self.players[1].active = false;
-                self.players[0].hearts = MAX_HEARTS;
-                self.round_time = None;
+                self.part();
             } else {
-                let next = (self.players[0].model + 1) % models;
-                let two = &mut self.players[1];
-                two.active = true;
-                two.choosing = true;
-                two.model = next;
-                two.spin = 0;
+                self.join();
             }
             self.players[1].hit = 0;
         }
@@ -1392,6 +1611,27 @@ pub fn flash_shape(data: &GameData, pose: &Pose, turn: i32) -> Vec<[V3; 3]> {
         ];
     }
     shape
+}
+
+#[cfg(test)]
+impl Game {
+    /// What is wrong with a state that is refused
+    pub fn nonsense(&self) -> String {
+        let p = self.players.iter().find(|p| !p.makes_sense(5));
+        let gate = (self.gate as i32, self.gate_time, self.gate_slide, self.round_time);
+        let p = p.map(|p| {
+            format!(
+                "{:?}",
+                [
+                    [p.px, p.pz, p.fx >> 12, p.fz >> 12, p.py, p.height, p.frame, p.anim],
+                    [p.cock, p.aim, p.fire_time, p.look, p.ease, p.safe_time, p.hearts, p.fall_dir],
+                    [p.cam_x, p.cam_y, p.cam_z, p.cam_h, p.cam_dist, p.cam_level, p.fall_speed, p.swing],
+                    [p.yaw, p.spin, p.cam_yaw, p.cam_goal, p.view, p.tilt_c, p.tilt_s, p.safe.2],
+                ]
+            )
+        });
+        format!("player {p:?} jump gate {gate:?} cars {}", self.cars.len())
+    }
 }
 
 #[cfg(test)]
@@ -1763,5 +2003,23 @@ mod tests {
         assert!(g.players[0].noclip && !g.players[0].show_info);
         press(&mut g, 0, NOCLIP);
         assert!(!g.players[0].noclip);
+    }
+
+    #[test]
+    fn menus_lead_to_servers() {
+        let mut g = game();
+        press(&mut g, 0, DOWN);
+        press(&mut g, 0, CROSS);
+        assert!(g.state == State::Multiplayer && g.menu_item == 0);
+        press(&mut g, 0, CROSS);
+        assert!(g.state == State::Join);
+        press(&mut g, 0, CIRCLE);
+        press(&mut g, 0, DOWN);
+        press(&mut g, 0, CROSS);
+        assert!(g.state == State::Select && g.request == Some(Request::Host));
+        let mut g = game();
+        press(&mut g, 0, UP);
+        press(&mut g, 0, CROSS);
+        assert!(g.state == State::Credits);
     }
 }

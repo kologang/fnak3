@@ -10,11 +10,13 @@ use bevy::{
 };
 
 use crate::car::CAR_NAMES;
-use crate::game::{Game, State};
+use crate::game::{Game, Request, State};
 use crate::hud::can_draw;
 use crate::Running;
 
-pub const PROMPT: &str = "p1@fnak3:~$ ";
+/// For the player who types. Both are as long
+const PROMPTS: [&str; 2] = ["p1@fnak3:~$ ", "p2@fnak3:~$ "];
+pub const PROMPT_LENGTH: usize = PROMPTS[0].len();
 const SLIDE: f32 = 0.25; // seconds to open or close
 const MAX_LINES: usize = 100;
 const MAX_INPUT: usize = 200;
@@ -29,15 +31,64 @@ pub enum Ink {
     Error,
 }
 
+/// A line of text being typed
+#[derive(Default)]
+pub struct Line {
+    pub text: String,
+    /// where in it one types, in letters from the start
+    pub cursor: usize,
+}
+
+impl Line {
+    /// Where the letter at the cursor, or "before" letters earlier, starts
+    fn byte(&self, before: usize) -> usize {
+        let letter = self.text.char_indices().nth(self.cursor - before);
+        letter.map_or(self.text.len(), |(i, _)| i)
+    }
+
+    fn end(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    /// Type a key's letters, those "allowed", or move about
+    fn edit(&mut self, event: &KeyboardInput, ctrl: bool, most: usize, allowed: fn(char) -> bool) {
+        match &event.logical_key {
+            Key::Backspace if self.cursor > 0 => {
+                self.text.remove(self.byte(1));
+                self.cursor -= 1;
+            }
+            Key::Delete if self.cursor < self.end() => {
+                self.text.remove(self.byte(0));
+            }
+            Key::ArrowLeft => self.cursor = self.cursor.saturating_sub(1),
+            Key::ArrowRight => self.cursor = (self.cursor + 1).min(self.end()),
+            Key::Home => self.cursor = 0,
+            Key::End => self.cursor = self.end(),
+            _ if !ctrl => {
+                let text = event.text.as_deref().unwrap_or_default();
+                for c in text.chars().filter(|&c| allowed(c)).take(most.saturating_sub(self.end())) {
+                    self.text.insert(self.byte(0), c);
+                    self.cursor += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Console {
     pub open: bool,
     /// how far down it is, from 0 to 1, before easing
     slide: f32,
     blink: f32,
-    pub input: String,
-    /// where in it one types, in letters from the start
-    pub cursor: usize,
+    pub input: Line,
+    /// the host to join, typed in the menu for it
+    pub address: Line,
+    typing: bool,
+    /// whether commands are for the host's computer, and those to send there
+    pub remote: bool,
+    pub outgoing: Vec<String>,
     pub lines: Vec<(Ink, String)>,
     history: Vec<String>,
     /// which of them is being looked at; their number for none
@@ -56,40 +107,51 @@ impl Console {
         self.blink % 1.0 < 0.5
     }
 
+    /// What is before the line one types
+    pub fn prompt(&self) -> &'static str {
+        PROMPTS[self.remote as usize]
+    }
+
+    /// Whether the keyboard is for typing now
+    pub fn has_keyboard(&self) -> bool {
+        self.open || self.typing
+    }
+
     /// Whether a key is the console's rather than the game's
     pub fn took(&self, code: KeyCode) -> bool {
-        self.open || self.taken.contains(&code)
+        self.has_keyboard() || self.taken.contains(&code)
     }
 
     fn submit(&mut self, game: &mut Game) {
-        let line = std::mem::take(&mut self.input);
-        self.lines.push((Ink::Typed, format!("{PROMPT}{line}")));
+        let line = std::mem::take(&mut self.input).text;
+        self.say(Ink::Typed, format!("{}{line}", self.prompt()));
         if !line.trim().is_empty() {
-            match run(game, HOST, &line) {
-                Ok(answer) => self.lines.push((Ink::Plain, answer)),
-                Err(answer) => self.lines.push((Ink::Error, answer)),
+            if self.remote {
+                self.outgoing.push(line.clone());
+            } else {
+                match run(game, HOST, &line) {
+                    Ok(answer) => self.say(Ink::Plain, answer),
+                    Err(answer) => self.say(Ink::Error, answer),
+                }
             }
             if self.history.last() != Some(&line) {
                 self.history.push(line);
             }
         }
         self.at = self.history.len();
-        self.cursor = 0;
-        let extra = self.lines.len().saturating_sub(MAX_LINES);
-        self.lines.drain(..extra);
     }
 
-    /// Where the letter at the cursor, or "before" letters earlier, starts
-    fn byte(&self, before: usize) -> usize {
-        let letter = self.input.char_indices().nth(self.cursor - before);
-        letter.map_or(self.input.len(), |(i, _)| i)
+    pub fn say(&mut self, ink: Ink, line: String) {
+        self.lines.push((ink, line));
+        let extra = self.lines.len().saturating_sub(MAX_LINES);
+        self.lines.drain(..extra);
     }
 
     /// Bring back the command before or after the one shown
     fn recall(&mut self, back: bool) {
         self.at = if back { self.at.saturating_sub(1) } else { (self.at + 1).min(self.history.len()) };
-        self.input = self.history.get(self.at).cloned().unwrap_or_default();
-        self.cursor = self.input.chars().count();
+        self.input.text = self.history.get(self.at).cloned().unwrap_or_default();
+        self.input.cursor = self.input.end();
     }
 
     fn key(&mut self, event: &KeyboardInput, ctrl: bool, game: &mut Game) {
@@ -100,35 +162,28 @@ impl Console {
             }
             return;
         }
+        self.blink = 0.0;
         if !self.open {
+            if game.state == State::Join {
+                match &event.logical_key {
+                    Key::Escape => {
+                        game.state = State::Multiplayer;
+                        game.notice.clear();
+                    }
+                    Key::Enter => game.request = Some(Request::Join),
+                    _ => {
+                        self.address.edit(event, ctrl, 40, |c| c.is_ascii_alphanumeric() || ".:-".contains(c))
+                    }
+                }
+            }
             return;
         }
-        self.blink = 0.0;
         match &event.logical_key {
             Key::Escape => self.open = false,
             Key::Enter => self.submit(game),
-            Key::Backspace if self.cursor > 0 => {
-                self.input.remove(self.byte(1));
-                self.cursor -= 1;
-            }
-            Key::Delete if self.cursor < self.input.chars().count() => {
-                self.input.remove(self.byte(0));
-            }
-            Key::ArrowLeft => self.cursor = self.cursor.saturating_sub(1),
-            Key::ArrowRight => self.cursor = (self.cursor + 1).min(self.input.chars().count()),
-            Key::Home => self.cursor = 0,
-            Key::End => self.cursor = self.input.chars().count(),
             Key::ArrowUp => self.recall(true),
             Key::ArrowDown => self.recall(false),
-            _ if !ctrl => {
-                let text = event.text.as_deref().unwrap_or_default();
-                let room = MAX_INPUT.saturating_sub(self.input.chars().count());
-                for c in text.chars().filter(|&c| can_draw(c)).take(room) {
-                    self.input.insert(self.byte(0), c);
-                    self.cursor += 1;
-                }
-            }
-            _ => {}
+            _ => self.input.edit(event, ctrl, MAX_INPUT, can_draw),
         }
     }
 }
@@ -144,12 +199,14 @@ pub fn update(
     console.taken.retain(|&code| keys.pressed(code));
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     for event in events.read().filter(|event| event.state == ButtonState::Pressed) {
-        let was_open = console.open;
+        console.typing = game.0.state == State::Join;
+        let was_open = console.has_keyboard();
         console.key(event, ctrl, &mut game.0);
         if was_open && !console.taken.contains(&event.key_code) {
             console.taken.push(event.key_code);
         }
     }
+    console.typing = game.0.state == State::Join;
     let step = time.delta_secs() / SLIDE;
     console.slide = (console.slide + if console.open { step } else { -step }).clamp(0.0, 1.0);
     console.blink += time.delta_secs();
@@ -217,6 +274,19 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             let on = !player.noclip;
             game.set_noclip(target, on);
             Ok(format!("noclip {} for {label}", if on { "ON" } else { "OFF" }))
+        }
+        "flip" => {
+            if !args.is_empty() {
+                return Err("Usage: flip".into());
+            }
+            if !game.may_cheat(who, who) {
+                return Err("Can't use cheat command flip unless sv_cheats is 1".into());
+            }
+            if game.state != State::Play {
+                return Err("Can't use flip outside a game".into());
+            }
+            game.flip_car(who)?;
+            Ok("Flipped your car".into())
         }
         "spawn" => {
             // "spawn car 1", "spawn car renault" or "spawn renault"
@@ -326,6 +396,20 @@ mod tests {
     }
 
     #[test]
+    fn flip_needs_cheats_and_a_car() {
+        let mut g = playing();
+        assert!(run(&mut g, 0, "flip").unwrap_err().contains("sv_cheats"));
+        run(&mut g, 0, "sv_cheats 1").unwrap();
+        assert!(run(&mut g, 0, "flip").unwrap_err().contains("not in a car"));
+        run(&mut g, 0, "spawn car 1").unwrap();
+        g.cars[0].seats[0] = Some(0);
+        let id = g.cars[0].id;
+        g.players[0].sit(id);
+        run(&mut g, 0, "flip").unwrap();
+        assert!(g.cars[0].up().y < -0.9);
+    }
+
+    #[test]
     fn nonsense_is_refused() {
         let mut g = playing();
         run(&mut g, 0, "sv_cheats 1").unwrap();
@@ -376,28 +460,28 @@ mod tests {
         assert!(app.world().resource::<Console>().open);
         type_in(&mut app, "sv_cheats 12");
         tap(&mut app, KeyCode::Backspace, Key::Backspace, Some("\u{8}"));
-        assert_eq!(app.world().resource::<Console>().input, "sv_cheats 1");
+        assert_eq!(app.world().resource::<Console>().input.text, "sv_cheats 1");
         tap(&mut app, KeyCode::Enter, Key::Enter, Some("\r"));
         assert!(app.world().resource::<Running>().0.sv_cheats);
         tap(&mut app, KeyCode::ArrowUp, Key::ArrowUp, None);
-        assert_eq!(app.world().resource::<Console>().input, "sv_cheats 1");
+        assert_eq!(app.world().resource::<Console>().input.text, "sv_cheats 1");
 
         // typing in the middle
         let left = |app: &mut App| tap(app, KeyCode::ArrowLeft, Key::ArrowLeft, None);
         left(&mut app);
         left(&mut app);
         type_in(&mut app, "xy");
-        assert_eq!(app.world().resource::<Console>().input, "sv_cheatsxy 1");
+        assert_eq!(app.world().resource::<Console>().input.text, "sv_cheatsxy 1");
         tap(&mut app, KeyCode::Backspace, Key::Backspace, None);
         tap(&mut app, KeyCode::Delete, Key::Delete, None);
-        assert_eq!(app.world().resource::<Console>().input, "sv_cheatsx1");
+        assert_eq!(app.world().resource::<Console>().input.text, "sv_cheatsx1");
         for _ in 0..20 {
             left(&mut app);
         }
         tap(&mut app, KeyCode::Backspace, Key::Backspace, None); // (nothing there)
         tap(&mut app, KeyCode::ArrowRight, Key::ArrowRight, None);
         type_in(&mut app, "-");
-        assert_eq!(app.world().resource::<Console>().input, "s-v_cheatsx1");
+        assert_eq!(app.world().resource::<Console>().input.text, "s-v_cheatsx1");
 
         // the Esc that closes it does not reach the game until pressed again
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
@@ -416,5 +500,29 @@ mod tests {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::Escape);
         app.update();
         assert!(!app.world().resource::<Console>().took(KeyCode::Escape));
+    }
+
+    #[test]
+    fn an_address_is_typed_in_its_menu() {
+        let mut app = App::new();
+        let mut game = Game::new(GameData::shared());
+        game.state = State::Join;
+        app.init_resource::<Time>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Console>()
+            .add_message::<KeyboardInput>()
+            .insert_resource(Running(game))
+            .add_systems(Update, update);
+        type_in(&mut app, "192.168 .1.70!");
+        tap(&mut app, KeyCode::Backspace, Key::Backspace, None);
+        let console = app.world().resource::<Console>();
+        assert_eq!(console.address.text, "192.168.1.7");
+        // Backspace does not leave the menu, nor do the letters steer
+        assert!(console.took(KeyCode::KeyW) && console.input.text.is_empty());
+        tap(&mut app, KeyCode::Enter, Key::Enter, Some("\r"));
+        assert_eq!(app.world().resource::<Running>().0.request, Some(Request::Join));
+        tap(&mut app, KeyCode::Escape, Key::Escape, None);
+        assert!(app.world().resource::<Running>().0.state == State::Multiplayer);
+        assert!(!app.world().resource::<Console>().has_keyboard());
     }
 }

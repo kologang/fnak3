@@ -339,7 +339,8 @@ pub fn update_engines(
     mut engines: Query<(Entity, &Engine, Option<&mut AudioSink>)>,
 ) {
     let game = &game.0;
-    let waiting = pads.menu().is_some() || (game.players[0].inventory && !game.players[1].active);
+    let waiting = (pads.menu().is_some() && game.online.is_none())
+        || (game.players[0].inventory && !game.players[1].active);
     let running = |car: &&Car| game.state == State::Play && !waiting && !car.wreck && car.driver().is_some();
     for (entity, engine, sink) in &mut engines {
         match game.cars.iter().filter(running).find(|car| car.id == engine.0) {

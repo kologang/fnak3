@@ -10,6 +10,7 @@ use bevy::math::{Quat, Vec3};
 
 use crate::data::{CarModel, UNITS};
 use crate::game::*;
+use crate::wire::wire;
 
 pub const CAR_NAMES: [&str; 1] = ["renault"];
 pub const MAX_CARS: usize = 6;
@@ -139,6 +140,32 @@ pub struct Car {
     quiet: f32,
 }
 
+wire!(Controls { pedal, steer, handbrake, nitro, lean });
+wire!(Wheel { offset, roll, turn });
+wire!(Car {
+    id,
+    kind,
+    pos,
+    rot,
+    vel,
+    spin,
+    seats,
+    wheels,
+    controls,
+    wreck,
+    flipped,
+    fuse,
+    age,
+    revs,
+    tank,
+    burning,
+    gear,
+    throttle,
+    steer,
+    air_time,
+    quiet
+});
+
 /// What is at a point
 enum Probe {
     Free,
@@ -171,6 +198,29 @@ impl Car {
             air_time: 0.0,
             quiet: 0.0,
         }
+    }
+
+    /// Whether everything that has to be in some range is, in one from elsewhere
+    pub fn makes_sense(&self, kinds: usize) -> bool {
+        self.kind < kinds
+            && self.gear < RENAULT.gears.len()
+            && self.pos.length() < 1000.0
+            && self.vel.length() < 1000.0
+            && self.spin.length() < 1000.0
+            && (self.rot.length() - 1.0).abs() < 0.01
+            && self.seats.iter().flatten().all(|&player| player < 2)
+            && [
+                self.flipped,
+                self.age,
+                self.revs,
+                self.tank,
+                self.throttle,
+                self.steer,
+                self.air_time,
+                self.quiet,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
     }
 
     pub fn up(&self) -> Vec3 {
@@ -864,6 +914,22 @@ impl Game {
         Ok(())
     }
 
+    /// Turn the car a player is in upside down
+    pub fn flip_car(&mut self, index: usize) -> Result<(), String> {
+        let id = self.players[index].car.ok_or("You are not in a car")?;
+        let at = self.car_index(id).ok_or("You are not in a car")?;
+        let car = &mut self.cars[at];
+        if car.up().y < -0.3 {
+            return Err("It is upside down already".into());
+        }
+        let heading = yaw_of(car.forward()) as f32 * std::f32::consts::TAU / 4096.0;
+        car.rot = Quat::from_rotation_y(-heading) * Quat::from_rotation_z(std::f32::consts::PI);
+        // (the roof needs more room than the wheels did)
+        car.pos.y += 0.85;
+        car.spin = Vec3::ZERO;
+        Ok(())
+    }
+
     /// Whether the gate should open by itself for somebody driving up to it, and
     /// whether a car is in its way
     pub fn cars_at_gate(&self) -> (bool, bool) {
@@ -1042,6 +1108,20 @@ mod tests {
         }
         let car = &g.cars[0];
         assert!(crash && car.pos.x > edge && car.pos.y.abs() < 1.5, "{} {edge}", car.pos);
+    }
+
+    #[test]
+    fn flipping_it_and_rolling_back() {
+        let mut g = beside_a_car();
+        assert!(g.flip_car(0).is_err());
+        press(&mut g, 0, DOOR);
+        hold(&mut g, 30, [UP, 0]);
+        g.flip_car(0).unwrap();
+        hold(&mut g, 15, [0; 2]);
+        assert!(g.cars[0].up().y < -0.8 && g.flip_car(0).is_err());
+        hold(&mut g, 50, [LEFT, 0]);
+        hold(&mut g, 30, [0; 2]);
+        assert!(g.cars[0].up().y > 0.9 && g.players[0].hearts == MAX_HEARTS);
     }
 
     #[test]

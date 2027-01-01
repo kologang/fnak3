@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use crate::console::{Console, Ink, PROMPT};
+use crate::console::{Console, Ink, Line, PROMPT_LENGTH};
 use crate::game::{Game, State, MAX_HEARTS};
 use crate::pads::Pads;
 use crate::scene::is_split;
@@ -72,6 +72,22 @@ impl Canvas<'_> {
                         self.solid(x + i as i32 * 8 + col + 1, y + drop + row as i32, 1, 1, colour);
                     }
                 }
+            }
+        }
+    }
+
+    /// Text being typed, the part around the cursor if it is too long
+    fn line(&mut self, x: i32, y: i32, line: &Line, room: usize, lit: bool) {
+        let skipped = line.cursor.saturating_sub(room);
+        let typed: String = line.text.chars().skip(skipped).take(room + 1).collect();
+        self.text(x, y, &typed);
+        if lit {
+            let at = line.cursor - skipped;
+            let x = x + at as i32 * 8;
+            self.solid(x, y - 1, 7, 10, [210; 3]);
+            // the letter under it, dark
+            if let Some(letter) = typed.chars().nth(at) {
+                self.text_in(x, y, &letter.to_string(), [12, 14, 18]);
             }
         }
     }
@@ -247,20 +263,46 @@ const CREDITS: [&str; 12] = [
     "THANKS FOR PLAYING!",
 ];
 
-fn menu(c: &mut Canvas, game: &Game, names: &Names) {
+/// A menu's items, one under the other, with an arrow at the chosen one
+fn items(c: &mut Canvas, items: &[&str], chosen: usize) {
+    for (i, item) in items.iter().enumerate() {
+        let y = 92 + i as i32 * 20;
+        centred(c, y, item);
+        if i == chosen {
+            c.text(160 - item.len() as i32 * 4 - 16, y, ">");
+        }
+    }
+}
+
+fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
     match game.state {
         State::Menu => {
             centred(c, 50, "FNAK 3");
-            for (i, item) in ["START GAME", "OPTIONS", "CREDITS"].iter().enumerate() {
-                c.text(120, 100 + i as i32 * 20, item);
-                if i == game.menu_item {
-                    c.text(104, 100 + i as i32 * 20, ">");
-                }
-            }
+            let all = ["SINGLE PLAYER / SPLIT SCREEN", "MULTIPLAYER", "OPTIONS", "CREDITS"];
+            items(c, &all, game.menu_item);
             centred(c, 200, names.pick("D-PAD: MOVE   X: SELECT", "ARROWS: MOVE   SPACE: SELECT"));
             if names.pad {
                 centred(c, 214, "HOLD SELECT: GAMEPADS");
             }
+        }
+        State::Multiplayer => {
+            centred(c, 50, "MULTIPLAYER");
+            items(c, &["JOIN SERVER", "HOST SERVER"], game.menu_item);
+            centred(c, 150, &game.notice);
+            centred(c, 200, names.pick("X: SELECT   O: BACK", "SPACE: SELECT   ESC: BACK"));
+        }
+        State::Join => {
+            centred(c, 50, "JOIN SERVER");
+            centred(c, 84, "IP ADDRESS OF THE HOST:");
+            c.solid(64, 98, 192, 18, [10, 12, 18]);
+            c.frame(64, 98, 192, 18, 150);
+            c.line(70, 103, &console.address, 21, console.cursor_lit());
+            centred(c, 150, &game.notice);
+            centred(c, 200, names.pick("X: JOIN   O: BACK", "ENTER: JOIN   ESC: BACK"));
+        }
+        State::Waiting => {
+            centred(c, 100, &game.notice);
+            centred(c, 200, names.pick("O: BACK", "ESC: BACK"));
         }
         State::Options => {
             c.text(80, 100, "BACKGROUND: ");
@@ -278,7 +320,10 @@ fn menu(c: &mut Canvas, game: &Game, names: &Names) {
 }
 
 fn select(c: &mut Canvas, game: &Game, names: &Names) {
-    let name = format!("PLAYER {}", game.players[0].model + 1);
+    let name = format!("PLAYER {}", game.players[game.viewer(0)].model + 1);
+    if game.state == State::Select {
+        centred(c, 28, &game.notice);
+    }
     c.text(16, 12, "CHOOSE YOUR PLAYER");
     c.text(128, 196, &name);
     c.text(112, 196, "<");
@@ -353,7 +398,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         let over = car.up().y < 0.35 && car.driver() == Some(index);
         over.then_some("LEFT/RIGHT: ROLL OVER")
     } else {
-        let pad = index == 1 || names.pad;
+        let pad = (index == 1 && split) || names.pad;
         game.can_enter(p).map(|_| if pad { "TRIANGLE: GET IN" } else { "F: GET IN" })
     };
     if let Some(text) = door {
@@ -512,21 +557,9 @@ fn terminal(c: &mut Canvas, console: &Console) {
     // What is being typed, its end if it is too long, and the output above it
     let columns = ((w - 8) / 8) as usize;
     let y = bar - LINE - 2;
-    c.text_in(4, y, PROMPT, GREEN);
-    let room = columns - PROMPT.len() - 1;
-    let skipped = console.cursor.saturating_sub(room);
-    let typed: String = console.input.chars().skip(skipped).take(room + 1).collect();
-    let x = 4 + PROMPT.len() as i32 * 8;
-    c.text(x, y, &typed);
-    if console.cursor_lit() {
-        let at = console.cursor - skipped;
-        let x = x + at as i32 * 8;
-        c.solid(x, y - 1, 7, 10, [210; 3]);
-        // the letter under it, dark
-        if let Some(letter) = typed.chars().nth(at) {
-            c.text_in(x, y, &letter.to_string(), [12, 14, 18]);
-        }
-    }
+    c.text_in(4, y, console.prompt(), GREEN);
+    let room = columns - PROMPT_LENGTH - 1;
+    c.line(4 + PROMPT_LENGTH as i32 * 8, y, &console.input, room, console.cursor_lit());
     let mut y = y;
     'lines: for (ink, line) in console.lines.iter().rev() {
         let letters: Vec<char> = line.chars().collect();
@@ -542,7 +575,7 @@ fn terminal(c: &mut Canvas, console: &Console) {
             };
             c.text_in(4, y, &row, colour);
             if *ink == Ink::Typed && i == 0 {
-                c.text_in(4, y, PROMPT, GREEN);
+                c.text_in(4, y, &row[..PROMPT_LENGTH], GREEN);
             }
         }
     }
@@ -573,13 +606,22 @@ pub fn draw(
     let c = &mut Canvas { pixels, width, height, left, top: (height - H) / 2 };
 
     match game.state {
-        State::Menu | State::Options | State::Credits => menu(c, game, &names),
+        State::Menu | State::Options | State::Credits | State::Multiplayer | State::Join | State::Waiting => {
+            menu(c, game, console, &names)
+        }
         State::Select => select(c, game, &names),
         State::Play if !is_split(game) => {
-            if game.players[0].inventory {
-                inventory(c, game.players[0].equipped, &names);
+            let me = game.viewer(0);
+            let p = &game.players[me];
+            if p.choosing {
+                select(c, game, &names);
+            } else if p.inventory {
+                inventory(c, p.equipped, &names);
             } else {
-                world(c, game, 0, false, fps, &names);
+                world(c, game, me, false, fps, &names);
+                // (while hosting: where the other player can come)
+                (c.left, c.top) = (left, 0);
+                centred(c, 4, &game.notice);
             }
         }
         State::Play => {

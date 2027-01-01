@@ -1,0 +1,718 @@
+//! Playing over a network. The host runs the game, with the one who joins as its
+//! player 2: they send which buttons they hold, and get the whole state of the game
+//! back every tick. So as not to feel the delay, they also run the game themselves
+//! from there on, with the buttons the host has not had yet.
+
+use std::{
+    collections::VecDeque,
+    io::{ErrorKind, Read, Write},
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
+    sync::{
+        mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
+        Mutex,
+    },
+    thread,
+    time::Duration,
+};
+
+use bevy::prelude::Resource;
+
+use crate::console::{self, Console, Ink};
+use crate::game::{Game, Request, Sound, State, BACK, CIRCLE, START};
+use crate::wire::{wire_enum, Wire};
+
+pub const PORT: u16 = 6969;
+/// Sent first, so that other programs and versions are told apart
+const HELLO: &str = concat!("fnak3 ", env!("CARGO_PKG_VERSION"));
+const PATIENCE: Duration = Duration::from_secs(8);
+/// The longest message from the host, and from who joins
+const MOST: [usize; 2] = [1 << 18, 1 << 10];
+/// Ticks of buttons the host lets wait before it hurries, and that the other
+/// side plays ahead at most
+const QUEUE: usize = 3;
+const AHEAD: usize = 20;
+
+enum Message {
+    /// what the other side is
+    Hello(String),
+    /// not letting them in, and why
+    Refuse(String),
+    /// nothing to show yet
+    Wait,
+    /// a tick's buttons, numbered
+    Buttons(u32, u32),
+    /// typed in the console, and what came of it
+    Command(String),
+    Reply(bool, String),
+    /// the number of the last buttons that went into it, sounds, and the game
+    World(u32, Vec<Sound>, Vec<u8>),
+}
+
+wire_enum!(Sound { Shot, Hurt, Boom, Crash });
+
+impl Wire for Message {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Message::Hello(text) => (0u8, text.clone()).put(out),
+            Message::Refuse(text) => (1u8, text.clone()).put(out),
+            Message::Wait => 2u8.put(out),
+            Message::Buttons(number, held) => (3u8, *number, *held).put(out),
+            Message::Command(text) => (4u8, text.clone()).put(out),
+            Message::Reply(good, text) => (5u8, *good, text.clone()).put(out),
+            Message::World(number, sounds, state) => {
+                (6u8, *number).put(out);
+                sounds.put(out);
+                state.put(out);
+            }
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Option<Self> {
+        Some(match u8::get(from)? {
+            0 => Message::Hello(Wire::get(from)?),
+            1 => Message::Refuse(Wire::get(from)?),
+            2 => Message::Wait,
+            3 => Message::Buttons(Wire::get(from)?, Wire::get(from)?),
+            4 => Message::Command(Wire::get(from)?),
+            5 => Message::Reply(Wire::get(from)?, Wire::get(from)?),
+            6 => Message::World(Wire::get(from)?, Wire::get(from)?, Wire::get(from)?),
+            _ => return None,
+        })
+    }
+}
+
+/// A connection, with a thread for each direction. Dropping it sends what is
+/// still waiting and hangs up
+struct Link {
+    out: SyncSender<Message>,
+    incoming: Mutex<Receiver<Message>>,
+}
+
+impl Link {
+    fn new(stream: TcpStream, most: usize) -> std::io::Result<Link> {
+        stream.set_nonblocking(false)?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(PATIENCE))?;
+        stream.set_write_timeout(Some(PATIENCE))?;
+        let (mut reader, mut writer) = (stream.try_clone()?, stream);
+        let (out, outgoing) = sync_channel::<Message>(16);
+        let (received, incoming) = sync_channel(256);
+        thread::spawn(move || {
+            for message in outgoing {
+                let mut bytes = vec![0; 4];
+                message.put(&mut bytes);
+                let length = (bytes.len() - 4) as u32;
+                bytes[..4].copy_from_slice(&length.to_le_bytes());
+                if writer.write_all(&bytes).is_err() {
+                    break;
+                }
+            }
+            let _ = writer.shutdown(Shutdown::Both);
+        });
+        thread::spawn(move || {
+            let mut read = || {
+                let mut length = [0; 4];
+                reader.read_exact(&mut length).ok()?;
+                let length = u32::from_le_bytes(length) as usize;
+                if length > most {
+                    return None;
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).ok()?;
+                Message::get(&mut &bytes[..])
+            };
+            while let Some(message) = read() {
+                if received.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Link { out, incoming: Mutex::new(incoming) })
+    }
+
+    /// False if it did not go: the other side is not keeping up, or has gone
+    fn send(&self, message: Message) -> bool {
+        self.out.try_send(message).is_ok()
+    }
+
+    /// The next message, if there is one. An error when they have hung up
+    fn next(&mut self) -> Result<Option<Message>, ()> {
+        match self.incoming.get_mut().unwrap().try_recv() {
+            Ok(message) => Ok(Some(message)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(()),
+        }
+    }
+}
+
+/// The one who has joined a host
+struct Guest {
+    link: Link,
+    /// whether they have said what they are
+    known: bool,
+    queue: VecDeque<(u32, u32)>,
+    /// the last buttons used
+    last: (u32, u32),
+    /// sounds they have not been sent
+    sounds: Vec<Sound>,
+}
+
+enum Side {
+    Off,
+    Host {
+        listener: TcpListener,
+        guest: Option<Guest>,
+    },
+    Connecting(Mutex<Receiver<Result<TcpStream, String>>>),
+    Joined {
+        link: Link,
+        number: u32,
+        /// buttons the host has not had yet, as far as is known
+        ahead: VecDeque<(u32, u32)>,
+        before: u32,
+        sounds: Vec<Sound>,
+    },
+}
+
+#[derive(Resource)]
+pub struct Net {
+    side: Side,
+    port: u16,
+}
+
+impl Default for Net {
+    fn default() -> Net {
+        Net { side: Side::Off, port: PORT }
+    }
+}
+
+/// This computer's address on its own network. (Nothing is sent: it only asks
+/// which way out there is)
+fn own_address() -> Option<String> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(("192.0.2.1", 9)).ok()?;
+    Some(socket.local_addr().ok()?.ip().to_string())
+}
+
+fn waiting_notice() -> String {
+    match own_address() {
+        Some(address) => format!("WAITING FOR PLAYER 2 AT {address}"),
+        None => "WAITING FOR PLAYER 2".into(),
+    }
+}
+
+/// Look a host up and connect to it, which can take a while
+fn connect(address: &str, port: u16) -> Result<TcpStream, String> {
+    // (the port may be typed, but need not be)
+    let name = address.strip_suffix(&format!(":{port}")).unwrap_or(address);
+    let found = (name, port).to_socket_addrs().map_err(|_| format!("NO SUCH ADDRESS: {name}"))?;
+    let mut why = format!("NO SUCH ADDRESS: {name}");
+    for address in found {
+        match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
+            Ok(stream) => return Ok(stream),
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => why = "NO SERVER THERE".into(),
+            Err(_) => why = "NO ANSWER".into(),
+        }
+    }
+    Err(why)
+}
+
+impl Net {
+    /// Whether the game goes on even if this player's menus are open
+    pub fn is_on(&self) -> bool {
+        !matches!(self.side, Side::Off)
+    }
+
+    /// Back to the menu, saying why
+    fn stop(&mut self, game: &mut Game, state: State, why: &str) {
+        self.side = Side::Off;
+        game.leave_online(state);
+        game.notice = why.into();
+    }
+
+    fn host(&mut self, game: &mut Game) {
+        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, self.port));
+        match listener.and_then(|l| l.set_nonblocking(true).map(|_| l)) {
+            Ok(listener) => {
+                self.port = listener.local_addr().map_or(self.port, |a| a.port());
+                self.side = Side::Host { listener, guest: None };
+                game.online = Some(0);
+                game.notice = waiting_notice();
+            }
+            Err(error) if error.kind() == ErrorKind::AddrInUse => {
+                let why = format!("PORT {} IS ALREADY IN USE", self.port);
+                self.stop(game, State::Multiplayer, &why);
+            }
+            Err(_) => self.stop(game, State::Multiplayer, "CANNOT HOST A SERVER"),
+        }
+    }
+
+    fn join(&mut self, game: &mut Game, address: &str) {
+        let (address, port) = (address.trim().to_string(), self.port);
+        if address.is_empty() {
+            return;
+        }
+        let (done, result) = sync_channel(1);
+        game.notice = format!("CONNECTING TO {address}");
+        game.state = State::Waiting;
+        thread::spawn(move || done.send(connect(&address, port)));
+        self.side = Side::Connecting(Mutex::new(result));
+    }
+
+    /// Everything that has come in since the last frame
+    pub fn poll(&mut self, game: &mut Game, console: &mut Console) {
+        match game.request.take() {
+            Some(Request::Host) => self.host(game),
+            Some(Request::Join) => self.join(game, &console.address.text),
+            Some(Request::Leave) => self.stop(game, State::Multiplayer, ""),
+            None => {}
+        }
+        match &mut self.side {
+            Side::Off => {}
+            Side::Host { .. } => self.poll_host(game),
+            Side::Connecting(result) => match result.get_mut().unwrap().try_recv() {
+                Ok(Ok(stream)) => match Link::new(stream, MOST[0]) {
+                    Ok(link) => {
+                        link.send(Message::Hello(HELLO.into()));
+                        self.side = Side::Joined {
+                            link,
+                            number: 0,
+                            ahead: VecDeque::new(),
+                            before: u32::MAX,
+                            sounds: Vec::new(),
+                        };
+                        game.notice = "WAITING FOR THE HOST".into();
+                    }
+                    Err(_) => self.stop(game, State::Join, "CANNOT CONNECT"),
+                },
+                Ok(Err(why)) => self.stop(game, State::Join, &why),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.stop(game, State::Join, "CANNOT CONNECT"),
+            },
+            Side::Joined { .. } => self.poll_joined(game, console),
+        }
+        console.remote = matches!(self.side, Side::Joined { .. });
+    }
+
+    fn poll_host(&mut self, game: &mut Game) {
+        if matches!(game.state, State::Menu | State::Multiplayer) {
+            return self.stop(game, game.state, "");
+        }
+        let Side::Host { listener, guest } = &mut self.side else { return };
+        while let Ok((stream, _)) = listener.accept() {
+            let Ok(link) = Link::new(stream, MOST[1]) else { continue };
+            if guest.is_some() {
+                link.send(Message::Refuse("THE SERVER IS FULL".into()));
+            } else {
+                *guest =
+                    Some(Guest { link, known: false, queue: default(), last: (0, 0), sounds: Vec::new() });
+            }
+        }
+        let Some(them) = guest else { return };
+        let gone = loop {
+            match them.link.next() {
+                Err(()) => break true,
+                Ok(None) => break false,
+                Ok(Some(Message::Hello(hello))) if !them.known => {
+                    if hello != HELLO {
+                        them.link.send(Message::Refuse(format!("THE HOST HAS {HELLO}")));
+                        break true;
+                    }
+                    them.known = true;
+                }
+                Ok(Some(Message::Buttons(number, held))) if them.known => {
+                    them.queue.push_back((number, held));
+                }
+                Ok(Some(Message::Command(line))) if them.known => {
+                    let (good, text) = match console::run(game, 1, &line) {
+                        Ok(text) => (true, text),
+                        Err(text) => (false, text),
+                    };
+                    them.link.send(Message::Reply(good, text));
+                }
+                // (not one of ours)
+                Ok(Some(_)) => break true,
+            }
+        };
+        if gone {
+            *guest = None;
+            game.part();
+            game.notice = waiting_notice();
+        } else if them.known && game.state == State::Play && !game.players[1].active {
+            game.join();
+            game.notice.clear();
+        }
+    }
+
+    fn poll_joined(&mut self, game: &mut Game, console: &mut Console) {
+        let Side::Joined { link, ahead, sounds, before, .. } = &mut self.side else { return };
+        for line in console.outgoing.drain(..) {
+            link.send(Message::Command(line));
+        }
+        let mut latest = None;
+        let mut why = None;
+        loop {
+            match link.next() {
+                Ok(None) => break,
+                Ok(Some(Message::World(number, heard, state))) => {
+                    sounds.extend(heard);
+                    latest = Some((number, state));
+                }
+                Ok(Some(Message::Reply(good, text))) => {
+                    console.say(if good { Ink::Plain } else { Ink::Error }, text);
+                }
+                Ok(Some(Message::Wait)) => {}
+                Ok(Some(Message::Refuse(text))) => {
+                    why = Some(text);
+                    break;
+                }
+                Ok(Some(_)) => {
+                    why = Some("THAT IS NOT A SERVER".into());
+                    break;
+                }
+                Err(()) => {
+                    why = Some("THE HOST HAS GONE".into());
+                    break;
+                }
+            }
+        }
+        if let Some((number, state)) = latest.filter(|_| why.is_none()) {
+            if game.restore(&state) {
+                game.online = Some(1);
+                game.state = State::Play;
+                game.notice.clear();
+                // Catch up with what this player has done since
+                ahead.retain(|buttons| buttons.0 > number);
+                for &(_, held) in ahead.iter() {
+                    game.tick([game.last_held(0), held]);
+                }
+            } else {
+                why = Some("THAT IS NOT A SERVER".into());
+            }
+        }
+        if let Some(why) = why {
+            game.ignore_held(*before);
+            self.stop(game, State::Join, &why);
+        }
+    }
+
+    /// Move the game on by a tick, here or there. Gives the sounds to play
+    pub fn tick(&mut self, game: &mut Game, held: [u32; 2]) -> Vec<Sound> {
+        // (each computer has one player, who may use either gamepad)
+        let own = held[0] | held[1];
+        match &mut self.side {
+            Side::Off => game.tick(held),
+            Side::Connecting(_) => game.tick([own, 0]),
+            Side::Host { guest, .. } => {
+                let mut theirs = 0;
+                if let Some(them) = guest {
+                    // Hurry if they have piled up, without losing a press
+                    while them.queue.len() > QUEUE {
+                        let skipped = them.queue.pop_front().unwrap();
+                        them.queue[0].1 |= skipped.1;
+                    }
+                    them.last = them.queue.pop_front().unwrap_or(them.last);
+                    // (they come and go by their connection)
+                    theirs = them.last.1 & !START;
+                }
+                game.tick([own, theirs]);
+                if let Some(them) = guest.as_mut().filter(|them| them.known) {
+                    if game.state == State::Play && game.players[1].active {
+                        them.sounds.extend(&game.sounds);
+                        let sounds = them.sounds.clone();
+                        if them.link.send(Message::World(them.last.0, sounds, game.snapshot())) {
+                            them.sounds.clear();
+                        }
+                        them.sounds.truncate(32);
+                    } else {
+                        them.link.send(Message::Wait);
+                    }
+                }
+            }
+            Side::Joined { link, number, ahead, before, sounds } => {
+                let hit = own & !*before;
+                *before = own;
+                let me = &game.players[1];
+                let leave = match game.state {
+                    State::Play if me.choosing => BACK | START | CIRCLE,
+                    State::Play if !me.inventory => BACK | START,
+                    State::Play => 0,
+                    _ => BACK | START | CIRCLE,
+                };
+                if hit & leave != 0 {
+                    game.ignore_held(own);
+                    self.stop(game, State::Multiplayer, "");
+                    return Vec::new();
+                }
+                let buttons = own & !START;
+                *number += 1;
+                link.send(Message::Buttons(*number, buttons));
+                if game.state == State::Play {
+                    // (without news for long, wait for it)
+                    if ahead.len() < AHEAD {
+                        ahead.push_back((*number, buttons));
+                        game.tick([game.last_held(0), buttons]);
+                    }
+                }
+                // The host says what is to be heard
+                return std::mem::take(sounds);
+            }
+        }
+        game.sounds.clone()
+    }
+}
+
+fn default<T: Default>() -> T {
+    T::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::GameData;
+    use crate::game::{CROSS, JUMP, RIGHT, UP};
+
+    struct Computer {
+        net: Net,
+        game: Game,
+        console: Console,
+    }
+
+    impl Computer {
+        fn new(port: u16) -> Computer {
+            let game = Game::new(GameData::shared());
+            Computer { net: Net { side: Side::Off, port }, game, console: Console::default() }
+        }
+
+        fn frame(&mut self, held: u32) -> Vec<Sound> {
+            self.net.poll(&mut self.game, &mut self.console);
+            self.net.tick(&mut self.game, [held, 0])
+        }
+
+        fn join(port: u16) -> Computer {
+            let mut c = Computer::new(port);
+            c.game.state = State::Join;
+            c.console.address.text = "127.0.0.1".into();
+            c.game.request = Some(Request::Join);
+            c
+        }
+    }
+
+    /// Run both until "done", with these buttons held
+    fn run(a: &mut Computer, b: &mut Computer, held: [u32; 2], done: impl Fn(&Game, &Game) -> bool) {
+        for _ in 0..600 {
+            a.frame(held[0]);
+            b.frame(held[1]);
+            if done(&a.game, &b.game) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(3));
+        }
+        panic!("never happened: {:?} {:?} {}", a.game.state, b.game.state, b.game.notice);
+    }
+
+    fn run_for(a: &mut Computer, b: &mut Computer, held: [u32; 2], ticks: i32) {
+        for _ in 0..ticks {
+            a.frame(held[0]);
+            b.frame(held[1]);
+            thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    /// A host in the world, on any free port
+    fn hosting() -> Computer {
+        let mut host = Computer::new(0);
+        host.game.host();
+        host.frame(0);
+        assert!(host.game.online == Some(0) && host.game.state == State::Select, "{}", host.game.notice);
+        host
+    }
+
+    fn playing() -> (Computer, Computer) {
+        let mut host = hosting();
+        let mut guest = Computer::join(host.net.port);
+        // the host is still choosing
+        run(&mut host, &mut guest, [0, 0], |_, g| g.notice == "WAITING FOR THE HOST");
+        run_for(&mut host, &mut guest, [0, 0], 10);
+        assert!(guest.game.state == State::Waiting);
+        run(&mut host, &mut guest, [CROSS, 0], |h, _| h.state == State::Play);
+        run(&mut host, &mut guest, [0, 0], |_, g| g.state == State::Play && g.players[1].choosing);
+        let first = guest.game.players[1].model;
+        run(&mut host, &mut guest, [0, RIGHT], |h, _| h.players[1].model != first);
+        run_for(&mut host, &mut guest, [0, 0], 5);
+        run(&mut host, &mut guest, [0, CROSS], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
+        run_for(&mut host, &mut guest, [0, 0], 10);
+        (host, guest)
+    }
+
+    #[test]
+    fn plays_together() {
+        let (mut host, mut guest) = playing();
+        let before = (host.game.players[0].px, host.game.players[1].px);
+        run_for(&mut host, &mut guest, [0, UP], 15);
+        run_for(&mut host, &mut guest, [0, 0], 15);
+        assert!(before.1 - host.game.players[1].px > 150, "the guest did not walk");
+        assert_eq!(host.game.players[0].px, before.0);
+        run_for(&mut host, &mut guest, [UP, 0], 10);
+        run_for(&mut host, &mut guest, [0, 0], 15);
+        for i in 0..2 {
+            let (a, b) = (&host.game.players[i], &guest.game.players[i]);
+            assert_eq!((a.px, a.pz, a.py, a.yaw, a.hearts), (b.px, b.pz, b.py, b.yaw, b.hearts));
+        }
+        assert!(before.0 > guest.game.players[0].px, "the host did not walk there");
+        // a tap is not lost
+        guest.frame(JUMP);
+        run(&mut host, &mut guest, [0, 0], |h, _| h.players[1].py < 0);
+    }
+
+    #[test]
+    fn the_guest_feels_no_delay() {
+        let (_host, mut guest) = playing();
+        // with no word from the host, one's own buttons still work at once
+        let before = guest.game.players[1].px;
+        guest.frame(UP);
+        guest.frame(UP);
+        assert!(guest.game.players[1].px < before);
+        for _ in 0..100 {
+            guest.net.tick(&mut guest.game, [UP, 0]);
+        }
+        let Side::Joined { ahead, .. } = &guest.net.side else { panic!() };
+        assert_eq!(ahead.len(), AHEAD);
+    }
+
+    #[test]
+    fn the_guest_has_a_console_with_their_own_rights() {
+        let (mut host, mut guest) = playing();
+        let mut ask = |host: &mut Computer, line: &str| {
+            guest.console.outgoing.push(line.into());
+            let before = guest.console.lines.len();
+            for _ in 0..600 {
+                host.frame(0);
+                guest.frame(0);
+                if guest.console.lines.len() > before {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(3));
+            }
+            let noclip = host.game.players.each_ref().map(|p| p.noclip);
+            (guest.console.lines.last().expect("an answer").0, noclip)
+        };
+        assert_eq!(ask(&mut host, "noclip"), (Ink::Error, [false; 2]));
+        assert_eq!(ask(&mut host, "sv_cheats 1"), (Ink::Error, [false; 2]));
+        host.game.set_cheats(true, false);
+        assert_eq!(ask(&mut host, "noclip p1"), (Ink::Error, [false; 2]));
+        assert_eq!(ask(&mut host, "noclip"), (Ink::Plain, [false, true]));
+        assert_eq!(ask(&mut host, "spawn renault").0, Ink::Plain);
+        assert_eq!(host.game.cars.len(), 1);
+    }
+
+    #[test]
+    fn leaving_ends_it_for_the_other() {
+        let (mut host, mut guest) = playing();
+        run(&mut host, &mut guest, [0, BACK], |h, g| g.state == State::Multiplayer && !h.players[1].active);
+        assert!(host.game.state == State::Play && guest.game.online.is_none());
+        // and the host is ready for the next
+        let mut next = Computer::join(host.net.port);
+        run(&mut host, &mut next, [0, 0], |h, g| h.players[1].choosing && g.state == State::Play);
+        // the host goes back to the menu
+        run(&mut host, &mut next, [BACK, 0], |h, g| h.state == State::Menu && g.state == State::Join);
+        assert_eq!(next.game.notice, "THE HOST HAS GONE");
+        assert!(!host.net.is_on() && !next.net.is_on());
+    }
+
+    #[test]
+    fn strangers_are_refused() {
+        let (mut host, mut guest) = playing();
+        let mut third = Computer::join(host.net.port);
+        run(&mut host, &mut third, [0, 0], |_, g| g.notice == "THE SERVER IS FULL");
+        guest.frame(0);
+        assert!(guest.game.state == State::Play);
+
+        // nobody there, and something that is no game at all
+        let mut host = hosting();
+        let mut nonsense = TcpStream::connect(("127.0.0.1", host.net.port)).unwrap();
+        nonsense.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        for _ in 0..30 {
+            host.frame(0);
+            thread::sleep(Duration::from_millis(3));
+        }
+        let Side::Host { guest, .. } = &host.net.side else { panic!() };
+        assert!(guest.is_none() && host.game.state == State::Select);
+        let port = host.net.port;
+        drop(host);
+        let mut alone = Computer::join(port);
+        let mut other = Computer::new(0);
+        run(&mut other, &mut alone, [0, 0], |_, g| g.notice == "NO SERVER THERE" && g.state == State::Join);
+    }
+
+    #[test]
+    fn a_taken_port_is_reported() {
+        let host = hosting();
+        let mut second = Computer::new(host.net.port);
+        second.game.host();
+        second.frame(0);
+        assert!(second.game.state == State::Multiplayer && second.game.notice.contains("IN USE"));
+    }
+
+    #[test]
+    fn broken_states_are_refused() {
+        let (host, mut guest) = playing();
+        let good = host.game.snapshot();
+        println!("{} bytes a tick", good.len());
+        assert!(good.len() < 4000 && guest.game.restore(&good));
+        assert!(!guest.game.restore(&good[..good.len() - 1]) && !guest.game.restore(&[]));
+        for i in 0..good.len() {
+            let mut bad = good.clone();
+            bad[i] ^= 0xff;
+            guest.game.restore(&bad); // (refused or not, it must not crash)
+        }
+    }
+
+    #[test]
+    fn every_real_state_is_accepted() {
+        use crate::game::{DOOR, DOWN, FIRE, ITEMS, LEFT, NOCLIP, R1, R2, RUN};
+        let mut random = 99u32;
+        let mut next = |below: usize| {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            (random >> 16) as usize % below
+        };
+        let (mut a, mut b) = (Game::new(GameData::shared()), Game::new(GameData::shared()));
+        for _ in 0..2 {
+            a.tick([CROSS, 0]);
+            a.tick([0, 0]);
+        }
+        a.join();
+        a.set_cheats(true, false);
+        let choices = [
+            UP,
+            UP,
+            UP | RUN,
+            DOWN,
+            LEFT,
+            RIGHT,
+            CROSS,
+            JUMP,
+            R2,
+            R2 | FIRE,
+            DOOR,
+            ITEMS,
+            NOCLIP,
+            R1,
+            UP | JUMP,
+        ];
+        let mut held = [0; 2];
+        for tick in 0..9000 {
+            if tick % 7 == 0 {
+                held = [0, 1].map(|_| choices[next(choices.len())] | choices[next(choices.len())]);
+            }
+            if tick % 300 == 0 {
+                let _ = a.spawn_car(tick / 300 % 2, 0);
+            }
+            if tick % 700 == 0 {
+                let _ = a.flip_car(0);
+            }
+            a.tick(held);
+            assert!(b.restore(&a.snapshot()), "tick {tick}: {}", a.nonsense());
+        }
+    }
+}

@@ -56,8 +56,8 @@ mouse, or gamepad.
 ## Console
 
 F12 or the backtick key slides a Yakuake style console down from the top, and back
-up (so does Esc). Only player 1 has it, as the keyboard is theirs; the game goes
-on underneath. The up and down arrows go through earlier commands, and left and
+up (so does Esc). In split screen only player 1 has it, as the keyboard is
+theirs; the game goes on underneath. The up and down arrows go through earlier commands, and left and
 right move the cursor.
 
 | Command          | What it does                                                |
@@ -66,6 +66,7 @@ right move the cursor.
 | `host_cheats 1`  | Lets only the host, player 1, cheat (`0`: no longer)        |
 | `noclip`         | Fly through everything, or stop. Needs one of the above     |
 | `noclip p2`      | The same for player 2. Only the host can do it for others   |
+| `flip`           | Turns the car you are in upside down. Needs cheats too      |
 | `spawn car 1`    | Puts a car in front of you. Or `spawn car renault`, or `spawn renault` |
 
 Without a number, the first two say what they are set to. On a gamepad,
@@ -76,6 +77,21 @@ coordinates again once cheats are off; H on the keyboard always does.
 Flying: Cross / Space goes up, Circle, R2 / Ctrl down, and Square / Shift is faster.
 Stopping inside a wall puts one back at the last place with room to stand. Turning
 both cheats off stops everybody's noclip.
+
+## Multiplayer
+
+Two can play over a network, each on their own computer with the whole screen. One
+picks MULTIPLAYER, then HOST SERVER: the screen shows the address of their computer
+on its own network. The other picks JOIN SERVER and types that address. The port is
+always 6969 (TCP). To play over the internet, the host has to let that port through
+their firewall and forward it on their router, and the other types the host's
+public address. Both need the same version of the game.
+
+The host is player 1 and runs the game. Who joins is player 2, and can use the
+keyboard or a gamepad. They have a console too, with player 2's rights: under
+`sv_cheats 1` they can cheat for themselves. The server closes when the host goes
+back to the main menu. There is no password, and nothing is encrypted: anybody who
+can reach the port can take the free place.
 
 ## Cars
 
@@ -117,13 +133,16 @@ The background colour chosen in the options and the gamepads' players are saved 
 - `src/car.rs`: cars: driving, crashes, explosions, getting in and out
 - `src/carview.rs`: draws them and their fire, and plays their engines
 - `src/hud.rs`: text, hearts, menus, the console's looks
+- `src/net.rs`: hosting and joining servers
+- `src/wire.rs`: the game's state as bytes, for sending
 - `src/pads.rs`: which gamepad is whose, and the menu for it
 - `src/console.rs`: the console's typing, sliding and commands
 - `src/main.rs`: app, input, sound
 - `src/load/`: builds the map, characters and pistol from the models
 - `assets/models`, `assets/sounds`: the game's files, read when it starts
 
-`cargo test` checks the gates, hits, round restart, cars, cheats and sounds.
+`cargo test` checks the gates, hits, round restart, cars, cheats, sounds and
+playing over a network.
 
 ## Changing the models
 
