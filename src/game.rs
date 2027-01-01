@@ -626,6 +626,8 @@ pub struct Game {
     pub binding: Option<(usize, usize)>,
     /// whether what the buttons do is shown in the corner
     pub legend: bool,
+    /// the whole game is to close
+    pub closing: bool,
     /// how far the credits have gone up, in the screen's pixels
     pub credits: f32,
     /// the character and shirt of whoever plays at this computer
@@ -698,6 +700,7 @@ impl Game {
             slot: 0,
             binding: None,
             credits: 0.0,
+            closing: false,
             legend: false,
             skin: (0, 0),
             name: String::new(),
@@ -2257,13 +2260,14 @@ impl Game {
         match self.shown() {
             State::Play => {}
             State::Menu => {
-                self.choose(hit, 5);
+                self.choose(hit, 6);
                 if press {
                     match self.menu_item {
                         0 => self.begin(),
                         1 => self.go(State::Multiplayer, 0),
                         2 => self.go(State::Options, 0),
                         3 => self.go(State::Skin, 0),
+                        5 => self.closing = true,
                         _ => {
                             // (the first line is there at once)
                             self.credits = 90.0;
@@ -2842,7 +2846,7 @@ mod tests {
         for _ in 0..9 {
             press(&mut g, 0, DOWN);
         }
-        assert_eq!(g.menu_item, 4);
+        assert_eq!(g.menu_item, 5);
     }
 
     /// Jump with "held" down: how high and how far it goes
@@ -3286,6 +3290,11 @@ mod tests {
         assert_eq!(g.credits, 0.0);
         press(&mut g, 0, CIRCLE);
         assert!(g.state == State::Menu && g.menu_item == 4);
+        // and the last one closes the game
+        press(&mut g, 0, DOWN);
+        assert!(g.menu_item == 5 && !g.closing);
+        press(&mut g, 0, CROSS);
+        assert!(g.closing);
     }
 
     #[test]

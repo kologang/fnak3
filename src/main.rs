@@ -210,6 +210,7 @@ fn main() {
                 pc::input,
                 (point, maps::update, run_game, scene::show_map).chain(),
                 save_settings,
+                quit,
                 (
                     scene::update_views,
                     scene::update_world,
@@ -345,6 +346,13 @@ fn kind_of(pad: &Gamepad, name: Option<&Name>) -> String {
     match (pad.vendor_id(), pad.product_id()) {
         (Some(vendor), Some(product)) => format!("{vendor:04x}:{product:04x}"),
         _ => name.map_or("gamepad".into(), |name| name.as_str().replace(['\n', '='], " ").trim().to_string()),
+    }
+}
+
+/// As chosen in the main menu. (pc.rs closes its browser then)
+fn quit(game: Res<Running>, mut exits: MessageWriter<AppExit>) {
+    if game.0.closing {
+        exits.write(AppExit::Success);
     }
 }
 
@@ -652,6 +660,22 @@ mod tests {
         let window = Vec2::new(1920.0, 1080.0);
         let shown = upscale(window, UVec2::new(427, 240)) * Vec2::new(427.0, 240.0);
         assert!((shown - window).abs().max_element() < 0.01);
+    }
+
+    #[test]
+    fn quit_closes_the_game() {
+        let mut app = App::new();
+        let mut game = Game::new(data::GameData::shared());
+        game.go(State::Menu, 5);
+        app.add_message::<AppExit>().insert_resource(Running(game)).add_systems(Update, quit);
+        app.update();
+        assert!(app.should_exit().is_none());
+        let game = &mut app.world_mut().resource_mut::<Running>().0;
+        game.state = State::Menu;
+        game.tick([0; 2]);
+        game.tick([CROSS, 0]);
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
     }
 
     #[test]

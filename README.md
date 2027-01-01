@@ -73,6 +73,8 @@ gamepad's buttons stay as they are.
 In the world the screen only says what can be done right there, such as opening the gate or getting
 into a car. L shows what all the other buttons do in the bottom right corner, and hides it again.
 
+QUIT, the last one in the main menu, closes the game.
+
 CREDITS scrolls slowly by itself. Down, on the keyboard or the D-pad, or the mouse wheel makes it
 faster, and up goes back.
 

@@ -531,10 +531,15 @@ const CREDITS_ROWS: std::ops::Range<i32> = 30..210;
 /// How far they go, from below those rows until the last line has left at the top
 pub const CREDITS_WAY: i32 = CREDITS.len() as i32 * CREDITS_STEP + CREDITS_ROWS.end - CREDITS_ROWS.start;
 
+/// Where one of a menu's items is. A long menu starts higher
+fn item_y(items: &[&str], i: usize) -> i32 {
+    (if items.len() > 5 { 78 } else { 92 }) + i as i32 * 20
+}
+
 /// A menu's items, one under the other, with an arrow at the chosen one
 fn items(c: &mut Canvas, items: &[&str], chosen: usize) {
     for (i, item) in items.iter().enumerate() {
-        let y = 92 + i as i32 * 20;
+        let y = item_y(items, i);
         centred(c, y, item);
         if i == chosen {
             c.text(160 - item.len() as i32 * 4 - 16, y, ">");
@@ -586,7 +591,7 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
     let mut items = |items: &[&str]| {
         for (i, item) in items.iter().enumerate() {
             let w = item.len() as i32 * 8 + 16;
-            here([160 - w / 2, 86 + i as i32 * 20, w, 19], Touch::Item(i));
+            here([160 - w / 2, item_y(items, i) - 6, w, 19], Touch::Item(i));
         }
     };
     const BACK_AT: [i32; 4] = [246, 8, 60, 16];
@@ -672,7 +677,8 @@ fn has_back(game: &Game) -> bool {
     }
 }
 
-const MAIN_MENU: [&str; 5] = ["SINGLE PLAYER / SPLIT SCREEN", "MULTIPLAYER", "OPTIONS", "SKIN", "CREDITS"];
+const MAIN_MENU: [&str; 6] =
+    ["SINGLE PLAYER / SPLIT SCREEN", "MULTIPLAYER", "OPTIONS", "SKIN", "CREDITS", "QUIT"];
 const PAUSED: [&str; 4] = ["RESUME GAME", "OPTIONS", "SKIN", "QUIT TO MAIN MENU"];
 const MULTIPLAYER: [&str; 2] = ["JOIN SERVER", "HOST SERVER"];
 
@@ -1356,9 +1362,9 @@ mod tests {
             let middle = size.as_ivec2() / 2;
             let at = |x: i32, y: i32| middle + IVec2::new(x - 160, y - 120);
             let touch = |g: &Game, x, y| touched(&zones(size, g, &pads), at(x, y)).map(|z| z.1);
-            assert_eq!(touch(&g, 160, 96), Some(Touch::Item(0)));
-            assert_eq!(touch(&g, 160, 116), Some(Touch::Item(1)));
-            assert_eq!(touch(&g, 10, 96), None);
+            assert_eq!(touch(&g, 160, 82), Some(Touch::Item(0)));
+            assert_eq!(touch(&g, 160, 182), Some(Touch::Item(5)));
+            assert_eq!(touch(&g, 10, 82), None);
             assert_eq!(touch(&g, 270, 14), None);
             g.state = State::Join;
             assert_eq!(touch(&g, 160, 130), Some(Touch::Press(CROSS)));
