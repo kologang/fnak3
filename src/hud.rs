@@ -7,6 +7,7 @@ use bevy::prelude::*;
 
 use crate::console::{Console, Ink, PROMPT};
 use crate::game::{Game, State, MAX_HEARTS};
+use crate::pads::Pads;
 use crate::scene::is_split;
 
 /// The PS1's screen, which positions are given in
@@ -256,6 +257,9 @@ fn menu(c: &mut Canvas, game: &Game, names: &Names) {
                 }
             }
             centred(c, 200, names.pick("D-PAD: MOVE   X: SELECT", "ARROWS: MOVE   SPACE: SELECT"));
+            if names.pad {
+                centred(c, 214, "HOLD SELECT: GAMEPADS");
+            }
         }
         State::Options => {
             c.text(80, 100, "BACKGROUND: ");
@@ -419,6 +423,40 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     }
 }
 
+/// The gamepads, a row each, with the player that has it lit up
+fn gamepads(c: &mut Canvas, pads: &Pads) {
+    let Some(chosen) = pads.menu() else { return };
+    (c.left, c.top) = (0, 0);
+    c.rect(0, 0, c.width, c.height, [0; 3], 150);
+
+    let rows = pads.owners().count() as i32;
+    let height = 84 + rows * 20;
+    (c.left, c.top) = ((c.width - W) / 2, (c.height - height) / 2);
+    c.rect(28, 0, 264, height, [14, 18, 30], 240);
+    c.frame(28, 0, 264, height, 120);
+    centred(c, 10, "GAMEPAD SETTINGS");
+    c.solid(40, 24, 240, 1, [70; 3]);
+    for (i, owner) in pads.owners().enumerate() {
+        let y = 36 + i as i32 * 20;
+        if i == chosen {
+            c.solid(36, y - 5, 248, 17, [45, 65, 110]);
+            c.text(42, y, ">");
+        }
+        c.text(56, y, &format!("GAMEPAD {}", i + 1));
+        for player in 0..2 {
+            let x = 152 + player as i32 * 66;
+            let ours = owner == Some(player);
+            if ours {
+                c.solid(x - 2, y - 3, 62, 13, [30, 125, 70]);
+            }
+            let grey = if ours { 255 } else { 110 };
+            c.text_in(x + 1, y, ["PLAYER1", "PLAYER2"][player], [grey; 3]);
+        }
+    }
+    centred(c, height - 34, "UP/DOWN: GAMEPAD");
+    centred(c, height - 20, "L/R: PLAYER   O: CLOSE");
+}
+
 /// The console over the top half, as Yakuake looks: the terminal, with its tabs and
 /// title along the bottom edge, all of it sliding down from above the screen
 fn terminal(c: &mut Canvas, console: &Console) {
@@ -475,7 +513,15 @@ fn terminal(c: &mut Canvas, console: &Console) {
 }
 
 /// Draw the whole overlay
-pub fn draw(pixels: &mut [u8], size: UVec2, game: &Game, console: &Console, fps: u32, pad: bool) {
+pub fn draw(
+    pixels: &mut [u8],
+    size: UVec2,
+    game: &Game,
+    console: &Console,
+    pads: &Pads,
+    fps: u32,
+    pad: bool,
+) {
     pixels.fill(0);
     let names = Names { pad };
     let (width, height) = (size.x as i32, size.y as i32);
@@ -514,5 +560,6 @@ pub fn draw(pixels: &mut [u8], size: UVec2, game: &Game, console: &Console, fps:
             c.solid(0, height / 2, width, 1, [90; 3]);
         }
     }
+    gamepads(c, pads);
     terminal(c, console);
 }

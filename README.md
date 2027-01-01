@@ -32,13 +32,17 @@ Ubuntu, Bevy needs these to build:
 | Main menu, in game  | Start        | Esc or Backspace       |
 | Back, close items   | Circle / B   | Esc or Backspace       |
 | Join or leave (P2)  | Start        | -                      |
+| Gamepad settings    | Hold Select  | -                      |
 | Full screen or not  | -            | F11                    |
 | Console             | -            | F12 or ` (backtick)    |
 
 Near the closed gate there is no jumping: Cross opens it instead.
 
-The first gamepad is player 1 and the second is player 2, so split screen needs
-two gamepads. The game starts in full screen. The keyboard always controls player 1.
+The first gamepad is player 1's and the second is player 2's. To change that, hold
+Select on any gamepad: up and down choose a gamepad, and left and right give it to
+player 1 or 2. The other player's gamepad changes places with it. The game waits
+meanwhile. The keyboard always controls player 1, so with a single gamepad given to
+player 2, two can play. The game starts in full screen.
 
 The button names on screen follow what player 1 pressed last: keyboard or
 mouse, or gamepad.
@@ -76,6 +80,7 @@ The background colour chosen in the options is saved in
 - `src/pose.rs`: arm, pistol and death poses
 - `src/scene.rs`: cameras, meshes, materials, fog
 - `src/hud.rs`: text, hearts, menus, the console's looks
+- `src/pads.rs`: which gamepad is whose, and the menu for it
 - `src/console.rs`: the console's typing, sliding and commands
 - `src/main.rs`: app, input, sound
 - `src/load/`: builds the map, characters and pistol from the models

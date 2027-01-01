@@ -6,6 +6,7 @@ mod game;
 mod hud;
 mod load;
 mod math;
+mod pads;
 mod pose;
 mod scene;
 mod settings;
@@ -23,6 +24,7 @@ use bevy_psx::prelude::*;
 
 use crate::console::Console;
 use crate::game::*;
+use crate::pads::Pads;
 
 /// Seconds per tick: the PS1 version ran at 30 frames a second
 const TICK: f32 = 1.0 / 30.0;
@@ -85,6 +87,7 @@ fn main() {
         .insert_resource(Running(new_game()))
         .init_resource::<Clock>()
         .init_resource::<Console>()
+        .init_resource::<Pads>()
         .add_systems(Startup, (scene::setup, setup_overlay_and_sounds))
         .add_systems(PreUpdate, fit_resolution)
         .add_systems(
@@ -212,35 +215,42 @@ fn run_game(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    pads: Query<(Entity, &Gamepad)>,
+    gamepads: Query<(Entity, &Gamepad)>,
+    mut pads: ResMut<Pads>,
     sounds: Res<Sounds>,
     console: Res<Console>,
     mut clock: ResMut<Clock>,
     mut game: ResMut<Running>,
 ) {
-    // The first controller and the keyboard are player 1, the second player 2
-    let mut pads: Vec<_> = pads.iter().collect();
-    pads.sort_by_key(|p| p.0);
+    // The keyboard is player 1's, and the gamepads whose "pads" says
+    let mut now: Vec<_> = gamepads.iter().map(|(id, pad)| (id, gamepad(pad))).collect();
+    now.sort_by_key(|n| n.0);
+    let buttons = pads.update(time.delta_secs(), &now, keyboard(&keys, &mouse, &console));
     let mut held = [0u32; 2];
-    let (keys_held, keys_tapped) = keyboard(&keys, &mouse, &console);
-    held[0] = keys_held;
-    clock.tapped[0] |= keys_tapped;
-    for (i, (_, pad)) in pads.iter().take(2).enumerate() {
-        let (h, t) = gamepad(pad);
-        held[i] |= h;
-        clock.tapped[i] |= t;
+    if let Some(buttons) = buttons {
+        for (i, (h, t)) in buttons.into_iter().enumerate() {
+            held[i] = h;
+            clock.tapped[i] |= t;
+        }
     }
 
-    // (a second gamepad is player 2's, and does not count)
+    // (player 2's gamepad does not count)
     if keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some() {
         clock.pad_last = Some(false);
     }
-    if pads.first().is_some_and(|(_, pad)| pad.get_just_pressed().next().is_some()) {
+    let first = pads.of_player(0).and_then(|id| gamepads.get(id).ok());
+    if first.is_some_and(|(_, pad)| pad.get_just_pressed().next().is_some()) {
         clock.pad_last = Some(true);
     }
 
     let color = game.0.color;
-    clock.owed = (clock.owed + time.delta_secs()).min(4.0 * TICK);
+    if buttons.is_some() {
+        clock.owed = (clock.owed + time.delta_secs()).min(4.0 * TICK);
+    } else {
+        // the gamepad menu is open, and the game waits
+        clock.owed = 0.0;
+        clock.tapped = [0; 2];
+    }
     while clock.owed >= TICK {
         clock.owed -= TICK;
         let tapped = std::mem::take(&mut clock.tapped);
@@ -305,7 +315,7 @@ fn draw_overlay(
     console: Res<Console>,
     render: Res<PsxRenderSettings>,
     clock: Res<Clock>,
-    pads: Query<&Gamepad>,
+    pads: Res<Pads>,
     windows: Query<&Window>,
     mut images: ResMut<Assets<Image>>,
     mut overlay: Query<(&mut Overlay, &mut Sprite, &mut Transform)>,
@@ -319,9 +329,9 @@ fn draw_overlay(
     }
     if let Some(mut image) = images.get_mut(&overlay.0) {
         if let Some(pixels) = image.data.as_mut() {
-            // before anything is pressed, go by whether a gamepad is there
-            let pad = clock.pad_last.unwrap_or(!pads.is_empty());
-            hud::draw(pixels, size, &game.0, &console, clock.fps, pad);
+            // before anything is pressed, go by whether player 1 has a gamepad
+            let pad = pads.of_player(0).is_some() && clock.pad_last.unwrap_or(true);
+            hud::draw(pixels, size, &game.0, &console, &pads, clock.fps, pad);
         }
     }
     // Fill the window the way bevy_psx fits the picture underneath
