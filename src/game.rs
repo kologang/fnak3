@@ -33,9 +33,10 @@ pub const FIRE: u32 = 1 << 15; // click or Enter: as CROSS, but without its jump
 pub const ITEMS: u32 = 1 << 17; // Tab: as TRIANGLE, but never a car's door
 pub const DOOR: u32 = 1 << 18; // F: in and out of cars
 pub const RUN: u32 = 1 << 19; // Shift: as SQUARE, but never a car's brake
-pub const R1: u32 = 1 << 20;
+pub const R1: u32 = 1 << 20; // the handbrake in a car, and fires on foot
 pub const NOCLIP: u32 = 1 << 21; // V, for those who may
 pub const DUCK: u32 = 1 << 22; // Ctrl: flies down in noclip, and aims otherwise
+pub const VIEW: u32 = 1 << 23; // C, or both sticks pressed: first person or not
 pub const INFO: u32 = 1 << 16; // H on the keyboard: as SELECT, but never noclip
 
 pub const DT: i32 = 2; // 60ths of a second per tick
@@ -46,23 +47,34 @@ const CAM_HEIGHT: i32 = 450;
 const CAR_CAM_DIST: i32 = 1180;
 const CAR_CAM_HEIGHT: i32 = 440;
 const CAR_CAM_DROP: i32 = 290; // how far down it looks, over its distance
+const EYES: i32 = 362; // over the floor, in first person
 const SIGHT_DIST: i32 = 400; // how far behind the camera is while aiming
 const SIGHT_SIDE: i32 = 62; // how far past the pistol, to keep the arm in view
 const SIGHT_HEIGHT: i32 = 400; // and how far over the floor it turns up and down
-/// Aiming up or down, until it is moved: the crosshair is then on somebody's chest
+/// Looking up or down, until it is moved: the crosshair is then on somebody's chest
 const REST_PITCH: i32 = -28;
 pub const MAX_PITCH: i32 = 600; // about 53 degrees
+const MAX_LOOK: i32 = 980; // in first person: almost straight up and down
 const SHOT_RANGE: f32 = 9000.0;
 const BODY: i32 = 30; // how far the player stays from walls
 pub const BLOCKED: i32 = -128;
 const FIRE_DELAY: i32 = 20;
 // Jumps: ticks until the feet leave the floor and ticks of landing, on the spot
 // and leaping; and upward speeds, in sixteenths of a unit per tick
-const TAKE_OFF: [i32; 2] = [12, 4];
+const TAKE_OFF: [i32; 2] = [6, 4];
 const LANDING: [i32; 2] = [18, 14];
-const JUMP_SPEED: i32 = 220;
-const WALK_LEAP: (i32, i32) = (185, 13); // up, forwards
-const RUN_LEAP: (i32, i32) = (200, 22);
+const JUMP_SPEED: i32 = 255;
+// Walking as in Counter-Strike 1.6: its friction and acceleration, and its speeds
+// for the characters' size. Speeds are in units per 60th of a second
+const WALK: i32 = 10;
+const SPRINT: i32 = 20;
+const AIM_WALK: i32 = 6;
+const FRICTION: i32 = 4;
+const STOP_SPEED: i32 = 6; // below this friction is no weaker
+const ACCELERATE: i32 = 5;
+const AIR_ACCELERATE: i32 = 10;
+const AIR_SPEED: i32 = 12; // the most one can gain in the air in any direction, in fifths
+const JUMP_LIMIT: i32 = 24; // jumping again and again gets no faster than this
 const TALL: i32 = 400; // the characters
 const FLY: i32 = 20; // noclip's speed, along the floor and up and down
 const FLY_FAST: i32 = 40;
@@ -131,7 +143,6 @@ struct Jump {
     stage: JumpStage,
     time: i32, // in this stage
     up: i32,   // speed the jump starts with
-    speed: i32,
 }
 
 impl Jump {
@@ -237,6 +248,8 @@ pub struct Player {
     pub pz: i32,
     fx: i32, // position in 1/4096 units
     fz: i32,
+    vx: i32, // and how far it moves in a 60th of a second
+    vz: i32,
     pub yaw: i32,
     pub anim: i32,
     pub height: i32, // the floor underfoot
@@ -275,7 +288,16 @@ pub struct Player {
     pub safe_time: i32,
     /// which way the camera turns to, in a car
     pub cam_goal: i32,
-    cam_yaw: i32,
+    /// where the player looks, which the mouse and right stick turn
+    pub cam_yaw: i32,
+    /// through the character's own eyes
+    pub first: bool,
+    /// ticks since they last looked around, in a moving car
+    pub look_time: i32,
+    /// how far the legs are turned from the body, to walk sideways
+    legs: i32,
+    /// walking backwards
+    back: bool,
     cam_h: i32,
     cam_dist: i32,
     cam_level: i32,
@@ -299,7 +321,8 @@ impl Player {
         let small = |v: i32| (-(1 << 20)..1 << 20).contains(&v);
         let places = [self.px, self.pz, self.py, self.cam_x, self.cam_y, self.cam_z, self.cam_h];
         let others = [self.cam_dist, self.cam_level, self.fall_speed, self.swing, self.death_swing];
-        let angles = [self.yaw, self.spin, self.cam_yaw, self.cam_goal, self.view];
+        let angles =
+            [self.yaw, self.spin, self.cam_yaw, self.cam_goal, self.view, self.legs, self.vx, self.vz];
         self.model < models
             && self.shirt <= shirts
             && places.into_iter().chain(others).chain(angles).chain(self.slope).all(small)
@@ -311,22 +334,66 @@ impl Player {
             && (0..(NUM_FRAMES - 1) * 18).contains(&self.anim)
             && (0..=MAX_HEARTS).contains(&self.hearts)
             && (-1..=1).contains(&self.fall_dir)
-            && (-MAX_PITCH..=MAX_PITCH).contains(&self.pitch)
-            && [self.cock, self.aim, self.fire_time, self.look, self.ease, self.safe_time]
+            && (-MAX_LOOK..=MAX_LOOK).contains(&self.pitch)
+            && [self.cock, self.aim, self.fire_time, self.look, self.ease, self.safe_time, self.look_time]
                 .iter()
                 .all(|v| (0..1000).contains(v))
             && self
                 .entry
                 .is_none_or(|e| (0..1000).contains(&e.time) && e.from.into_iter().all(small) && small(e.yaw))
             && self.down.is_none_or(|d| d.makes_sense())
-            && self.jump.is_none_or(|j| {
-                (0..1000).contains(&j.time) && (1..1000).contains(&j.up) && (0..1000).contains(&j.speed)
-            })
+            && self.jump.is_none_or(|j| (0..1000).contains(&j.time) && (1..1000).contains(&j.up))
     }
 
     /// Whether the crosshair is up
     pub fn sighting(&self) -> bool {
-        self.equipped && self.look > 160 && self.hearts > 0
+        let drawn = self.in_first() && self.car.is_none() && self.cock >= COCK_TIME;
+        self.equipped && (self.look > 160 || drawn) && self.hearts > 0
+    }
+
+    /// Whether they see through their own eyes now: not while lying somewhere or
+    /// climbing into a car
+    pub fn in_first(&self) -> bool {
+        self.first && self.hearts > 0 && self.down.is_none() && self.entry.is_none()
+    }
+
+    /// Turn somebody to look some way
+    pub fn face(&mut self, yaw: i32) {
+        (self.yaw, self.cam_yaw) = (yaw & 4095, yaw & 4095);
+    }
+
+    /// The mouse or right stick
+    fn look_around(&mut self, [right, up]: [i32; 2]) {
+        let most = if self.first { MAX_LOOK } else { MAX_PITCH };
+        self.cam_yaw = (self.cam_yaw + right) & 4095;
+        self.pitch = (self.pitch + up).clamp(-most, most);
+    }
+
+    /// How fast they move, in 4096ths of a unit
+    fn speed(&self) -> i32 {
+        let (x, z) = (self.vx as f64, self.vz as f64);
+        (x * x + z * z).sqrt() as i32
+    }
+
+    /// Friction, and speeding up towards "way" (a direction, or nothing) the way
+    /// Counter-Strike does. In the air there is no friction, and only what is gained
+    /// across the way one flies counts, which is how turning in the air works
+    fn speed_up(&mut self, way: Option<(i32, i32)>, speed: i32, air: bool, dt: i32) {
+        for _ in 0..dt {
+            let now = self.speed();
+            if !air && now > 0 {
+                let left = (now - now.max(STOP_SPEED * 4096) * FRICTION / RATE).max(0) as i64;
+                self.vx = (self.vx as i64 * left / now as i64) as i32;
+                self.vz = (self.vz as i64 * left / now as i64) as i32;
+            }
+            let Some((x, z)) = way else { continue };
+            let along = ((self.vx as i64 * x as i64 + self.vz as i64 * z as i64) >> 12) as i32;
+            let most = if air { (speed * 4096).min(AIR_SPEED * 4096 / 5) } else { speed * 4096 };
+            let rate = if air { AIR_ACCELERATE } else { ACCELERATE };
+            let more = (most - along).clamp(0, rate * speed * 4096 / RATE);
+            self.vx += ((more as i64 * x as i64) >> 12) as i32;
+            self.vz += ((more as i64 * z as i64) >> 12) as i32;
+        }
     }
 
     /// Standing or walking, with their hands free
@@ -355,6 +422,8 @@ impl Player {
         self.entry = None;
         self.safe = (self.px, self.pz, self.height);
         self.cam_goal = self.cam_yaw;
+        self.look_time = 100;
+        (self.vx, self.vz, self.legs) = (0, 0, 0);
         self.frame = 0;
         self.anim = 0;
         self.sprint = false;
@@ -371,12 +440,13 @@ impl Player {
         (self.px, self.pz, self.height) = (x, z, floor);
         self.fx = x * 4096;
         self.fz = z * 4096;
+        (self.vx, self.vz) = (0, 0);
     }
 }
 
 wire_enum!(Gate { Closed, Opening, Open, Closing });
 wire_enum!(JumpStage { TakeOff, Air, Landing });
-wire!(Jump { leap, stage, time, up, speed });
+wire!(Jump { leap, stage, time, up });
 wire_enum!(DownStage { Thrown, Lying, Rising });
 wire!(Down { stage, time, vel, turn, length, under });
 wire!(Entry { leaving, time, from, yaw });
@@ -393,6 +463,8 @@ wire!(Player {
     pz,
     fx,
     fz,
+    vx,
+    vz,
     yaw,
     anim,
     height,
@@ -423,6 +495,10 @@ wire!(Player {
     safe_time,
     cam_goal,
     cam_yaw,
+    first,
+    look_time,
+    legs,
+    back,
     cam_h,
     cam_dist,
     cam_level,
@@ -452,7 +528,7 @@ pub struct Game {
     /// sounds started during the last tick
     /// and where
     pub sounds: Vec<(Sound, V3)>,
-    /// how far each player turns their aim in the next tick, to the right and up
+    /// how far each player looks round in the next tick, to the right and up
     pub turned: [[i32; 2]; 2],
     /// "sv_cheats 1": everybody can cheat, for themselves
     pub sv_cheats: bool,
@@ -747,6 +823,12 @@ impl Game {
         }
     }
 
+    /// How high the ceiling is over a floor, unless that is the sky
+    fn ceiling(&self, x: i32, z: i32, floor: i32) -> Option<i32> {
+        let list = self.column_at(x, z)?;
+        self.levels(list).find(|l| l.0 == floor && l.1 != 127).map(|l| l.1 * self.data.map.height_unit)
+    }
+
     /// How far back the camera can go from the player before it hits a wall
     fn camera_room(&self, px: i32, pz: i32, height: i32, yaw: i32) -> i32 {
         self.room_behind(px, pz, height, yaw, CAM_DIST)
@@ -766,21 +848,44 @@ impl Game {
     }
 
     /// The camera for somebody in a car: further back, and swinging round behind it
-    pub fn chase_camera(&self, p: &mut Player, speed: f32) {
-        let diff = ((p.cam_goal - p.cam_yaw + 2048) & 4095) - 2048;
-        let step = diff * DT / 14;
-        p.cam_yaw = (p.cam_yaw + if step == 0 { diff.signum() } else { step }) & 4095;
+    /// once nobody has looked around for a while. In first person it is at "eyes",
+    /// which look "nose" up already
+    pub fn chase_camera(&self, p: &mut Player, speed: f32, turned: [i32; 2], eyes: V3, nose: i32) {
+        if p.inventory {
+        } else if turned != [0; 2] {
+            p.look_around(turned);
+            p.look_time = 0;
+        } else if speed > 2.0 && p.look_time < 100 {
+            p.look_time += 1;
+        }
+        let first = p.in_first();
+        if p.look_time > 40 {
+            let towards = |now: i32, goal: i32| {
+                let diff = ((goal - now + 2048) & 4095) - 2048;
+                let step = diff * DT / 14;
+                now + if step == 0 { diff.signum() } else { step }
+            };
+            p.cam_yaw = towards(p.cam_yaw, if first { p.yaw } else { p.cam_goal }) & 4095;
+            p.pitch = towards(p.pitch, REST_PITCH);
+        }
         let back = p.held & L1 != 0 && !p.inventory;
         let orbit = (p.cam_yaw + if back { 2048 } else { 0 }) & 4095;
         p.cam_h += (p.py - p.cam_h) / 3;
         let room = self.room_behind(p.px, p.pz, p.height, orbit, CAR_CAM_DIST + (speed * 8.0) as i32);
         p.cam_dist += (room - p.cam_dist) / if room < p.cam_dist { 2 } else { 8 };
-        p.cam_x = p.px + ((isin(orbit) * p.cam_dist) >> 12);
-        p.cam_z = p.pz + ((icos(orbit) * p.cam_dist) >> 12);
-        p.cam_y = p.cam_h - CAR_CAM_HEIGHT;
-        let length = isqrt(CAR_CAM_DROP * CAR_CAM_DROP + p.cam_dist * p.cam_dist);
-        p.tilt_c = p.cam_dist * 4096 / length;
-        p.tilt_s = CAR_CAM_DROP * 4096 / length;
+        if first {
+            [p.cam_x, p.cam_y, p.cam_z] = eyes;
+            let pitch = (p.pitch + if back { -nose } else { nose }).clamp(-1000, 1000);
+            (p.tilt_c, p.tilt_s) = (icos(pitch), -isin(pitch));
+        } else {
+            let pivot = p.cam_h - CAR_CAM_HEIGHT + CAR_CAM_DROP;
+            let off = p.pitch - REST_PITCH;
+            let ((away, up), (c, s)) = swing_up(p.cam_dist, CAR_CAM_DROP, p.cam_dist, off, 110, i32::MAX);
+            p.cam_x = p.px + ((isin(orbit) * away) >> 12);
+            p.cam_z = p.pz + ((icos(orbit) * away) >> 12);
+            p.cam_y = pivot - up;
+            (p.tilt_c, p.tilt_s) = (c, s);
+        }
         p.cam_level = p.height;
         p.view = (2048 - orbit) & 4095;
     }
@@ -848,18 +953,18 @@ impl Game {
 
     /// Noclip's movement: through everything, up with the jump button and down
     /// with Ctrl or circle
-    fn fly(&self, p: &mut Player, held: u32, walk: i32, dt: i32) {
+    fn fly(&self, p: &mut Player, held: u32, way: Option<(i32, i32)>, dt: i32) {
         let m = &self.data.map;
         let speed = if held & (SQUARE | RUN) != 0 { FLY_FAST } else { FLY };
         // (while aiming, the button that fires does only that)
-        let up = if p.aim > 0 { JUMP } else { CROSS | JUMP };
+        let up = if p.equipped && held & R2 != 0 { JUMP } else { CROSS | JUMP };
+        let (x, z) = way.unwrap_or((0, 0));
         let rise = (held & up != 0) as i32 - (held & (DUCK | CIRCLE) != 0) as i32;
         let (x1, z1) =
             (m.grid_x0 + m.grid_w * m.grid_cell_mm / 16, m.grid_z0 + m.grid_h * m.grid_cell_mm / 16);
-        p.fx = (p.fx - isin(p.yaw) * walk * speed * dt)
-            .clamp((m.grid_x0 - FLY_MARGIN) * 4096, (x1 + FLY_MARGIN) * 4096);
-        p.fz = (p.fz - icos(p.yaw) * walk * speed * dt)
-            .clamp((m.grid_z0 - FLY_MARGIN) * 4096, (z1 + FLY_MARGIN) * 4096);
+        (p.vx, p.vz) = (0, 0);
+        p.fx = (p.fx + x * speed * dt).clamp((m.grid_x0 - FLY_MARGIN) * 4096, (x1 + FLY_MARGIN) * 4096);
+        p.fz = (p.fz + z * speed * dt).clamp((m.grid_z0 - FLY_MARGIN) * 4096, (z1 + FLY_MARGIN) * 4096);
         p.px = p.fx >> 12;
         p.pz = p.fz >> 12;
         p.py = (p.py - rise * speed * dt).clamp(-127 * m.height_unit - FLY_MARGIN, FLY_MARGIN);
@@ -893,8 +998,8 @@ impl Game {
         p.py = -up;
         p.cam_h = p.py;
         p.cam_dist = CAM_DIST;
-        p.yaw = 1024;
-        p.cam_yaw = 1024;
+        p.face(1024);
+        (p.vx, p.vz, p.legs) = (0, 0, 0);
         p.anim = 0;
         p.fall_speed = 0;
         p.jump = None;
@@ -989,7 +1094,7 @@ impl Game {
         let chest = Vec3::new(p.px as f32, (p.py - 300) as f32, p.pz as f32);
         // Until the aim is moved up or down the pistol is level, which has to do
         // for those who cannot, or do not care to
-        let level = p.pitch == REST_PITCH;
+        let level = p.pitch == REST_PITCH && !p.in_first();
 
         // the nearest of those it would hit
         let hit = self.targets(index).into_iter().filter(|&(feet, _)| {
@@ -1103,6 +1208,11 @@ impl Game {
             return;
         }
 
+        if hit & VIEW != 0 {
+            p.first = !p.first;
+            p.look_around([0, 0]);
+        }
+
         // Somebody in a car goes where it goes: see car.rs
         if p.car.is_some() {
             if hit & ITEMS != 0 && self.round_time.is_none() {
@@ -1116,123 +1226,120 @@ impl Game {
             return;
         }
 
-        // Tank controls: left/right turn, up walks forward, down backs up
-        let mut turn = (held & RIGHT != 0) as i32 - (held & LEFT != 0) as i32;
+        // The mouse or right stick looks around, and the rest is as in Counter-Strike:
+        // forwards, backwards and sideways from there
+        p.look_around(self.turned[index]);
+        let first = p.in_first();
+        let mut side = (held & RIGHT != 0) as i32 - (held & LEFT != 0) as i32;
         let mut walk = (held & UP != 0) as i32 - (held & DOWN != 0) as i32;
 
         // Holding aim raises the pistol: no running, only careful steps
         let wants = held & R2 != 0 || held & DUCK != 0 && !p.noclip;
         let aiming = p.equipped && wants && p.cock >= COCK_TIME && p.jump.is_none();
         p.frame = 0; // standing
-        p.sprint = walk > 0 && held & (SQUARE | RUN) != 0 && !aiming;
+        let run = held & (SQUARE | RUN) != 0 && !aiming;
 
         // Stand still while cocking the pistol
         let cocking = p.equipped && p.cock < COCK_TIME;
         if cocking {
             p.cock += dt;
-            turn = 0;
-            walk = 0;
-            p.sprint = false;
+            (walk, side) = (0, 0);
         }
+        // (in first person the pistol is always up, as in Counter-Strike)
+        let armed = first && p.equipped && !cocking;
 
-        // Jump on the spot, or leap when moving forwards
+        // Which way that is, as far diagonally as straight on
+        let way = (walk != 0 || side != 0).then(|| {
+            let (c, s) = (icos(p.cam_yaw), isin(p.cam_yaw));
+            let (x, z) = (-s * walk - c * side, -c * walk + s * side);
+            if walk != 0 && side != 0 {
+                (x * 181 / 256, z * 181 / 256)
+            } else {
+                (x, z)
+            }
+        });
+        let speed = match (aiming, run) {
+            (true, _) => AIM_WALK,
+            (_, true) => SPRINT,
+            _ => WALK,
+        };
+
+        // Jump on the spot, or leap when moving, the same way on
         if hit & JUMP != 0
-            && p.jump.is_none()
+            && p.jump.is_none_or(|j| j.stage == JumpStage::Landing)
             && p.fall_speed == 0
             && !cocking
             && !aiming
             && !p.noclip
             && !self.can_open_gate(&p)
         {
-            let (up, speed) = match (walk > 0, p.sprint) {
-                (false, _) => (JUMP_SPEED, 0),
-                (true, false) => WALK_LEAP,
-                (true, true) => RUN_LEAP,
-            };
-            p.jump = Some(Jump { leap: walk > 0, stage: JumpStage::TakeOff, time: 0, up, speed });
+            let (now, most) = (p.speed(), JUMP_LIMIT * 4096);
+            if now > most {
+                p.vx = (p.vx as i64 * most as i64 / now as i64) as i32;
+                p.vz = (p.vz as i64 * most as i64 / now as i64) as i32;
+            }
+            let leap = way.is_some() && now > STOP_SPEED * 4096 / 2;
+            p.jump = Some(Jump { leap, stage: JumpStage::TakeOff, time: 0, up: JUMP_SPEED });
             p.ease = 3;
         }
         if p.jump.is_some() {
-            turn = 0;
-            walk = 0;
-            p.sprint = false;
-            self.advance_jump(&mut p, held & UP != 0, dead, dt);
+            self.advance_jump(&mut p, way.is_some(), dead, dt);
         }
 
-        p.yaw = (p.yaw + turn * 32 * dt) & 4095;
-        if aiming {
-            let [right, up] = self.turned[index];
-            p.yaw = (p.yaw + right) & 4095;
-            p.pitch = (p.pitch + up).clamp(-MAX_PITCH, MAX_PITCH);
-        } else if p.aim == 0 {
-            p.pitch = REST_PITCH;
+        // The body turns to where one looks, unless one only stands there
+        let behind = ((p.cam_yaw - p.yaw + 2048) & 4095) - 2048;
+        if first {
+            p.yaw = p.cam_yaw;
+        } else if aiming || way.is_some() && !p.noclip || p.jump.is_some_and(|j| j.leap) {
+            let most = if aiming { 200 } else { 120 } * dt;
+            p.yaw = (p.yaw + behind.clamp(-most, most)) & 4095;
+        } else if way.is_some() {
+            p.yaw = p.cam_yaw;
         }
 
-        // No walking in mid air
         p.falling = p.fall_speed > 0 && p.jump.is_none();
-        if p.falling {
-            walk = 0;
-            p.sprint = false;
-        }
-
+        p.sprint = false;
+        let mut turned = 0;
         if p.noclip {
-            p.sprint = false;
             p.anim = 0;
-            self.fly(&mut p, if cocking { 0 } else { held }, walk, dt);
-        } else if (walk != 0 || turn != 0) && !p.falling {
-            let speed = if p.sprint { 20 } else { walk * if aiming { 6 } else { 10 } };
-            let nx = p.fx - isin(p.yaw) * speed * dt;
-            let nz = p.fz - icos(p.yaw) * speed * dt;
-
-            // One axis at a time, so that you slide along walls
-            let reach_x = (nx - p.fx).signum() * BODY;
-            let reach_z = (nz - p.fz).signum() * BODY;
-            let open = |x: i32, z: i32, p: &Player| self.can_walk((p.px, p.pz), (x, z), p.height, p.py);
-            if open((nx >> 12) + reach_x, p.pz, &p) && open(nx >> 12, p.pz, &p) {
-                p.fx = nx;
-                p.px = p.fx >> 12;
-                p.height = self.floor_from(p.px, p.pz, p.height);
+            self.fly(&mut p, if cocking { 0 } else { held }, way, dt);
+        } else if p.down.is_none() {
+            let air = p.falling || p.jump.is_some_and(|j| j.stage == JumpStage::Air);
+            p.speed_up(way, speed, air, dt);
+            if dead {
+                (p.vx, p.vz) = (0, 0);
             }
-            if open(p.px, (nz >> 12) + reach_z, &p) && open(p.px, nz >> 12, &p) {
-                p.fz = nz;
-                p.pz = p.fz >> 12;
-                p.height = self.floor_from(p.px, p.pz, p.height);
-            }
+            self.slide(&mut p, dt);
 
-            // The legs keep pace with the distance covered, and the cycle runs
-            // backwards when backing up. Turning on the spot steps slowly. A
-            // running stride covers more ground than a walking one.
-            let length = (NUM_FRAMES - 1) * 18;
-            let pace = if p.sprint {
-                13
-            } else if speed != 0 {
-                speed
+            // The legs keep pace with the distance covered, and turn to the way it
+            // goes. The cycle runs backwards when backing up. A running stride
+            // covers more ground than a walking one.
+            let now = p.speed();
+            if now > 2 * 4096 && !air {
+                if way.is_some() {
+                    p.back = walk < 0;
+                }
+                p.sprint = now > 13 * 4096;
+                let pace = (if p.sprint { now * 13 / SPRINT } else { now } / 4096).max(1);
+                let length = (NUM_FRAMES - 1) * 18;
+                p.anim = (p.anim + length + if p.back { -pace } else { pace } * dt) % length;
+                p.frame = 1 + p.anim / 18;
+                let aside = match (walk, side) {
+                    (0, _) => side * 1024,
+                    (w, s) => w * s * 512,
+                };
+                let behind = ((p.cam_yaw - p.yaw + 2048) & 4095) - 2048;
+                turned = if way.is_some() { (aside + behind).clamp(-1100, 1100) } else { p.legs };
             } else {
-                6
-            };
-            p.anim = (p.anim + length + pace * dt) % length;
-            p.frame = 1 + p.anim / 18;
-        } else {
-            p.anim = 0;
-        }
-
-        // Carry on forwards while falling, to land clear of the ledge
-        if p.falling {
-            let nx = p.fx - isin(p.yaw) * 8 * dt;
-            let nz = p.fz - icos(p.yaw) * 8 * dt;
-            if self.can_walk((p.px, p.pz), (nx >> 12, nz >> 12), p.height, p.py) {
-                p.fx = nx;
-                p.fz = nz;
-                p.px = p.fx >> 12;
-                p.pz = p.fz >> 12;
-                p.height = self.floor_from(p.px, p.pz, p.height);
+                p.anim = 0;
             }
         }
+        p.legs += (turned - p.legs).clamp(-130 * dt, 130 * dt);
 
         // Raise or lower the pistol, and fire it
         if cocking {
             p.aim = 256; // cocking ends with the arm straight out
-        } else if aiming && !p.falling {
+        } else if aiming && !p.falling || armed {
             p.aim = (p.aim + 24 * dt).min(256);
         } else {
             p.aim = (p.aim - 16 * dt).max(0);
@@ -1241,7 +1348,8 @@ impl Game {
         if p.fire_time < 100 {
             p.fire_time += dt;
         }
-        let fired = aiming && p.aim == 256 && hit & CROSS != 0 && p.fire_time >= FIRE_DELAY;
+        let trigger = hit & (FIRE | R1) != 0 || aiming && hit & CROSS != 0;
+        let fired = (aiming || armed) && p.aim == 256 && trigger && p.fire_time >= FIRE_DELAY;
         if fired {
             p.fire_time = 0;
             self.sounds.push((Sound::Shot, [p.px, p.py - 300, p.pz]));
@@ -1274,10 +1382,7 @@ impl Game {
                 p.py += p.fall_speed >> 4;
             }
             // bump the head (but never go through the floor under a low ceiling)
-            let ceiling = self.column_at(p.px, p.pz).and_then(|list| {
-                self.levels(list).find(|l| l.0 == p.height && l.1 != 127).map(|l| l.1 * height_unit)
-            });
-            if let Some(ceiling) = ceiling {
+            if let Some(ceiling) = self.ceiling(p.px, p.pz, p.height) {
                 let highest = (TALL - ceiling).min(ground_y);
                 if p.py < highest {
                     p.py = highest;
@@ -1304,19 +1409,19 @@ impl Game {
         }
 
         // The action button opens the gate
-        if hit & (CROSS | USE) != 0 && self.can_open_gate(&p) && !cocking && !aiming {
+        let busy = cocking || aiming || armed && hit & FIRE != 0;
+        if hit & (CROSS | USE) != 0 && self.can_open_gate(&p) && !busy {
             self.gate = Gate::Opening;
             self.gate_time = 0;
         }
 
-        // The camera lags behind and swings round to the character's back.
-        // Holding L1 brings it round quickly.
-        let diff = ((p.yaw - p.cam_yaw + 2048) & 4095) - 2048;
-        let mut step = diff * dt / if held & L1 != 0 || p.look != 0 { 6 } else { 24 };
-        if step == 0 && diff != 0 {
-            step = diff.signum();
+        // The camera goes where one looks. Holding L1 brings it round to the
+        // character's back quickly
+        if held & L1 != 0 && !first {
+            let step = |diff: i32| if diff.abs() < 6 { diff } else { diff * dt / 6 };
+            p.cam_yaw = (p.cam_yaw + step(((p.yaw - p.cam_yaw + 2048) & 4095) - 2048)) & 4095;
+            p.pitch += step(REST_PITCH - p.pitch);
         }
-        p.cam_yaw = (p.cam_yaw + step) & 4095;
 
         // Ease up and down stairs, and move in quickly near walls. After a drop
         // the camera stays up until it is past the ledge
@@ -1337,7 +1442,7 @@ impl Game {
         p.cam_dist += (room - p.cam_dist) / if room < p.cam_dist { 2 } else { 8 };
 
         // Holding aim brings the camera in behind the pistol
-        let sighting = p.equipped && wants && !cocking && !p.falling && p.jump.is_none();
+        let sighting = p.equipped && wants && !cocking && !p.falling && p.jump.is_none() && !first;
         if sighting {
             p.look = (p.look + 28 * dt).min(256);
         } else {
@@ -1370,12 +1475,12 @@ impl Game {
         // so that it points straight up the middle of the screen
         let (mut side_x, mut side_z) = (0, 0);
         if p.look != 0 {
-            let off = ((p.yaw - orbit + 2048) & 4095) - 2048;
+            let off = ((p.cam_yaw - orbit + 2048) & 4095) - 2048;
             orbit = (orbit + ((off * p.look) >> 8)) & 4095;
-            self.players[index].yaw = p.yaw;
             let side = self.poses[index].hand[0];
             // (not into a wall)
-            let across = |side: i32| ((icos(p.yaw) * side) >> 12, -(isin(p.yaw) * side) >> 12);
+            let (c, s) = (icos(p.cam_yaw), isin(p.cam_yaw));
+            let across = |side: i32| ((c * side) >> 12, -(s * side) >> 12);
             (side_x, side_z) = across(side - SIGHT_SIDE);
             let (x, z) = across(side - SIGHT_SIDE - 40);
             if !p.noclip && !self.can_step(p.px + x, p.pz + z, p.height) {
@@ -1389,21 +1494,26 @@ impl Game {
         let sighted = |usual: i32, sighted: i32| usual + (((sighted - usual) * p.look) >> 8);
         let behind = dist.min(SIGHT_DIST);
         let (pitch_c, pitch_s) = (icos(p.pitch), isin(p.pitch));
-        let back = sighted(dist, (behind * pitch_c) >> 12);
-        let level_y = p.cam_h - CAM_HEIGHT;
         let sight_y = (p.cam_h - SIGHT_HEIGHT + ((behind * pitch_s) >> 12)).min(p.py - 50);
-        let cam_y = sighted(level_y, sight_y);
-        p.cam_x = p.px + side_x + ((isin(orbit) * back) >> 12);
-        p.cam_z = p.pz + side_z + ((icos(orbit) * back) >> 12);
-
-        // Aim at a point a little below the character's chest, so that the view
+        let level_y = p.cam_h - CAM_HEIGHT;
+        // Look at a point a little below the character's chest, so that the view
         // tilts down when the camera is higher than usual
         let drop = (p.py - level_y - if dead { 130 } else { 200 }).clamp(250, 1000);
         let reach_to = if dist < 500 && p.swing == 0 && p.look == 0 { 710 } else { dist };
-        let length = isqrt(drop * drop + reach_to * reach_to);
-        let (c, s) = (sighted(reach_to * 4096 / length, pitch_c), sighted(drop * 4096 / length, -pitch_s));
+        // Looking up and down takes the camera round that point, as far as the floor
+        // and the ceiling
+        let pivot = level_y + drop;
+        let roof = self.ceiling(p.px, p.pz, p.height).filter(|_| !p.noclip);
+        let most = roof.map_or(i32::MAX, |roof| pivot + roof - 30);
+        let off = if dead { 0 } else { p.pitch - REST_PITCH };
+        let lowest = (p.py - pivot - 40).max(20);
+        let ((back, rise), (c, s)) = swing_up(dist, drop, reach_to, off, lowest, most);
+        let back = sighted(back, (behind * pitch_c) >> 12);
+        p.cam_x = p.px + side_x + ((isin(orbit) * back) >> 12);
+        p.cam_z = p.pz + side_z + ((icos(orbit) * back) >> 12);
+        p.cam_y = sighted(pivot - rise, sight_y);
+        let (c, s) = (sighted(c, pitch_c), sighted(s, -pitch_s));
         let length = isqrt(c * c + s * s).max(1);
-        p.cam_y = cam_y;
         p.tilt_c = c * 4096 / length;
         p.tilt_s = s * 4096 / length;
 
@@ -1414,7 +1524,22 @@ impl Game {
         } else {
             under
         };
+        // (nor does it go into a slope behind them)
+        if under != BLOCKED && !p.noclip && off > 0 {
+            p.cam_y = p.cam_y.min(-self.surface(p.cam_x, p.cam_z, under) - 30);
+        }
         p.view = (2048 - orbit) & 4095;
+
+        // Or through their own eyes
+        if p.in_first() {
+            p.cam_h += (p.py - p.cam_h) / 2;
+            if p.jump.is_some() || p.falling || p.noclip {
+                p.cam_h = p.py;
+            }
+            (p.cam_x, p.cam_y, p.cam_z) = (p.px, p.cam_h - EYES, p.pz);
+            (p.tilt_c, p.tilt_s) = (icos(p.pitch), -isin(p.pitch));
+            p.view = (2048 - p.cam_yaw) & 4095;
+        }
 
         // (next to a car Triangle is for its doors)
         let items = hit & ITEMS != 0 || hit & TRIANGLE != 0 && !self.at_car(&p);
@@ -1428,13 +1553,13 @@ impl Game {
         self.players[index] = p;
     }
 
-    /// The stages of a jump, and the way it goes across the floor
     /// Off their feet, to be thrown about
     pub fn knock_over(&mut self, index: usize, down: Down, yaw: i32) {
         let p = &mut self.players[index];
         p.down = Some(down);
         p.yaw = yaw;
         (p.jump, p.falling, p.fall_speed) = (None, false, 0);
+        (p.vx, p.vz, p.legs) = (0, 0, 0);
         (p.inventory, p.sprint, p.aim, p.cock) = (false, false, 0, COCK_TIME);
         p.ease = 3;
         p.safe_time = 45;
@@ -1492,22 +1617,18 @@ impl Game {
         down.stage == DownStage::Rising && down.time >= RISE
     }
 
+    /// The stages of a jump
     fn advance_jump(&self, p: &mut Player, onwards: bool, dead: bool, dt: i32) {
         let Some(mut jump) = p.jump else { return };
         jump.time += dt;
-        if dead {
-            jump.speed = 0;
-        }
         match jump.stage {
             JumpStage::TakeOff if jump.time >= TAKE_OFF[jump.leap as usize] => {
                 (jump.stage, jump.time) = (JumpStage::Air, 0);
                 p.fall_speed = -jump.up;
             }
             JumpStage::Landing => {
-                if !onwards {
-                    jump.speed = (jump.speed - 2 * dt).max(0);
-                }
-                if jump.time >= LANDING[jump.leap as usize] {
+                // (who walks on does not finish it)
+                if jump.time >= if onwards { 6 } else { LANDING[jump.leap as usize] } {
                     p.jump = None;
                     p.ease = 3;
                     return;
@@ -1518,16 +1639,18 @@ impl Game {
         p.jump = Some(jump);
         if dead && jump.stage != JumpStage::Air {
             p.jump = None;
-            return;
         }
+    }
 
-        // One axis at a time, as when walking
+    /// Move as fast as they go: one axis at a time, so that you slide along walls
+    fn slide(&self, p: &mut Player, dt: i32) {
+        let air = p.jump.is_some_and(|j| j.stage == JumpStage::Air);
         let feet = -p.py;
         let from = (p.px, p.pz);
         let floor = |x: i32, z: i32, height: i32| {
             if self.fenced(from, (x, z), -feet) {
                 BLOCKED
-            } else if jump.stage == JumpStage::Air {
+            } else if air {
                 self.floor_below(x, z, feet)
             } else if self.in_gate(x, z) {
                 BLOCKED
@@ -1535,8 +1658,7 @@ impl Game {
                 self.floor_from(x, z, height)
             }
         };
-        let nx = p.fx - isin(p.yaw) * jump.speed * dt;
-        let nz = p.fz - icos(p.yaw) * jump.speed * dt;
+        let (nx, nz) = (p.fx + p.vx * dt, p.fz + p.vz * dt);
         let reach_x = (nx - p.fx).signum() * BODY;
         let reach_z = (nz - p.fz).signum() * BODY;
         let under = floor(nx >> 12, p.pz, p.height);
@@ -1544,12 +1666,16 @@ impl Game {
             p.fx = nx;
             p.px = nx >> 12;
             p.height = under;
+        } else {
+            p.vx = 0;
         }
         let under = floor(p.px, nz >> 12, p.height);
         if under != BLOCKED && floor(p.px, (nz >> 12) + reach_z, p.height) != BLOCKED {
             p.fz = nz;
             p.pz = nz >> 12;
             p.height = under;
+        } else {
+            p.vz = 0;
         }
     }
 
@@ -1647,6 +1773,7 @@ impl Game {
                 // (they walk up to the door)
                 frame: entry.map_or(p.frame, |e| if e.walking { 1 + self.round_ticks(index) } else { 0 }),
                 sprint: p.sprint,
+                legs: if entry.is_some() { 0 } else { p.legs },
                 sit: entry.map(|e| e.sit),
                 down: p.down.map(|d| d.lying()),
                 anim: p.anim,
@@ -1726,7 +1853,9 @@ impl Game {
             } else {
                 hit = swap(swap(hit, JUMP, CROSS), BACK, CIRCLE);
             }
-            hit = swap(hit, FIRE, CROSS);
+            if hit & FIRE != 0 {
+                hit |= CROSS;
+            }
             self.players[i].hit = hit;
         }
         self.advance(dt);
@@ -1936,6 +2065,25 @@ impl Game {
     }
 }
 
+/// Take a camera that is "away" behind what it looks at and "up" over it further
+/// round it, by "off" upwards: how far behind and over it is then, no lower than
+/// "lowest" under it and not much higher than "highest", and the tilt of its view,
+/// which was down by "up" over "reach"
+fn swing_up(away: i32, up: i32, reach: i32, off: i32, lowest: i32, highest: i32) -> ((i32, i32), (i32, i32)) {
+    let (c, s) = (icos(off), isin(off));
+    let turn = |x: i32, y: i32| ((x * c + y * s) >> 12, (y * c - x * s) >> 12);
+    let (mut back, mut rise) = turn(away, up);
+    let highest = highest.max(up);
+    if rise < -lowest {
+        (back, rise) = (back * lowest / -rise, -lowest);
+    } else if rise > highest {
+        (back, rise) = (back * highest / rise, highest);
+    }
+    let length = isqrt(up * up + reach * reach);
+    let (x, y) = turn(reach, up);
+    ((back.max(20), rise), (x * 4096 / length, y * 4096 / length))
+}
+
 /// Where the barrel's flame is: ten triangles around the muzzle, in the
 /// owner's own space. "turn" spins the star.
 pub fn flash_shape(data: &GameData, pose: &Pose, turn: i32) -> Vec<[V3; 3]> {
@@ -2029,7 +2177,11 @@ mod tests {
         let mut g = playing();
         let start = g.players[0].px;
         hold(&mut g, 10, [UP, 0]);
-        assert_eq!(start - g.players[0].px, 10 * 10 * DT);
+        let first = start - g.players[0].px;
+        hold(&mut g, 10, [UP, 0]);
+        // (it takes a moment to get going)
+        let second = start - first - g.players[0].px;
+        assert!(first > 100 && first < second && (195..=200).contains(&second), "{first} {second}");
         hold(&mut g, 300, [UP, 0]);
         assert!(g.players[0].px > g.data.map.gate_x1, "walked through the gate");
     }
@@ -2102,15 +2254,105 @@ mod tests {
     fn jumps_and_leaps() {
         // turned round, along the road, with room ahead
         let mut g = playing();
-        hold(&mut g, 16, [RIGHT, 0]);
+        g.players[0].face(2048);
         let (up, along) = jump(&mut g, 0);
-        assert!((100..200).contains(&up) && along == 0, "on the spot: {up} {along}");
-        g.tick([UP, 0]);
+        assert!((180..230).contains(&up) && along == 0, "on the spot: {up} {along}");
+        hold(&mut g, 10, [UP, 0]);
         let (up, walked) = jump(&mut g, UP);
-        assert!((80..160).contains(&up) && walked > 400, "walking: {up} {walked}");
-        g.tick([UP | SQUARE, 0]);
+        assert!((180..230).contains(&up) && walked > 400, "walking: {up} {walked}");
+        hold(&mut g, 15, [UP | SQUARE, 0]);
         let (up, ran) = jump(&mut g, UP | SQUARE);
-        assert!((100..180).contains(&up) && ran > walked + 200, "running: {up} {ran}");
+        assert!((180..230).contains(&up) && ran > walked + 200, "running: {up} {ran}");
+    }
+
+    #[test]
+    fn walks_sideways_without_turning() {
+        let mut g = playing();
+        g.players[0].face(2048);
+        let at = |g: &Game| (g.players[0].px, g.players[0].pz);
+        // facing +z, right is +x
+        for (held, way) in [(RIGHT, (1, 0)), (LEFT, (-1, 0)), (UP | RIGHT, (1, 1)), (DOWN, (0, -1))] {
+            hold(&mut g, 30, [0, 0]);
+            let (x, z) = at(&g);
+            hold(&mut g, 20, [held, 0]);
+            let (dx, dz) = (at(&g).0 - x, at(&g).1 - z);
+            assert!(g.players[0].yaw == 2048 && g.players[0].cam_yaw == 2048);
+            assert!((dx.signum() * (dx.abs() > 9) as i32, dz.signum() * (dz.abs() > 9) as i32) == way);
+            // and no faster across
+            let far = isqrt(dx * dx + dz * dz);
+            assert!((270..=330).contains(&far), "{far}");
+            assert_eq!(g.players[0].legs.abs() > 300, held != DOWN);
+        }
+    }
+
+    #[test]
+    fn stops_by_friction_and_turns_in_the_air() {
+        let mut g = playing();
+        g.players[0].face(2048);
+        hold(&mut g, 30, [UP | RUN, 0]);
+        let z = g.players[0].pz;
+        hold(&mut g, 30, [0, 0]);
+        let slid = g.players[0].pz - z;
+        assert!((100..350).contains(&slid) && g.players[0].speed() == 0, "{slid}");
+        // nothing stops one in the air, and turning with A or D down bends the way
+        hold(&mut g, 20, [UP | RUN, 0]);
+        g.tick([UP | RUN | JUMP, 0]);
+        hold(&mut g, 4, [0, 0]);
+        let fast = g.players[0].speed();
+        for _ in 0..12 {
+            g.turned[0] = [60, 0];
+            g.tick([RIGHT, 0]);
+        }
+        let p = &g.players[0];
+        assert!(p.py < 0 && p.speed() >= fast && p.vx > 4096 * 5, "{} {} {}", p.speed(), fast, p.vx);
+    }
+
+    #[test]
+    fn looks_around_while_standing() {
+        let mut g = playing();
+        let (yaw, height) = (g.players[0].yaw, g.players[0].cam_y);
+        g.turned[0] = [700, 0];
+        hold(&mut g, 2, [0, 0]);
+        // the camera goes round them, and up and down
+        assert!(g.players[0].yaw == yaw && g.players[0].cam_yaw == yaw + 700);
+        g.turned[0] = [0, -400];
+        hold(&mut g, 2, [0, 0]);
+        let p = &g.players[0];
+        assert!(p.cam_y < height - 150 && p.tilt_s > 3000, "{} {}", p.cam_y, p.tilt_s);
+        g.turned[0] = [0, 1000];
+        hold(&mut g, 2, [0, 0]);
+        let p = &g.players[0];
+        assert!(p.cam_y < p.py - 20 && p.tilt_s < -1000, "{} {}", p.cam_y, p.tilt_s);
+        // walking turns them there, and L1 looks straight ahead again
+        hold(&mut g, 20, [UP, 0]);
+        assert_eq!(g.players[0].yaw, yaw + 700);
+        hold(&mut g, 60, [L1, 0]);
+        assert_eq!(g.players[0].pitch, REST_PITCH);
+    }
+
+    #[test]
+    fn first_person_shoots_without_aiming() {
+        let mut g = facing();
+        hold(&mut g, 30, [0, 0]);
+        g.tick([FIRE, 0]);
+        assert!(!g.heard(Sound::Shot));
+        press(&mut g, 0, VIEW);
+        hold(&mut g, 20, [0, 0]);
+        let p = &g.players[0];
+        assert!(p.in_first() && p.sighting() && (p.cam_x, p.cam_z) == (p.px, p.pz));
+        for (button, shoots) in [(FIRE, true), (R1, true), (CROSS, false)] {
+            let hearts = g.players[1].hearts;
+            g.tick([button, 0]);
+            assert_eq!(g.heard(Sound::Shot), shoots);
+            assert_eq!(hearts - g.players[1].hearts, shoots as i32);
+            hold(&mut g, 40, [0, 0]);
+        }
+        // almost straight up, and back to a third person's view that cannot
+        g.turned[0] = [0, 5000];
+        g.tick([0, 0]);
+        assert_eq!(g.players[0].pitch, MAX_LOOK);
+        press(&mut g, 0, VIEW);
+        assert!(!g.players[0].in_first() && g.players[0].pitch == MAX_PITCH);
     }
 
     #[test]
@@ -2187,8 +2429,7 @@ mod tests {
         press(&mut g, 0, CROSS);
         hold(&mut g, 60, [0, 0]);
         // turn to face the second player, standing to the side
-        hold(&mut g, 16, [RIGHT, 0]);
-        assert_eq!(g.players[0].yaw, 2048);
+        g.players[0].face(2048);
         hold(&mut g, 20, [R2, 0]);
         for shot in 1..=5 {
             g.tick([R2 | CROSS, 0]);
@@ -2323,7 +2564,7 @@ mod tests {
                 }
                 slopes += 1;
                 g.stand(0, (x, z, floor));
-                g.players[0].yaw = (x + z * 7) & 4095;
+                g.players[0].face(x + z * 7);
                 hold(&mut g, 12, [0, 0]);
                 let (low, high) = soles(&g);
                 worst = (worst.0.min(low), worst.1.max(high));
@@ -2339,7 +2580,7 @@ mod tests {
         let mut g = playing();
         let (x, z) = (-9488, 3700);
         g.stand(0, (x, z, g.floor_from(x, z, 0)));
-        g.players[0].yaw = 2048; // down it
+        g.players[0].face(2048); // down it
         let mut last = g.players[0].py;
         let mut steepest = 0;
         for _ in 0..50 {
@@ -2349,12 +2590,12 @@ mod tests {
         }
         assert!(last > 200 && steepest <= 22, "down {last}, {steepest} in one tick");
         // a leap back up gets somewhere
-        g.players[0].yaw = 0;
+        g.players[0].face(0);
+        hold(&mut g, 10, [UP, 0]);
         let before = g.players[0].pz;
-        g.tick([UP, 0]);
         g.tick([UP | JUMP, 0]);
         hold(&mut g, 40, [UP, 0]);
-        assert!(before - g.players[0].pz > 400, "stuck at {}", g.players[0].pz);
+        assert!(before - g.players[0].pz > 350, "stuck from {before} to {}", g.players[0].pz);
     }
 
     #[test]
@@ -2396,7 +2637,7 @@ mod tests {
         press(&mut g, 0, TRIANGLE);
         press(&mut g, 0, CROSS);
         hold(&mut g, 60, [0, 0]);
-        hold(&mut g, 16, [RIGHT, 0]);
+        g.players[0].face(2048);
         hold(&mut g, 40, [R2, 0]);
         g
     }

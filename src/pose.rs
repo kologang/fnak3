@@ -56,6 +56,8 @@ pub struct PoseInput {
     pub frame: i32,
     pub sprint: bool,
     pub anim: i32,
+    /// how far the legs are turned to walk sideways
+    pub legs: i32,
     /// whether this is a leap, and how far into the jump it is, in 256ths of a frame
     pub jump: Option<(bool, i32)>,
     /// getting into a car: how far they sit, out of 256
@@ -217,6 +219,21 @@ fn die_pose(verts: &mut [V3], t: i32, dir: i32) {
     }
 }
 
+/// Turn the legs to walk some other way than the body faces. The waist gives way,
+/// and the chest and arms stay, or follow a little by "lean"
+fn turn_legs(model: &Model, verts: &mut [V3], legs: i32, lean: i32) {
+    let mut free = vec![256; verts.len()];
+    for (&i, weight) in model.arm_verts.iter().zip(&model.arm_weights) {
+        free[i] = 256 - weight * 256 / 255;
+    }
+    for (v, free) in verts.iter_mut().zip(free) {
+        let low = ((255 + v[1]) * 256 / 95).clamp(0, 256) * free / 256;
+        let angle = lean + (((legs - lean) * low) >> 8);
+        let (c, s) = (icos(angle), isin(angle));
+        *v = [(c * v[0] + s * v[2]) >> 12, v[1], (c * v[2] - s * v[0]) >> 12];
+    }
+}
+
 impl Pose {
     /// Put the feet on a floor that rises by "slope" (256ths) to the left, right,
     /// back and front: the legs give way or stretch, and the body stays upright.
@@ -298,6 +315,10 @@ pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
         };
         lay_down(&mut out.body, lying);
         return out;
+    }
+    if p.legs != 0 && p.jump.is_none() && p.sit.is_none() && p.death.is_none() {
+        let lean = if p.equipped { 0 } else { p.legs / 4 };
+        turn_legs(model, &mut out.body, p.legs, lean);
     }
     if !p.equipped {
         if let Some((t, dir)) = p.death {

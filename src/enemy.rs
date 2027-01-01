@@ -227,7 +227,7 @@ impl Game {
         let mut place = None;
         'search: for distance in [1000, 800, 1400, 600, 400, 250] {
             for turn in [0, 350, -350, 700, -700, 1100, -1100, 1600, -1600, 2048] {
-                let yaw = p.yaw + turn;
+                let yaw = p.cam_yaw + turn;
                 let (x, z) = (px - ((isin(yaw) * distance) >> 12), pz - ((icos(yaw) * distance) >> 12));
                 let floor = self.floor_from(x, z, height);
                 let free = self.straight((px, pz, height), (x, z))

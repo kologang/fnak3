@@ -718,7 +718,7 @@ mod tests {
 
     #[test]
     fn every_real_state_is_accepted() {
-        use crate::game::{DOOR, DOWN, FIRE, ITEMS, LEFT, NOCLIP, R1, R2, RUN};
+        use crate::game::{DOOR, DOWN, FIRE, ITEMS, LEFT, NOCLIP, R1, R2, RUN, VIEW};
         let mut random = 99u32;
         let mut next = |below: usize| {
             random = random.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -747,6 +747,7 @@ mod tests {
             NOCLIP,
             R1,
             UP | JUMP,
+            VIEW,
         ];
         let mut held = [0; 2];
         for tick in 0..9000 {
@@ -760,6 +761,7 @@ mod tests {
             if tick % 700 == 0 {
                 let _ = a.flip_car(0);
             }
+            a.turned = [0, 1].map(|_| [next(300) as i32 - 150, next(300) as i32 - 150]);
             a.tick(held);
             assert!(b.restore(&a.snapshot()), "tick {tick}: {}", a.nonsense());
         }

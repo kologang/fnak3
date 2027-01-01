@@ -293,7 +293,7 @@ mod tests {
             }
             g.stand(0, at(1.5));
             let way = -panel.out();
-            g.players[0].yaw = ((-way.x).atan2(way.z) * 4096.0 / std::f32::consts::TAU) as i32 & 4095;
+            g.players[0].face(((-way.x).atan2(way.z) * 4096.0 / std::f32::consts::TAU) as i32);
             for _ in 0..90 {
                 g.tick([UP, 0]);
             }

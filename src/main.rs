@@ -55,7 +55,7 @@ struct Clock {
     owed: f32,
     /// buttons pressed since the last tick, so that a quick tap is not lost
     tapped: [u32; 2],
-    /// how far each player's aim has turned since then, to the right and up
+    /// how far each player has looked round since then, to the right and up
     turn: [Vec2; 2],
     frames: u32,
     second: f32,
@@ -72,7 +72,7 @@ struct Clock {
 const MOUSE_SPEED: f32 = 0.7;
 const STICK_SPEED: f32 = 1300.0;
 
-/// The mouse in the menus. In the world it is caught, to aim with
+/// The mouse in the menus. In the world it is caught, to look around with
 #[derive(Resource, Default)]
 struct Pointer {
     caught: bool,
@@ -217,6 +217,7 @@ fn keyboard(
         (&[Tab], ITEMS),
         (&[KeyF], DOOR),
         (&[KeyV], NOCLIP),
+        (&[KeyC], VIEW),
         (&[KeyE], USE),
         (&[ControlLeft, ControlRight], DUCK),
         (&[KeyQ], L1),
@@ -273,6 +274,14 @@ fn gamepad(pad: &Gamepad) -> (u32, u32) {
         }
         if pad.just_pressed(button) {
             tapped |= bit;
+        }
+    }
+    // (both sticks pressed in together)
+    let both = [LeftThumb, RightThumb];
+    if pad.all_pressed(both) {
+        held |= VIEW;
+        if pad.any_just_pressed(both) {
+            tapped |= VIEW;
         }
     }
     (held, tapped)
@@ -364,7 +373,7 @@ fn run_game(
         }
     }
 
-    // The mouse turns player 1's aim, and the right sticks those of their owners
+    // Player 1 looks around with the mouse, and owners of gamepads with the right stick
     if pointer.caught && buttons.is_some() {
         clock.turn[0] += motion.delta * Vec2::new(1.0, -1.0) * MOUSE_SPEED;
     }

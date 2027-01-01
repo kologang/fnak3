@@ -334,6 +334,12 @@ impl Car {
             && self.dents.iter().all(|d| (0.0..=1.0).contains(d))
     }
 
+    /// Where the hips of whoever is in a seat are, in the car
+    fn seat(&self, seat: usize) -> Vec3 {
+        let side = if seat % 2 == 0 { 1.0 } else { -1.0 };
+        Vec3::new(side * 0.36, self.handling().roof - 0.97, if seat < 2 { -0.15 } else { -0.8 })
+    }
+
     pub fn handling(&self) -> &'static Handling {
         &HANDLING[self.kind]
     }
@@ -988,8 +994,7 @@ impl Game {
         let seat = car.seats.iter().position(|&s| s == Some(index))?;
         let side = if seat % 2 == 0 { 1.0 } else { -1.0 };
         let h = car.handling();
-        let hips = Vec3::new(side * 0.36, h.roof - 0.97, if seat < 2 { -0.15 } else { -0.8 });
-        let in_seat = car.point(hips) - Vec3::Y * HIPS;
+        let in_seat = car.point(car.seat(seat)) - Vec3::Y * HIPS;
         let door = car.point(Vec3::new(side * (h.side + 0.4), 0.0, -0.05));
         let door = door.with_y(self.car_floor(door, door.y + 0.6).unwrap_or(door.y - 0.38));
         let heading = yaw_of(car.forward());
@@ -1092,13 +1097,22 @@ impl Game {
         let fast = drift.length();
         let mut look = p.cam_goal;
         if ahead.length() > 0.3 {
+            let before = p.yaw;
             p.yaw = yaw_of(ahead);
+            // (in there one turns with it)
+            if p.in_first() {
+                p.cam_yaw = (p.cam_yaw + p.yaw - before) & 4095;
+            }
             // (half towards where it is really going, in a slide)
             let slide = if car.speed() > 4.0 { drift / fast } else { ahead.normalize() };
             look = yaw_of(ahead.normalize() + slide * 0.6);
         }
         p.cam_goal = look;
-        self.chase_camera(&mut p, fast);
+        // (first person is from the bonnet, as their windows are painted on)
+        let h = car.handling();
+        let (x, y, z) = in_units(car.point(Vec3::new(0.0, h.deck + 0.3, h.front * 0.45)));
+        let nose = (car.forward().y.clamp(-1.0, 1.0).asin() * 4096.0 / std::f32::consts::TAU) as i32;
+        self.chase_camera(&mut p, fast, self.turned[index], [x, y, z], nose);
         self.players[index] = p;
     }
 
@@ -1598,7 +1612,8 @@ mod tests {
         assert!(g.players[1].hearts < MAX_HEARTS);
         // on foot, one cannot walk into it
         let mut g = beside_a_car();
-        g.players[0].yaw = yaw_of(g.cars[0].rot * -Vec3::X);
+        let way = yaw_of(g.cars[0].rot * -Vec3::X);
+        g.players[0].face(way);
         hold(&mut g, 60, [UP, 0]);
         let p = &g.players[0];
         assert!(g.cars[0].distance(in_metres(p.px, p.py, p.pz)) > 0.15);
