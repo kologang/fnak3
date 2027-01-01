@@ -5,14 +5,16 @@ use bevy::{
     clipboard::{Clipboard, ClipboardRead},
     input::{
         keyboard::{Key, KeyboardInput},
+        mouse::{MouseScrollUnit, MouseWheel},
         ButtonState,
     },
     prelude::*,
 };
+use bevy_psx::prelude::PsxRenderSettings;
 
 use crate::car::{CAR_NAMES, FOUR_WHEELED};
-use crate::game::{Game, Request, State};
-use crate::hud::can_draw;
+use crate::game::{Game, State, MAX_NAME};
+use crate::hud::{can_draw, console_rows};
 use crate::paint::{colour, COLOURS};
 use crate::Running;
 
@@ -20,7 +22,9 @@ use crate::Running;
 const PROMPTS: [&str; 2] = ["p1@fnak3:~$ ", "p2@fnak3:~$ "];
 pub const PROMPT_LENGTH: usize = PROMPTS[0].len();
 const SLIDE: f32 = 0.25; // seconds to open or close
-const MAX_LINES: usize = 100;
+const MAX_LINES: usize = 500;
+/// Rows for each step of the mouse wheel
+const WHEEL: f32 = 3.0;
 const MAX_INPUT: usize = 200;
 const MAX_ADDRESS: usize = 40;
 /// The player who types here, and hosts
@@ -99,6 +103,8 @@ pub struct Console {
     pub remote: bool,
     pub outgoing: Vec<String>,
     pub lines: Vec<(Ink, String)>,
+    /// how many rows up from the last one is looking
+    scroll: f32,
     history: Vec<String>,
     /// which of them is being looked at; their number for none
     at: usize,
@@ -117,6 +123,10 @@ impl Console {
     /// How much of it is on screen, 0 to 1
     pub fn shown(&self) -> f32 {
         self.slide * self.slide * (3.0 - 2.0 * self.slide)
+    }
+
+    pub fn scrolled(&self) -> usize {
+        self.scroll as usize
     }
 
     pub fn cursor_lit(&self) -> bool {
@@ -172,6 +182,8 @@ impl Console {
         self.lines.extend(line.split('\n').map(|line| (ink, line.to_string())));
         let extra = self.lines.len().saturating_sub(MAX_LINES);
         self.lines.drain(..extra);
+        // (to what is new)
+        self.scroll = 0.0;
     }
 
     /// Bring back the command before or after the one shown
@@ -182,21 +194,22 @@ impl Console {
     }
 
     /// What was copied elsewhere goes where one types
-    fn paste(&mut self, text: &str) {
+    fn paste(&mut self, text: &str, game: &mut Game) {
         self.blink = 0.0;
         // (only the first line of it)
         let line = text.trim().lines().next().unwrap_or_default();
         if self.open {
             self.input.insert(line, MAX_INPUT, can_draw);
+        } else if game.shown() == State::Name {
+            game.name_box.insert(line, MAX_NAME, can_draw);
         } else if self.typing {
             self.address.insert(line, MAX_ADDRESS, in_address);
         }
     }
 
     fn key(&mut self, event: &KeyboardInput, ctrl: bool, game: &mut Game) {
-        // (F12 is Yakuake's, and the other one Counter-Strike's)
-        if event.key_code == KeyCode::F12 || event.key_code == KeyCode::Backquote && (self.open || !self.lent)
-        {
+        // (as in Counter-Strike)
+        if event.key_code == KeyCode::Backquote && (self.open || !self.lent) {
             if !event.repeat {
                 self.open = !self.open;
             }
@@ -204,13 +217,19 @@ impl Console {
         }
         self.blink = 0.0;
         if !self.open {
-            if game.state == State::Join {
+            if game.shown() == State::Name {
+                match &event.logical_key {
+                    Key::Escape => game.leave_name(),
+                    Key::Enter => game.take_name(),
+                    _ => game.name_box.edit(event, ctrl, MAX_NAME, can_draw),
+                }
+            } else if game.state == State::Join {
                 match &event.logical_key {
                     Key::Escape => {
                         game.state = State::Multiplayer;
                         game.notice.clear();
                     }
-                    Key::Enter => game.request = Some(Request::Join),
+                    Key::Enter => game.connect(),
                     _ => self.address.edit(event, ctrl, MAX_ADDRESS, in_address),
                 }
             }
@@ -226,6 +245,11 @@ impl Console {
     }
 }
 
+/// Whether a menu with something to type is open
+fn typing(game: &Game) -> bool {
+    matches!(game.shown(), State::Join | State::Name)
+}
+
 /// What an address can have in it
 fn in_address(c: char) -> bool {
     c.is_ascii_alphanumeric() || ".:-".contains(c)
@@ -236,16 +260,27 @@ pub fn update(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut events: MessageReader<KeyboardInput>,
+    mut wheels: MessageReader<MouseWheel>,
+    render: Option<Res<PsxRenderSettings>>,
     clipboard: Option<ResMut<Clipboard>>,
     mut pasting: Local<Option<ClipboardRead>>,
     mut console: ResMut<Console>,
     mut game: ResMut<Running>,
 ) {
     console.taken.retain(|&code| keys.pressed(code));
+    let turned = wheels.read().map(|wheel| match wheel.unit {
+        MouseScrollUnit::Line => wheel.y * WHEEL,
+        MouseScrollUnit::Pixel => wheel.y / 16.0,
+    });
+    let turned: f32 = turned.sum();
+    if let Some(render) = render.filter(|_| console.open && turned != 0.0) {
+        let (rows, fit) = console_rows(&console, render.render_resolution);
+        console.scroll = (console.scroll + turned).clamp(0.0, rows.saturating_sub(fit) as f32);
+    }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let mut paste = false;
     for event in events.read().filter(|event| event.state == ButtonState::Pressed) {
-        console.typing = game.0.state == State::Join;
+        console.typing = typing(&game.0);
         let was_open = console.has_keyboard();
         paste |= ctrl && !event.repeat && event.key_code == KeyCode::KeyV && was_open;
         console.key(event, ctrl, &mut game.0);
@@ -253,14 +288,14 @@ pub fn update(
             console.taken.push(event.key_code);
         }
     }
-    console.typing = game.0.state == State::Join;
+    console.typing = typing(&game.0);
     if let Some(mut clipboard) = clipboard.filter(|_| paste) {
         *pasting = Some(clipboard.fetch_text());
     }
     if let Some(result) = pasting.as_mut().and_then(|read| read.poll_result()) {
         *pasting = None;
         match result {
-            Ok(text) => console.paste(&text),
+            Ok(text) => console.paste(&text, &mut game.0),
             Err(error) => warn!("nothing to paste: {error}"),
         }
     }
@@ -283,7 +318,7 @@ const HELP: [(&str, &str); 10] = [
     ("flip", "cheat: turn your car over"),
     ("respray <colour>", "paint your vehicle: a name, #ff8000 or default. \"respray\" lists them"),
     ("clear", "empty the console"),
-    ("keys", "up/down: earlier commands, ctrl+v: paste, ` or F12: close"),
+    ("keys", "up/down: earlier commands, mouse wheel: scroll, ctrl+v: paste, ` or esc: close"),
 ];
 
 /// What can be spawned with wheels, in the words it is asked for
@@ -428,7 +463,7 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             if who != HOST && !game.sv_cheats {
                 return Err("Only the host can change the map unless sv_cheats is 1".into());
             }
-            if matches!(game.state, State::Join | State::Waiting) {
+            if matches!(game.state, State::Join | State::Waiting | State::Name) && game.state != State::Play {
                 return Err("Can't change the map while joining a server".into());
             }
             game.wanted = Some(which);
@@ -485,7 +520,7 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::data::GameData;
-    use crate::game::{CROSS, START};
+    use crate::game::{Request, CROSS, START};
 
     /// Both players in the world
     fn playing() -> Game {
@@ -667,6 +702,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Console>()
             .add_message::<KeyboardInput>()
+            .add_message::<MouseWheel>()
             .insert_resource(Running(playing()))
             .add_systems(Update, update);
         type_in(&mut app, "x"); // (closed: not for it)
@@ -717,14 +753,76 @@ mod tests {
     }
 
     #[test]
-    fn an_address_is_typed_in_its_menu() {
+    fn the_wheel_scrolls_what_was_said() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Console>()
+            .insert_resource(PsxRenderSettings { render_resolution: UVec2::new(320, 240), ..default() })
+            .add_message::<KeyboardInput>()
+            .add_message::<MouseWheel>()
+            .insert_resource(Running(playing()))
+            .add_systems(Update, update);
+        // (that key is free for others)
+        tap(&mut app, KeyCode::F12, Key::F12, None);
+        assert!(!app.world().resource::<Console>().open);
+        tap(&mut app, KeyCode::Backquote, Key::Character("`".into()), Some("`"));
+        for i in 0..40 {
+            app.world_mut().resource_mut::<Console>().say(Ink::Plain, format!("line {i}"));
+        }
+        let turn = |app: &mut App, y: f32| {
+            app.world_mut().write_message(MouseWheel {
+                unit: MouseScrollUnit::Line,
+                x: 0.0,
+                y,
+                window: Entity::PLACEHOLDER,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+            app.update();
+            app.world().resource::<Console>().scrolled()
+        };
+        assert_eq!([turn(&mut app, 1.0), turn(&mut app, 2.0), turn(&mut app, -1.0)], [3, 9, 6]);
+        // as far as the first line and the last
+        let (rows, fit) = console_rows(app.world().resource::<Console>(), UVec2::new(320, 240));
+        assert!(rows == 40 && turn(&mut app, 99.0) == rows - fit && turn(&mut app, -99.0) == 0);
+        // something new is shown at once
+        turn(&mut app, 3.0);
+        app.world_mut().resource_mut::<Console>().say(Ink::Plain, "new".into());
+        assert_eq!(app.world().resource::<Console>().scrolled(), 0);
+    }
+
+    #[test]
+    fn a_nickname_is_typed_in_its_menu() {
         let mut app = App::new();
         let mut game = Game::new(GameData::shared());
         game.state = State::Join;
+        game.connect();
+        assert!(game.state == State::Name && game.request.is_none());
         app.init_resource::<Time>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Console>()
             .add_message::<KeyboardInput>()
+            .add_message::<MouseWheel>()
+            .insert_resource(Running(game))
+            .add_systems(Update, update);
+        type_in(&mut app, "Kuba 2137 and so on for ever");
+        tap(&mut app, KeyCode::Enter, Key::Enter, Some("\r"));
+        let game = &app.world().resource::<Running>().0;
+        assert_eq!(game.name, "Kuba 2137 and so");
+        assert!(game.state == State::Join && game.request == Some(Request::Join));
+    }
+
+    #[test]
+    fn an_address_is_typed_in_its_menu() {
+        let mut app = App::new();
+        let mut game = Game::new(GameData::shared());
+        game.state = State::Join;
+        game.name = "Zosia".into();
+        app.init_resource::<Time>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Console>()
+            .add_message::<KeyboardInput>()
+            .add_message::<MouseWheel>()
             .insert_resource(Running(game))
             .add_systems(Update, update);
         type_in(&mut app, "192.168 .1.70!");
@@ -735,7 +833,9 @@ mod tests {
         assert!(console.took(KeyCode::KeyW) && console.input.text.is_empty());
         // and it can be pasted, with what does not belong left out
         app.world_mut().resource_mut::<Console>().address = Line::default();
-        app.world_mut().resource_mut::<Console>().paste(" 10.0.0.5:6969\nmore");
+        app.world_mut().resource_scope(|world, mut console: Mut<Console>| {
+            console.paste(" 10.0.0.5:6969\nmore", &mut world.resource_mut::<Running>().0);
+        });
         assert_eq!(app.world().resource::<Console>().address.text, "10.0.0.5:6969");
         tap(&mut app, KeyCode::Enter, Key::Enter, Some("\r"));
         assert_eq!(app.world().resource::<Running>().0.request, Some(Request::Join));

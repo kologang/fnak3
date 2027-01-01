@@ -119,6 +119,7 @@ fn rows(game: &Game) -> Vec<(&'static str, Option<String>)> {
             ("BACKGROUND", Some(["BLUE", "RED", "GREEN"][game.color].into())),
             ("VOLUME", Some(format!("{}%", game.volume * 10))),
             ("CROSSHAIR", None),
+            ("NICKNAME", None),
         ],
         State::Crosshair => {
             Crosshair::ROWS.iter().enumerate().map(|(i, &name)| (name, game.crosshair.value(i))).collect()
@@ -526,7 +527,7 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
             }
         }
         State::Multiplayer => items(&MULTIPLAYER),
-        State::Join => here([128, 124, 64, 14], Touch::Press(CROSS)),
+        State::Join | State::Name => here([128, 124, 64, 14], Touch::Press(CROSS)),
         State::Options | State::Crosshair => {
             let (first, step) = rows_at(game);
             for (i, (_, value)) in rows(game).into_iter().enumerate() {
@@ -630,6 +631,16 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
             centred(c, 150, &game.notice);
             centred(c, 186, "CTRL+V: PASTE");
             centred(c, 200, names.pick("X: JOIN   O: BACK", "ENTER: JOIN   ESC: BACK"));
+        }
+        State::Name => {
+            centred(c, 50, "NICKNAME");
+            centred(c, 84, "OTHERS SEE IT OVER YOUR HEAD:");
+            c.solid(64, 98, 192, 18, [10, 12, 18]);
+            c.frame(64, 98, 192, 18, 150);
+            c.line(70, 103, &game.name_box, 21, console.cursor_lit());
+            c.solid(128, 124, 64, 14, [60, 0, 0]);
+            centred(c, 128, "DONE");
+            centred(c, 200, names.pick("X: DONE   O: BACK", "ENTER: DONE   ESC: BACK"));
         }
         State::Waiting => {
             centred(c, 100, &game.notice);
@@ -767,6 +778,25 @@ fn marker(c: &mut Canvas) {
     }
 }
 
+/// Where somebody's nickname goes, in one's view: over their head, if that can be seen
+fn nametag(game: &Game, me: &Player, them: &Player, split: bool) -> Option<(i32, i32)> {
+    if !them.is_playing() {
+        return None;
+    }
+    let feet = in_metres(them.px, them.py, them.pz);
+    let head = match game.car_of(them) {
+        // (over the roof)
+        Some(car) if !car.handling().two_wheels => feet.with_y(car.pos.y + 1.35),
+        _ if them.hearts <= 0 || them.down.is_some() => feet + Vec3::Y * 0.8,
+        _ => feet + Vec3::Y * 2.0,
+    };
+    let eye = in_metres(me.cam_x, me.cam_y, me.cam_z);
+    // (no further than one sees them)
+    let near = eye.distance(head) < game.map.fog[split as usize].1 / crate::data::UNITS;
+    let at = seen_at(me, head, focal(split)).filter(|_| near)?;
+    game.trace_clear(eye, head - Vec3::Y * 0.3).then_some(at)
+}
+
 /// Over one player's view of the world
 fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names: &Names) {
     // where this view starts and how high it is, and what to add to stay in the
@@ -824,6 +854,21 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
             marker(c);
             let text = format!("PC {away}M");
             c.text_in(-(text.len() as i32) * 4, -23, &text, [255, 214, 90]);
+        }
+    }
+    let other = &game.players[index ^ 1];
+    if let Some((x, y)) = nametag(game, p, other, split) {
+        let number = format!("PLAYER {}", (index ^ 1) + 1);
+        let name = if other.name.is_empty() { &number } else { &other.name };
+        let wide = name.chars().count() as i32 * 8;
+        let (x, y) = (c.width / 2 + x - wide / 2, top + real_h / 2 + y - 10);
+        // (at the top when it would be over that, as one looks down from behind, but
+        // not into the other half of the screen)
+        let y = y.max(top + 4);
+        if y + 10 <= top + real_h && (0..c.width).contains(&(x + wide / 2)) {
+            (c.left, c.top) = (x, y);
+            c.rect(-3, -2, wide + 6, 12, [0; 3], 110);
+            c.text(0, 0, name);
         }
     }
     (c.left, c.top) = (0, bottom);
@@ -1001,6 +1046,13 @@ fn gamepads(c: &mut Canvas, pads: &Pads) {
     centred(c, height - 20, "L/R: PLAYER   O: CLOSE");
 }
 
+/// How many rows of output there are in the console, and how many of them fit
+pub fn console_rows(console: &Console, size: UVec2) -> (usize, usize) {
+    let columns = (size.x as usize - 8) / 8;
+    let rows = console.lines.iter().map(|(_, line)| line.chars().count().div_ceil(columns)).sum();
+    (rows, (size.y as usize / 2 - 13 - 12 - 2) / 10)
+}
+
 /// The console over the top half, as Yakuake looks: the terminal, with its tabs and
 /// title along the bottom edge, all of it sliding down from above the screen
 fn terminal(c: &mut Canvas, console: &Console) {
@@ -1022,10 +1074,24 @@ fn terminal(c: &mut Canvas, console: &Console) {
     c.text_in(4, y, console.prompt(), GREEN);
     let room = columns - PROMPT_LENGTH - 1;
     c.line(4 + PROMPT_LENGTH as i32 * 8, y, &console.input, room, console.cursor_lit());
+    let (rows, fit) = console_rows(console, UVec2::new(c.width as u32, c.height as u32));
+    if rows > fit {
+        // where in all of it one is
+        let high = bar - LINE - 4;
+        let part = (high * fit as i32 / rows as i32).max(6);
+        let up = (high - part) * console.scrolled() as i32 / (rows - fit) as i32;
+        c.solid(w - 3, 1, 2, high, [40, 44, 50]);
+        c.solid(w - 3, 1 + high - part - up, 2, part, [61, 174, 233]);
+    }
+    let mut skip = console.scrolled();
     let mut y = y;
     'lines: for (ink, line) in console.lines.iter().rev() {
         let letters: Vec<char> = line.chars().collect();
         for (i, row) in letters.chunks(columns).enumerate().collect::<Vec<_>>().into_iter().rev() {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
             y -= LINE;
             if y < 2 {
                 break 'lines;

@@ -60,7 +60,7 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | Join or leave (P2)  | Start        | -                      |
 | Gamepad settings    | Hold Select  | -                      |
 | Full screen or not  | -            | F11                    |
-| Console             | -            | F12 or ` (backtick)    |
+| Console             | -            | ` (backtick)           |
 
 Near the closed gate there is no jumping: Cross opens it instead.
 
@@ -95,10 +95,10 @@ mouse, or gamepad.
 
 ## Console
 
-F12 or the backtick key slides a Yakuake style console down from the top, and back
+The backtick key slides a Yakuake style console down from the top, and back
 up (so does Esc). In split screen only player 1 has it, as the keyboard is
 theirs; the game goes on underneath. The up and down arrows go through earlier commands, and left and
-right move the cursor.
+right move the cursor. The mouse wheel scrolls through what is there.
 
 | Command          | What it does                                                |
 |------------------|-------------------------------------------------------------|
@@ -142,6 +142,10 @@ with Ctrl+V; it is remembered for the next time. The port is
 always 6969 (TCP). To play over the internet, the host has to let that port through
 their firewall and forward it on their router, and the other types the host's
 public address. Both need the same version of the game.
+
+The first time one hosts or joins, the game asks for a nickname, of up to 16 letters. OPTIONS
+can change it, also in the middle of a game. Others see it over one's head, unless a wall is
+in between. In split screen player 2 is just PLAYER 2.
 
 The host is player 1 and runs the game. Who joins is player 2, and can use the
 keyboard or a gamepad. They have a console too, with player 2's rights: under
@@ -247,7 +251,7 @@ game runs it without a window, with a profile of its own, and closes it at the e
 Downloads are off. One player at a time can use the PC, only player 1 can type, and
 in a network game everybody has their own pages and sound.
 
-OPTIONS has the menus' background colour, the volume of all sounds, and the
+OPTIONS has the menus' background colour, the volume of all sounds, one's nickname, and the
 crosshair: its size, gap, thickness and colour, and whether it has a dot and an
 outline.
 

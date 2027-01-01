@@ -157,7 +157,11 @@ pub fn load(glb: &Glb, name: &str) -> CarModel {
                     let first = wheel.pos.len();
                     wheel.tris.push([first, first + 1, first + 2]);
                     wheel.pos.extend(t.map(|i| whole.pos[i]));
-                    wheel.uv.extend(t.map(|i| whole.uv[i]));
+                    // (the motocross bike's front one is a whole picture further up, where
+                    // there would only be the grey of its edge)
+                    let uv = t.map(|i| whole.uv[i]);
+                    let aside = uv[0].min(uv[1]).min(uv[2]).floor();
+                    wheel.uv.extend(uv.map(|uv| uv - aside));
                     false
                 });
             }

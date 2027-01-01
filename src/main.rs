@@ -134,6 +134,7 @@ fn main() {
     game.color = settings.color;
     game.volume = settings.volume;
     game.crosshair = settings.crosshair;
+    game.name = settings.name.clone();
     // (the file may have been changed by hand)
     let (models, shirts) = (game.data.models.len(), game.data.wardrobe.shirts() + 1);
     game.skin = (settings.skin.0 % models, settings.skin.1 % shirts);
@@ -360,6 +361,7 @@ fn save_settings(
         crosshair: g.crosshair,
         pads: chosen,
         skin: g.skin,
+        name: g.name.clone(),
         address,
     };
     if now == saved.0 {

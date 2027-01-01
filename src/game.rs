@@ -7,11 +7,12 @@ use std::sync::Arc;
 use bevy::math::Vec3;
 
 use crate::car::{Car, Controls};
+use crate::console::Line;
 use crate::data::{GameData, Map, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
 use crate::desk::Desk;
 use crate::enemy::{Enemy, MAX_ENEMIES};
 use crate::fence::Fence;
-use crate::hud::Crosshair;
+use crate::hud::{can_draw, Crosshair};
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Lying, Pose, PoseInput, COCK_TIME};
 use crate::rocket::Rocket;
@@ -115,6 +116,8 @@ pub enum State {
     Credits,
     /// choosing one's character and shirt
     Skin,
+    /// typing one's nickname
+    Name,
     /// the crosshair's own options
     Crosshair,
     /// the menu over the world
@@ -255,8 +258,19 @@ pub struct Entry {
     pub yaw: i32,
 }
 
+/// The longest nickname
+pub const MAX_NAME: usize = 16;
+
+/// A nickname without what cannot be drawn, and no longer than that
+pub fn clean_name(name: &str) -> String {
+    let letters: String = name.trim().chars().filter(|&c| can_draw(c)).take(MAX_NAME).collect();
+    letters.trim().into()
+}
+
 #[derive(Clone, Default)]
 pub struct Player {
+    /// what others see over their head. Empty for player 2 on the same screen
+    pub name: String,
     held: u32,
     hit: u32,
     pub active: bool,
@@ -356,7 +370,8 @@ impl Player {
         let others = [self.cam_dist, self.cam_level, self.fall_speed, self.swing, self.death_swing];
         let angles =
             [self.yaw, self.spin, self.cam_yaw, self.cam_goal, self.view, self.legs, self.vx, self.vz];
-        self.model < models
+        self.name == clean_name(&self.name)
+            && self.model < models
             && self.shirt <= shirts
             && self.weapon < ITEM_NAMES.len()
             && self.item < ITEM_NAMES.len()
@@ -511,6 +526,7 @@ wire_enum!(DownStage { Thrown, Lying, Rising });
 wire!(Down { stage, time, vel, turn, length, under });
 wire!(Entry { leaving, time, from, yaw });
 wire!(Player {
+    name,
     held,
     hit,
     active,
@@ -596,6 +612,10 @@ pub struct Game {
     pub crosshair: Crosshair,
     /// the character and shirt of whoever plays at this computer
     pub skin: (usize, usize),
+    /// and their nickname, what is being typed for it, and what to go on with after
+    pub name: String,
+    pub name_box: Line,
+    then: Option<Request>,
     /// how far they have turned in their menu
     pub spin: i32,
     pub players: [Player; 2],
@@ -657,6 +677,9 @@ impl Game {
             sample: false,
             crosshair: Crosshair::default(),
             skin: (0, 0),
+            name: String::new(),
+            name_box: Line::default(),
+            then: None,
             spin: 0,
             players: Default::default(),
             gate: Gate::Closed,
@@ -799,15 +822,17 @@ impl Game {
         two.active = true;
         two.choosing = true;
         two.dressing = false;
+        two.name.clear();
         two.shirt = 0;
         two.model = next;
         two.spin = 0;
     }
 
     /// Somebody at another computer comes, who has chosen already
-    pub fn arrive(&mut self, (model, shirt): (usize, usize)) {
+    pub fn arrive(&mut self, (model, shirt): (usize, usize), name: &str) {
         self.join();
         let two = &mut self.players[1];
+        two.name = clean_name(name);
         two.choosing = false;
         two.model = model % self.data.models.len();
         two.shirt = shirt % (self.data.wardrobe.shirts() + 1);
@@ -845,6 +870,7 @@ impl Game {
         self.notice.clear();
         let one = &mut self.players[0];
         (one.model, one.shirt) = self.skin;
+        one.name = self.name.clone();
         (one.hit, one.held) = (0, 0);
         self.players[0].active = true;
         self.players[0].choosing = false;
@@ -2092,7 +2118,7 @@ impl Game {
     }
 
     /// Go to a menu, with one of its items chosen
-    fn go(&mut self, to: State, item: usize) {
+    pub fn go(&mut self, to: State, item: usize) {
         if self.state == State::Play {
             self.over = Some(to);
         } else {
@@ -2151,6 +2177,51 @@ impl Game {
         }
     }
 
+    /// Ask for a nickname, and then go on with "then", or back to the options
+    fn ask_name(&mut self, then: Option<Request>) {
+        self.name_box = Line::new(&self.name);
+        self.then = then;
+        self.go(State::Name, 0);
+    }
+
+    /// What has been typed is the nickname from now on
+    pub fn take_name(&mut self) {
+        self.name = clean_name(&self.name_box.text);
+        if self.name.is_empty() {
+            self.name = "Player".into();
+        }
+        // (somebody at another computer tells the host: see net.rs)
+        if self.state == State::Play && self.online != Some(1) {
+            self.players[0].name = self.name.clone();
+        }
+        match self.then.take() {
+            Some(Request::Host) => self.host(),
+            Some(_) => {
+                self.state = State::Join;
+                self.connect();
+            }
+            None => self.go(State::Options, 3),
+        }
+    }
+
+    /// Leave it as it was
+    pub fn leave_name(&mut self) {
+        match self.then.take() {
+            Some(Request::Host) => self.go(State::Multiplayer, 1),
+            Some(_) => self.state = State::Join,
+            None => self.go(State::Options, 3),
+        }
+    }
+
+    /// Join the server whose address has been typed. The first time one needs a name
+    pub fn connect(&mut self) {
+        if self.name.is_empty() {
+            self.ask_name(Some(Request::Join));
+        } else {
+            self.request = Some(Request::Join);
+        }
+    }
+
     fn use_menu(&mut self, hit: u32, dt: i32) {
         let over = self.state == State::Play;
         // where the menus that are in both of them go back to
@@ -2195,6 +2266,8 @@ impl Game {
                     self.notice.clear();
                     if self.menu_item == 0 {
                         self.state = State::Join;
+                    } else if self.name.is_empty() {
+                        self.ask_name(Some(Request::Host));
                     } else {
                         self.host();
                     }
@@ -2206,7 +2279,14 @@ impl Game {
                     self.go(State::Multiplayer, 0);
                     self.notice.clear();
                 } else if press {
-                    self.request = Some(Request::Join);
+                    self.connect();
+                }
+            }
+            State::Name => {
+                if back {
+                    self.leave_name();
+                } else if press {
+                    self.take_name();
                 }
             }
             State::Waiting => {
@@ -2235,7 +2315,7 @@ impl Game {
                 }
             }
             State::Options => {
-                self.choose(hit, 3);
+                self.choose(hit, 4);
                 match self.menu_item {
                     0 => self.color = turn(self.color, 3),
                     1 if step != 0 => {
@@ -2243,6 +2323,7 @@ impl Game {
                         self.sample = true;
                     }
                     2 if press || step > 0 => return self.go(State::Crosshair, 0),
+                    3 if press || step > 0 => return self.ask_name(None),
                     _ => {}
                 }
                 if back {
@@ -3097,7 +3178,28 @@ mod tests {
         press(&mut g, 0, CIRCLE);
         press(&mut g, 0, DOWN);
         press(&mut g, 0, CROSS);
+        // the first time one is asked for a nickname, and can think better of it
+        assert!(g.state == State::Name && g.request.is_none());
+        press(&mut g, 0, CIRCLE);
+        assert!(g.state == State::Multiplayer && g.menu_item == 1);
+        press(&mut g, 0, CROSS);
+        g.name_box = Line::new(" Zosia ");
+        press(&mut g, 0, CROSS);
         assert!(g.state == State::Play && g.request == Some(Request::Host));
+        assert!(g.name == "Zosia" && g.players[0].name == "Zosia");
+        // not again after that, but it can be changed in the options
+        let mut g = game();
+        g.name = "Zosia".into();
+        g.state = State::Join;
+        press(&mut g, 0, CROSS);
+        assert!(g.state == State::Join && g.request == Some(Request::Join));
+        g.request = None;
+        g.go(State::Options, 3);
+        press(&mut g, 0, CROSS);
+        assert!(g.state == State::Name && g.name_box.text == "Zosia");
+        g.name_box = Line::default();
+        press(&mut g, 0, CROSS);
+        assert!(g.state == State::Options && g.menu_item == 3 && g.name == "Player");
         let mut g = game();
         for _ in 0..4 {
             press(&mut g, 0, DOWN);

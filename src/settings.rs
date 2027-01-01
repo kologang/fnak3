@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::game::clean_name;
 use crate::hud::Crosshair;
 
 const COLORS: [&str; 3] = ["blue", "red", "green"]; // in the order of the menu
@@ -21,6 +22,8 @@ pub struct Settings {
     pub pads: [Option<String>; 2],
     /// the character and shirt, from 0
     pub skin: (usize, usize),
+    /// what others see over one's head, empty until it is asked for
+    pub name: String,
     /// the server last joined
     pub address: String,
 }
@@ -33,6 +36,7 @@ impl Default for Settings {
             crosshair: Crosshair::default(),
             pads: [None, None],
             skin: (0, 0),
+            name: String::new(),
             address: String::new(),
         }
     }
@@ -64,6 +68,8 @@ impl Settings {
                 out.skin.0 = value.parse().unwrap_or(0);
             } else if key == "shirt" {
                 out.skin.1 = value.parse().unwrap_or(0);
+            } else if key == "nickname" {
+                out.name = clean_name(value);
             } else if key == "address" {
                 out.address = value.to_string();
             } else if let Some(player) = PLAYERS.iter().position(|&p| p == key) {
@@ -86,6 +92,9 @@ impl Settings {
         text += &format!("character={}\nshirt={}\n", self.skin.0, self.skin.1);
         let cross = self.crosshair.numbers().map(|n| n.to_string()).join(",");
         text += &format!("volume={}\ncrosshair={cross}\n", self.volume);
+        if !self.name.is_empty() {
+            text += &format!("nickname={}\n", self.name);
+        }
         if !self.address.is_empty() {
             text += &format!("address={}\n", self.address);
         }
@@ -108,6 +117,7 @@ mod tests {
             crosshair: Crosshair::from_numbers([9, 0, 2, 4, 0, 1]),
             pads: [None, Some("054c:09cc#1".into())],
             skin: (3, 11),
+            name: "xX =Zosia= Xx".into(),
             address: "10.0.0.5".into(),
         };
         set.save(&file).unwrap();

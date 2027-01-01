@@ -19,7 +19,7 @@ use bevy::prelude::Resource;
 
 use crate::console::{self, Console, Ink};
 use crate::data::V3;
-use crate::game::{Game, Request, Sound, State, BACK, CIRCLE, START};
+use crate::game::{clean_name, Game, Request, Sound, State, BACK, CIRCLE, START};
 use crate::wire::{wire_enum, Wire};
 
 pub const PORT: u16 = 6969;
@@ -37,8 +37,8 @@ const AHEAD: usize = 20;
 type Turn = [i32; 2];
 
 enum Message {
-    /// what the other side is, and their character and shirt
-    Hello(String, (usize, usize)),
+    /// what the other side is, and their character, shirt and nickname
+    Hello(String, (usize, usize), String),
     /// not letting them in, and why
     Refuse(String),
     /// nothing to show yet
@@ -52,6 +52,8 @@ enum Message {
     World(u32, Vec<(Sound, V3)>, Vec<u8>),
     /// another character and shirt
     Skin((usize, usize)),
+    /// another nickname
+    Name(String),
 }
 
 wire_enum!(Sound { Shot, Hurt, Boom, Crash, Launch, Reload, Nuke });
@@ -59,7 +61,11 @@ wire_enum!(Sound { Shot, Hurt, Boom, Crash, Launch, Reload, Nuke });
 impl Wire for Message {
     fn put(&self, out: &mut Vec<u8>) {
         match self {
-            Message::Hello(text, skin) => (0u8, text.clone(), *skin).put(out),
+            Message::Hello(text, skin, name) => {
+                (0u8, text.clone(), *skin).put(out);
+                name.put(out);
+            }
+            Message::Name(name) => (8u8, name.clone()).put(out),
             Message::Refuse(text) => (1u8, text.clone()).put(out),
             Message::Wait => 2u8.put(out),
             Message::Skin(skin) => (7u8, *skin).put(out),
@@ -80,7 +86,12 @@ impl Wire for Message {
     fn get(from: &mut &[u8]) -> Option<Self> {
         Some(match u8::get(from)? {
             // (older versions said no more than what they are)
-            0 => Message::Hello(Wire::get(from)?, Wire::get(from).unwrap_or_default()),
+            0 => Message::Hello(
+                Wire::get(from)?,
+                Wire::get(from).unwrap_or_default(),
+                Wire::get(from).unwrap_or_default(),
+            ),
+            8 => Message::Name(Wire::get(from)?),
             1 => Message::Refuse(Wire::get(from)?),
             2 => Message::Wait,
             7 => Message::Skin(Wire::get(from)?),
@@ -163,6 +174,7 @@ struct Guest {
     /// whether they have said what they are
     known: bool,
     skin: (usize, usize),
+    name: String,
     queue: VecDeque<(u32, u32, Turn)>,
     /// the last buttons used
     last: (u32, u32),
@@ -183,8 +195,9 @@ enum Side {
         /// buttons the host has not had yet, as far as is known
         ahead: VecDeque<(u32, u32, Turn)>,
         before: u32,
-        /// the character the host knows of
+        /// the character and nickname the host knows of
         skin: (usize, usize),
+        name: String,
         sounds: Vec<(Sound, V3)>,
     },
 }
@@ -289,13 +302,14 @@ impl Net {
             Side::Connecting(result) => match result.get_mut().unwrap().try_recv() {
                 Ok(Ok(stream)) => match Link::new(stream, MOST[0]) {
                     Ok(link) => {
-                        link.send(Message::Hello(HELLO.into(), game.skin));
+                        link.send(Message::Hello(HELLO.into(), game.skin, game.name.clone()));
                         self.side = Side::Joined {
                             link,
                             number: 0,
                             ahead: VecDeque::new(),
                             before: u32::MAX,
                             skin: game.skin,
+                            name: game.name.clone(),
                             sounds: Vec::new(),
                         };
                         game.notice = "WAITING FOR THE HOST".into();
@@ -325,6 +339,7 @@ impl Net {
                     link,
                     known: false,
                     skin: (0, 0),
+                    name: String::new(),
                     queue: default(),
                     last: (0, 0),
                     sounds: Vec::new(),
@@ -336,12 +351,12 @@ impl Net {
             match them.link.next() {
                 Err(()) => break true,
                 Ok(None) => break false,
-                Ok(Some(Message::Hello(hello, skin))) if !them.known => {
+                Ok(Some(Message::Hello(hello, skin, name))) if !them.known => {
                     if hello != HELLO {
                         them.link.send(Message::Refuse(format!("THE HOST HAS {HELLO}")));
                         break true;
                     }
-                    (them.known, them.skin) = (true, skin);
+                    (them.known, them.skin, them.name) = (true, skin, name);
                 }
                 Ok(Some(Message::Buttons(number, held, turn))) if them.known => {
                     // (at most a whole turn)
@@ -352,6 +367,12 @@ impl Net {
                     if game.players[1].active {
                         game.change(1, skin);
                     }
+                }
+                Ok(Some(Message::Name(name))) if them.known => {
+                    if game.players[1].active {
+                        game.players[1].name = clean_name(&name);
+                    }
+                    them.name = name;
                 }
                 Ok(Some(Message::Command(line))) if them.known => {
                     let (good, text) = match console::run(game, 1, &line) {
@@ -369,7 +390,7 @@ impl Net {
             game.part();
             game.notice = waiting_notice();
         } else if them.known && game.state == State::Play && !game.players[1].active {
-            game.arrive(them.skin);
+            game.arrive(them.skin, &them.name);
             game.notice.clear();
         }
     }
@@ -471,7 +492,7 @@ impl Net {
                     }
                 }
             }
-            Side::Joined { link, number, ahead, before, skin, sounds } => {
+            Side::Joined { link, number, ahead, before, skin, name, sounds } => {
                 let shut = game.over.is_none();
                 let world = game.pause(own);
                 let hit = own & !*before;
@@ -484,6 +505,10 @@ impl Net {
                 if *skin != game.skin {
                     *skin = game.skin;
                     link.send(Message::Skin(*skin));
+                }
+                if *name != game.name {
+                    *name = game.name.clone();
+                    link.send(Message::Name(name.clone()));
                 }
                 let buttons = world & !START;
                 let own_turn = if shut { own_turn } else { [0; 2] };
@@ -618,6 +643,32 @@ mod tests {
         run(&mut host, &mut next, [0, 0], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
         run_for(&mut host, &mut next, [0, 0], 10);
         assert!(at(&host) == at(&next) && next.game.state == State::Play);
+    }
+
+    #[test]
+    fn they_know_each_others_names() {
+        let mut host = Computer::new(0);
+        host.game.name = "Zosia".into();
+        host.game.host();
+        host.frame(0);
+        let mut guest = Computer::join(host.net.port);
+        // (nobody can send more than a nickname)
+        guest.game.name = format!("  Big\n{}", "x".repeat(300));
+        run(&mut host, &mut guest, [0, 0], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
+        let names = |c: &Computer| c.game.players.each_ref().map(|p| p.name.clone());
+        assert_eq!(names(&host), ["Zosia", "Bigxxxxxxxxxxxxx"]);
+        assert_eq!(names(&guest), names(&host));
+        // and both can change them in the middle of it
+        for c in [&mut host, &mut guest] {
+            let online = c.game.online.unwrap();
+            c.game.name_box = crate::console::Line::new(["Ala", "Ola"][online]);
+            c.game.take_name();
+            c.game.over = None;
+        }
+        run(&mut host, &mut guest, [0, 0], |h, g| {
+            [h, g].iter().all(|g| g.players[0].name == "Ala" && g.players[1].name == "Ola")
+        });
+        assert!(guest.game.state == State::Play);
     }
 
     #[test]
