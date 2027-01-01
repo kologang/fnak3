@@ -4,6 +4,7 @@ mod browser;
 mod car;
 mod carview;
 mod console;
+mod controls;
 mod data;
 mod desk;
 mod enemy;
@@ -41,6 +42,7 @@ use bevy::{
 use bevy_psx::prelude::*;
 
 use crate::console::Console;
+use crate::controls::{types_nothing, Controls, Do, Input};
 use crate::game::{State, *};
 use crate::hud::Touch;
 use crate::net::Net;
@@ -71,8 +73,10 @@ struct Clock {
     fps: u32,
     /// what each gamepad's stick was last doing
     sticks: std::collections::HashMap<Entity, u32>,
-    /// the mouse was pressed in the world, and is still down: the truck goes on firing
-    shooting: bool,
+    /// the mouse's buttons that were pressed in the world, and are still down
+    grabbed: Vec<MouseButton>,
+    /// whether the keys were for a menu in the last frame
+    menu: bool,
     /// whether player 1 last pressed something on a gamepad rather than the
     /// keyboard or mouse: the button names on screen follow it
     pad_last: Option<bool>,
@@ -134,6 +138,7 @@ fn main() {
     game.color = settings.color;
     game.volume = settings.volume;
     game.crosshair = settings.crosshair;
+    game.controls = settings.controls.clone();
     game.name = settings.name.clone();
     // (the file may have been changed by hand)
     let (models, shirts) = (game.data.models.len(), game.data.wardrobe.shirts() + 1);
@@ -198,6 +203,8 @@ fn main() {
         .add_systems(
             Update,
             (
+                // (before a key that is being chosen for it is)
+                fullscreen,
                 console::update,
                 pc::input,
                 (point, maps::update, run_game, scene::show_map).chain(),
@@ -221,7 +228,6 @@ fn main() {
                     virusview::update_nukes,
                 ),
                 (pc::show, pc::place),
-                fullscreen,
             )
                 .chain(),
         )
@@ -247,54 +253,52 @@ fn setup_overlay(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.spawn((Sprite::from_image(image.clone()), Transform::from_xyz(0.0, 0.0, 1.0), Overlay(image)));
 }
 
-/// Buttons down and just pressed on the keyboard and, in the world, the mouse
+/// Buttons down and just pressed on the keyboard and, in the world, the mouse, of which
+/// those in "grabbed" have been down since they were pressed there
 fn keyboard(
     keys: &ButtonInput<KeyCode>,
     mouse: &ButtonInput<MouseButton>,
     console: &Console,
+    controls: &Controls,
+    menu: bool,
+    grabbed: &[MouseButton],
     in_world: bool,
 ) -> (u32, u32) {
-    use KeyCode::*;
-    let map: &[(&[KeyCode], u32)] = &[
-        (&[ArrowUp, KeyW], UP),
-        (&[ArrowDown, KeyS], DOWN),
-        (&[ArrowLeft, KeyA], LEFT),
-        (&[ArrowRight, KeyD], RIGHT),
-        (&[Space], JUMP),
-        (&[Escape, Backspace], BACK),
-        (&[ShiftLeft, ShiftRight], RUN),
-        (&[Tab], ITEMS),
-        (&[KeyF], DOOR),
-        (&[KeyV], NOCLIP),
-        (&[KeyC], VIEW),
-        (&[KeyE], USE),
-        (&[ControlLeft, ControlRight], DUCK),
-        (&[KeyQ], L1),
-        (&[KeyH], INFO),
-        (&[Enter], FIRE),
-    ];
-    let mut held = 0;
-    let mut tapped = 0;
-    for (codes, button) in map {
-        let codes = || codes.iter().copied().filter(|&code| !console.took(code));
-        if keys.any_pressed(codes()) {
-            held |= button;
-        }
-        if keys.any_just_pressed(codes()) {
-            tapped |= button;
-        }
-    }
-    if console.has_keyboard() || !in_world {
-        return (held, tapped);
-    }
-    // and the mouse: right to aim, left to fire
-    if mouse.pressed(MouseButton::Right) {
-        held |= R2;
-    }
-    if mouse.just_pressed(MouseButton::Left) {
-        tapped |= FIRE;
+    let free = |code: &&KeyCode| !console.took(**code);
+    let all = |bits: u32, &code: &KeyCode| bits | controls.buttons(Input::Key(code), menu);
+    let mut held = keys.get_pressed().filter(free).fold(0, all);
+    let mut tapped = keys.get_just_pressed().filter(free).fold(0, all);
+    if in_world {
+        let all = |bits: u32, &button: &MouseButton| bits | controls.buttons(Input::Mouse(button), false);
+        held |= grabbed.iter().fold(0, all);
+        tapped |= mouse.get_just_pressed().fold(0, all);
     }
     (held, tapped)
+}
+
+/// The controls' menu waits for a key: take the one that is pressed
+fn choose_key(
+    game: &mut Game,
+    keys: &ButtonInput<KeyCode>,
+    mouse: &ButtonInput<MouseButton>,
+    console: &mut Console,
+) {
+    let Some((row, slot)) = game.binding else { return };
+    let code = keys.get_just_pressed().next().copied();
+    // (what it does now is not for the menu)
+    keys.get_just_pressed().for_each(|&code| console.take(code));
+    let button = mouse.get_just_pressed().next().copied();
+    let done = match code {
+        Some(KeyCode::Escape) => true,
+        Some(KeyCode::Delete) => game.controls.set(row, slot, None),
+        _ => {
+            let pressed = code.map(Input::Key).or(button.map(Input::Mouse));
+            pressed.is_some_and(|input| game.controls.set(row, slot, Some(input)))
+        }
+    };
+    if done || game.shown() != State::Controls {
+        game.binding = None;
+    }
 }
 
 fn gamepad(pad: &Gamepad) -> (u32, u32) {
@@ -359,6 +363,7 @@ fn save_settings(
         color: g.color,
         volume: g.volume,
         crosshair: g.crosshair,
+        controls: g.controls.clone(),
         pads: chosen,
         skin: g.skin,
         name: g.name.clone(),
@@ -423,12 +428,29 @@ fn run_game(
     clock.sticks = sticks;
     pads.connect(&now, |id| gamepads.get(id).map_or_else(|_| default(), |(_, pad, name)| kind_of(pad, name)));
     let in_world = pointer.caught && !console.has_keyboard();
-    clock.shooting = in_world
-        && (mouse.just_pressed(MouseButton::Left) || clock.shooting && mouse.pressed(MouseButton::Left));
-    let mut typed = keyboard(&keys, &mouse, &console, pointer.caught);
-    if clock.shooting {
-        typed.0 |= FIRE;
+    clock.grabbed.retain(|&button| in_world && mouse.pressed(button));
+    if in_world {
+        clock.grabbed.extend(mouse.get_just_pressed());
     }
+    let menu = {
+        let me = &game.0.players[game.0.viewer(0)];
+        game.0.shown() != State::Play || me.inventory || me.choosing || pads.menu().is_some()
+    };
+    if std::mem::replace(&mut clock.menu, menu) != menu {
+        // (one that does something else from here on has to be pressed again)
+        let changes = |code: &&KeyCode| {
+            let does = |menu| game.0.controls.buttons(Input::Key(**code), menu);
+            does(menu) != does(!menu)
+        };
+        keys.get_pressed().filter(changes).for_each(|&code| console.take(code));
+    }
+    let binding = game.0.binding.is_some();
+    let typed = if binding {
+        choose_key(&mut game.0, &keys, &mouse, &mut console);
+        (0, 0)
+    } else {
+        keyboard(&keys, &mouse, &console, &game.0.controls, menu, &clock.grabbed, in_world)
+    };
     let buttons = pads.update(time.delta_secs(), &now, typed);
     let mut held = [0u32; 2];
     if let Some(buttons) = buttons {
@@ -456,9 +478,13 @@ fn run_game(
         }
     }
     // and clicks on what is in the menus
-    if let Some((_, touch)) = pointer.over.filter(|_| !console.open) {
-        if let (Touch::Item(item) | Touch::Row(item, _), true) = (touch, pointer.moved) {
+    if let Some((_, touch)) = pointer.over.filter(|_| !console.open && !binding) {
+        if let (Touch::Item(item) | Touch::Row(item, _) | Touch::Key(item, _), true) = (touch, pointer.moved)
+        {
             game.0.menu_item = item;
+        }
+        if let (Touch::Key(_, slot), true) = (touch, pointer.moved) {
+            game.0.slot = slot;
         }
         if mouse.just_pressed(MouseButton::Left) {
             match touch {
@@ -469,6 +495,10 @@ fn run_game(
                 Touch::Row(row, buttons) => {
                     game.0.menu_item = row;
                     clock.tapped[0] |= buttons;
+                }
+                Touch::Key(row, slot) => {
+                    (game.0.menu_item, game.0.slot) = (row, slot);
+                    clock.tapped[0] |= CROSS;
                 }
                 Touch::Press(buttons) => clock.tapped[0] |= buttons,
                 Touch::Pad(row, player) => pads.click(row, player),
@@ -580,13 +610,18 @@ fn draw_overlay(
     }
 }
 
-/// F11 goes to a window and back, which keeps the size it last had
+/// A key, F11 at first, goes to a window and back, which keeps the size it last had
 fn fullscreen(
     keys: Res<ButtonInput<KeyCode>>,
+    game: Res<Running>,
+    console: Res<Console>,
     mut windows: Query<&mut Window>,
     mut windowed: Local<Option<Vec2>>,
 ) {
-    if keys.just_pressed(KeyCode::F11) {
+    // (not a letter that somebody is typing, nor one that is being chosen)
+    let pressed =
+        |&code: &KeyCode| game.0.controls.is(Do::Full, code) && (types_nothing(code) || !console.took(code));
+    if game.0.binding.is_none() && keys.get_just_pressed().any(pressed) {
         for mut window in &mut windows {
             if window.mode == WindowMode::Windowed {
                 *windowed = Some(window.size());
@@ -615,6 +650,54 @@ mod tests {
         let window = Vec2::new(1920.0, 1080.0);
         let shown = upscale(window, UVec2::new(427, 240)) * Vec2::new(427.0, 240.0);
         assert!((shown - window).abs().max_element() < 0.01);
+    }
+
+    #[test]
+    fn a_pressed_key_is_chosen() {
+        let mut game = Game::new(data::GameData::shared());
+        let (mut keys, mut mouse) =
+            (ButtonInput::<KeyCode>::default(), ButtonInput::<MouseButton>::default());
+        let mut console = Console::default();
+        game.state = State::Options;
+        let press = |game: &mut Game, button: u32| {
+            game.tick([button, 0]);
+            game.tick([0; 2]);
+        };
+        (0..4).for_each(|_| press(&mut game, DOWN));
+        press(&mut game, CROSS);
+        assert!(game.state == State::Controls);
+        // the third key to jump
+        (0..4).for_each(|_| press(&mut game, DOWN));
+        press(&mut game, RIGHT);
+        press(&mut game, RIGHT);
+        press(&mut game, CROSS);
+        assert_eq!(game.binding, Some((Do::Jump as usize, 2)));
+        choose_key(&mut game, &keys, &mouse, &mut console);
+        assert!(game.binding.is_some(), "nothing has been pressed yet");
+        keys.press(KeyCode::KeyJ);
+        choose_key(&mut game, &keys, &mouse, &mut console);
+        assert!(game.binding.is_none() && game.state == State::Controls);
+        let typed = |game: &Game, keys: &_, mouse: &_, console: &_| {
+            keyboard(keys, mouse, console, &game.controls, false, &[], true)
+        };
+        // it does nothing until it is let go, and then it jumps
+        assert_eq!(typed(&game, &keys, &mouse, &console).0, 0);
+        console = Console::default();
+        assert_eq!(typed(&game, &keys, &mouse, &console), (JUMP, JUMP));
+        // a button of the mouse, Esc to leave it, and Delete for none
+        keys = default();
+        game.binding = Some((Do::Jump as usize, 1));
+        mouse.press(MouseButton::Middle);
+        choose_key(&mut game, &keys, &mouse, &mut console);
+        assert_eq!(typed(&game, &keys, &mouse, &console), (0, JUMP));
+        for (code, left) in [(KeyCode::Escape, JUMP), (KeyCode::Delete, 0)] {
+            (keys, mouse) = default();
+            game.binding = Some((Do::Jump as usize, 1));
+            keys.press(code);
+            choose_key(&mut game, &keys, &mouse, &mut console);
+            assert!(game.binding.is_none());
+            assert_eq!(game.controls.buttons(Input::Mouse(MouseButton::Middle), false), left);
+        }
     }
 
     #[test]

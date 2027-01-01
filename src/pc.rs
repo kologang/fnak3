@@ -20,6 +20,7 @@ use bevy_psx::prelude::*;
 
 use crate::browser::{self, address_of, Browser, Page, Shape, PAGE};
 use crate::console::{Console, Line};
+use crate::controls::{types_nothing, Do};
 use crate::data::{CarPart, GameData, Texture};
 use crate::desk::{MAX_DESKS, TABLE};
 use crate::game::{Game, State, ZOOM};
@@ -643,7 +644,12 @@ pub fn input(
                 held |= bit;
             }
         }
-        for event in typed.read() {
+        // (those of the console and the window are not for the browser, if they type nothing)
+        let controls = &game.controls;
+        let ours = |code: KeyCode| {
+            types_nothing(code) && (controls.is(Do::Console, code) || controls.is(Do::Full, code))
+        };
+        for event in typed.read().filter(|event| !ours(event.key_code)) {
             if pc.key(event, held, clipboard.as_deref_mut()) {
                 *pasting = clipboard.as_deref_mut().map(|c| c.fetch_text());
             }

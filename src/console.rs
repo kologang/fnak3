@@ -13,6 +13,7 @@ use bevy::{
 use bevy_psx::prelude::PsxRenderSettings;
 
 use crate::car::{CAR_NAMES, FOUR_WHEELED};
+use crate::controls::{types_nothing, Do};
 use crate::game::{Game, State, MAX_NAME};
 use crate::hud::{can_draw, console_rows};
 use crate::paint::{colour, COLOURS};
@@ -148,6 +149,13 @@ impl Console {
         self.has_keyboard() || self.lent && code != KeyCode::Escape || self.taken.contains(&code)
     }
 
+    /// A key is not for the game until it is let go
+    pub fn take(&mut self, code: KeyCode) {
+        if !self.taken.contains(&code) {
+            self.taken.push(code);
+        }
+    }
+
     /// The keyboard goes to the PC, or comes back from it
     pub fn lend(&mut self, on: bool, keys: &ButtonInput<KeyCode>) {
         if self.lent && !on {
@@ -208,8 +216,15 @@ impl Console {
     }
 
     fn key(&mut self, event: &KeyboardInput, ctrl: bool, game: &mut Game) {
-        // (as in Counter-Strike)
-        if event.key_code == KeyCode::Backquote && (self.open || !self.lent) {
+        if game.binding.is_some() {
+            return; // (it is for the controls' menu)
+        }
+        // Where one can type, only a key that types nothing opens or closes it, or the
+        // one that does it at first
+        let code = event.key_code;
+        let typing = self.has_keyboard() || self.lent;
+        let free = !typing || types_nothing(code) || code == KeyCode::Backquote && !self.lent;
+        if game.controls.is(Do::Console, code) && (free || code == KeyCode::Backquote && self.open) {
             if !event.repeat {
                 self.open = !self.open;
             }
@@ -318,7 +333,7 @@ const HELP: [(&str, &str); 10] = [
     ("flip", "cheat: turn your car over"),
     ("respray <colour>", "paint your vehicle: a name, #ff8000 or default. \"respray\" lists them"),
     ("clear", "empty the console"),
-    ("keys", "up/down: earlier commands, mouse wheel: scroll, ctrl+v: paste, ` or esc: close"),
+    ("keys", "up/down: earlier commands, mouse wheel: scroll, ctrl+v: paste, esc: close"),
 ];
 
 /// What can be spawned with wheels, in the words it is asked for

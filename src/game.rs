@@ -8,6 +8,7 @@ use bevy::math::Vec3;
 
 use crate::car::{Car, Controls};
 use crate::console::Line;
+use crate::controls;
 use crate::data::{GameData, Map, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
 use crate::desk::Desk;
 use crate::enemy::{Enemy, MAX_ENEMIES};
@@ -118,6 +119,8 @@ pub enum State {
     Skin,
     /// typing one's nickname
     Name,
+    /// which key does what
+    Controls,
     /// the crosshair's own options
     Crosshair,
     /// the menu over the world
@@ -610,6 +613,11 @@ pub struct Game {
     /// play something, to hear how loud that is
     pub sample: bool,
     pub crosshair: Crosshair,
+    pub controls: controls::Controls,
+    /// which of a row's keys is chosen in their menu, and the row and place that waits
+    /// for one to be pressed
+    pub slot: usize,
+    pub binding: Option<(usize, usize)>,
     /// the character and shirt of whoever plays at this computer
     pub skin: (usize, usize),
     /// and their nickname, what is being typed for it, and what to go on with after
@@ -676,6 +684,9 @@ impl Game {
             volume: 10,
             sample: false,
             crosshair: Crosshair::default(),
+            controls: controls::Controls::default(),
+            slot: 0,
+            binding: None,
             skin: (0, 0),
             name: String::new(),
             name_box: Line::default(),
@@ -2315,7 +2326,7 @@ impl Game {
                 }
             }
             State::Options => {
-                self.choose(hit, 4);
+                self.choose(hit, 5);
                 match self.menu_item {
                     0 => self.color = turn(self.color, 3),
                     1 if step != 0 => {
@@ -2324,11 +2335,30 @@ impl Game {
                     }
                     2 if press || step > 0 => return self.go(State::Crosshair, 0),
                     3 if press || step > 0 => return self.ask_name(None),
+                    4 if press || step > 0 => return self.go(State::Controls, 0),
                     _ => {}
                 }
                 if back {
                     let (to, item) = home(2);
                     self.go(to, item);
+                }
+            }
+            State::Controls => {
+                if self.binding.is_some() {
+                    // (main.rs waits for the key)
+                    if back {
+                        self.binding = None;
+                    }
+                    return;
+                }
+                self.choose(hit, controls::COUNT + 1);
+                self.slot = (self.slot as i32 + step).clamp(0, controls::SLOTS as i32 - 1) as usize;
+                if back {
+                    self.go(State::Options, 4);
+                } else if press && self.menu_item == controls::COUNT {
+                    self.controls = controls::Controls::default();
+                } else if press {
+                    self.binding = Some((self.menu_item, self.slot));
                 }
             }
             State::Crosshair => {

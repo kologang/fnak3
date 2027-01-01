@@ -7,6 +7,7 @@ use bevy::prelude::*;
 
 use crate::car::in_metres;
 use crate::console::{Console, Ink, Line, PROMPT_LENGTH};
+use crate::controls::{self, Controls, Do};
 use crate::game::{Game, Player, State, CIRCLE, CROSS, ITEM_NAMES, LEFT, MAX_HEARTS, RIGHT};
 use crate::pads::Pads;
 use crate::scene::{focal, is_split};
@@ -120,6 +121,7 @@ fn rows(game: &Game) -> Vec<(&'static str, Option<String>)> {
             ("VOLUME", Some(format!("{}%", game.volume * 10))),
             ("CROSSHAIR", None),
             ("NICKNAME", None),
+            ("CONTROLS", None),
         ],
         State::Crosshair => {
             Crosshair::ROWS.iter().enumerate().map(|(i, &name)| (name, game.crosshair.value(i))).collect()
@@ -417,17 +419,72 @@ fn glyph(c: char) -> [u8; 7] {
 }
 
 /// Button names, for whatever the first player is holding
-struct Names {
+struct Names<'a> {
     pad: bool,
+    controls: &'a Controls,
 }
 
-impl Names {
+impl Names<'_> {
+    /// A button of the gamepad, or the key that has been chosen for it
+    fn key(&self, pad: &'static str, what: Do) -> &'static str {
+        if self.pad {
+            pad
+        } else {
+            self.controls.key(what)
+        }
+    }
+
     fn pick(&self, pad: &'static str, keys: &'static str) -> &'static str {
         if self.pad {
             pad
         } else {
             keys
         }
+    }
+}
+
+/// Up to the right edge
+fn right_to(c: &mut Canvas, y: i32, text: &str) {
+    c.text(312 - text.chars().count() as i32 * 8, y, text);
+}
+
+const KEY_WIDTH: i32 = 66;
+
+/// Where a key is in the controls' menu
+fn key_at(row: usize, slot: usize) -> [i32; 2] {
+    [110 + slot as i32 * 69, 24 + row as i32 * 9]
+}
+
+fn controls_menu(c: &mut Canvas, game: &Game, names: &Names) {
+    centred(c, 8, "CONTROLS");
+    for row in 0..=controls::COUNT {
+        let y = key_at(row, 0)[1];
+        let chosen = row == game.menu_item;
+        let grey = [if chosen { 255 } else { 195 }; 3];
+        if chosen {
+            c.solid(6, y - 1, 308, 9, [45, 65, 110]);
+        }
+        if row == controls::COUNT {
+            c.text_in(10, y, "RESET ALL", grey);
+            continue;
+        }
+        c.text_in(10, y, Controls::action(row), grey);
+        for slot in 0..controls::SLOTS {
+            let [x, y] = key_at(row, slot);
+            let waits = game.binding == Some((row, slot));
+            if waits || chosen && slot == game.slot {
+                c.solid(x, y - 1, KEY_WIDTH, 9, if waits { [150, 40, 30] } else { [90, 120, 190] });
+            }
+            let text = if waits { "..." } else { game.controls.shown(row, slot) };
+            c.text_in(x + KEY_WIDTH / 2 - text.len() as i32 * 4, y, text, grey);
+        }
+    }
+    if game.binding.is_some() {
+        centred(c, 212, "PRESS A KEY OR MOUSE BUTTON");
+        centred(c, 224, names.pick("DELETE: NONE   O: CANCEL", "DELETE: NONE   ESC: CANCEL"));
+    } else {
+        centred(c, 212, "UP TO THREE KEYS FOR EACH");
+        centred(c, 224, names.pick("D-PAD: MOVE X: CHANGE O: BACK", "ARROWS: MOVE SPACE: CHANGE ESC: BACK"));
     }
 }
 
@@ -479,6 +536,8 @@ pub enum Touch {
     Item(usize),
     /// as these buttons, on a row of the menu
     Row(usize, u32),
+    /// choose another key, by its row and place there
+    Key(usize, usize),
     /// as these buttons
     Press(u32),
     /// give the gamepad of a row to a player
@@ -539,6 +598,15 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
                     here([64, y, 192, 13], Touch::Row(i, CROSS));
                 }
             }
+        }
+        State::Controls => {
+            for row in 0..controls::COUNT {
+                for slot in 0..controls::SLOTS {
+                    let [x, y] = key_at(row, slot);
+                    here([x, y - 1, KEY_WIDTH, 9], Touch::Key(row, slot));
+                }
+            }
+            here([8, key_at(controls::COUNT, 0)[1] - 1, 304, 9], Touch::Item(controls::COUNT));
         }
         State::Skin => {
             for row in 0..2 {
@@ -651,6 +719,7 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
             settings(c, game);
             centred(c, 200, change);
         }
+        State::Controls => controls_menu(c, game, names),
         State::Crosshair => {
             centred(c, 10, "CROSSHAIR");
             // on something dark and something light
@@ -736,7 +805,11 @@ fn inventory(c: &mut Canvas, p: &Player, names: &Names) {
     centred(
         c,
         222,
-        names.pick("L/R: ITEM  X: SELECT  TRIANGLE: EXIT", "L/R: ITEM  SPACE: SELECT  TAB: EXIT"),
+        &if names.pad {
+            "L/R: ITEM  X: SELECT  TRIANGLE: EXIT".into()
+        } else {
+            format!("L/R: ITEM  SPACE: SELECT  {}: EXIT", names.controls.key(Do::Items))
+        },
     );
 }
 
@@ -878,19 +951,24 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     if game.desk_at(p).is_some() {
         let pad = (index == 1 && split) || names.pad;
         (c.left, c.top) = (middle, bottom);
-        centred(c, if split { 96 } else { 180 }, if pad { "X: USE PC" } else { "E: USE PC" });
+        centred(
+            c,
+            if split { 96 } else { 180 },
+            &format!("{}: USE PC", if pad { "X" } else { names.controls.key(Do::Use) }),
+        );
     }
     let door = if let Some(car) = game.car_of(p) {
         // (rolling is for whoever drives)
         let over = car.up().y < 0.35 && car.driver() == Some(index);
-        over.then_some("LEFT/RIGHT: ROLL OVER")
+        over.then(|| "LEFT/RIGHT: ROLL OVER".to_string())
     } else {
         let pad = (index == 1 && split) || names.pad;
-        game.can_enter(p).map(|_| if pad { "TRIANGLE: GET IN" } else { "F: GET IN" })
+        let key = if pad { "TRIANGLE" } else { names.controls.key(Do::Door) };
+        game.can_enter(p).map(|_| format!("{key}: GET IN"))
     };
     if let Some(text) = door {
         (c.left, c.top) = (middle, bottom);
-        centred(c, if split { 85 } else { 168 }, text);
+        centred(c, if split { 85 } else { 168 }, &text);
     }
     (c.left, c.top) = (0, bottom);
     if let Some(car) = game.car_of(p).filter(|car| !car.wreck) {
@@ -923,16 +1001,14 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
             if index == 1 || names.pad {
                 c.text(216, 88, "X:UP  O:DOWN");
             } else {
-                c.text(168, 88, "SPACE:UP CTRL:DOWN");
+                let [up, down] = [Do::Jump, Do::Down].map(|what| names.controls.key(what));
+                right_to(c, 88, &format!("{up}:UP {down}:DOWN"));
             }
         }
         if at_gate {
             c.left = middle;
-            c.text(
-                112,
-                96,
-                if index == 1 { "X: OPEN GATE" } else { names.pick("X: OPEN GATE", "E: OPEN GATE") },
-            );
+            let key = if index == 1 { "X" } else { names.key("X", Do::Use) };
+            centred(c, 96, &format!("{key}: OPEN GATE"));
         }
         c.left = right;
         c.text(296, heart_y, if index == 1 { "P2" } else { "P1" });
@@ -951,16 +1027,18 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     }
     c.left = right;
     let driving = p.car.is_some();
+    let key = |what: Do| names.controls.key(what);
     let armed = game.car_of(p).is_some_and(|car| !car.handling().guns.is_empty() && !car.wreck);
     if armed {
-        c.text(if names.pad { 248 } else { 168 }, 188, if names.pad { "O:GUNS" } else { "LEFT MOUSE:GUNS" });
+        right_to(c, 188, &format!("{}:GUNS", names.key("O", Do::Fire)));
     }
     if driving && names.pad {
         c.text(64, 200, "UP/R2:GAS X:NITRO SQUARE:BRAKE");
         c.text(72, 212, "R1:HANDBRAKE TRI:OUT L1:BEHIND");
     } else if driving {
-        c.text(104, 200, "WASD:DRIVE SPACE:HANDBRAKE");
-        c.text(104, 212, "SHIFT:NITRO F:OUT Q:BEHIND");
+        right_to(c, 200, &format!("{}:DRIVE {}:HANDBRAKE", names.controls.walk(), key(Do::Jump)));
+        let [run, door, behind] = [Do::Run, Do::Door, Do::Behind].map(key);
+        right_to(c, 212, &format!("{run}:NITRO {door}:OUT {behind}:BEHIND"));
     }
     if names.pad {
         if driving {
@@ -983,24 +1061,28 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     } else {
         if driving {
         } else if p.noclip {
-            c.text(80, 200, "SPACE:UP CTRL:DOWN  TAB:ITEMS");
+            let [up, down, items] = [Do::Jump, Do::Down, Do::Items].map(key);
+            right_to(c, 200, &format!("{up}:UP {down}:DOWN  {items}:ITEMS"));
         } else {
-            c.text(144, 200, "SPACE:JUMP TAB:ITEMS");
+            right_to(c, 200, &format!("{}:JUMP {}:ITEMS", key(Do::Jump), key(Do::Items)));
         }
         if p.equipped && !driving {
-            c.text(72, 188, "RIGHT MOUSE:AIM  +CLICK:FIRE");
+            right_to(c, 188, &format!("{}:AIM {}:FIRE", key(Do::Aim), key(Do::Fire)));
         }
         if !driving {
-            c.text(136, 212, "WASD:MOVE  SHIFT:RUN");
+            right_to(c, 212, &format!("{}:MOVE {}:RUN", names.controls.walk(), key(Do::Run)));
         }
         if game.may_cheat(index, index) {
-            c.text(248, 176, "V:NOCLIP");
+            right_to(c, 176, &format!("{}:NOCLIP", key(Do::Noclip)));
         }
-        c.text(72, 224, "C:VIEW H:HUD ESC:MENU F11:FULL");
+        let text = format!("{}:VIEW {}:HUD ESC:MENU", key(Do::View), key(Do::Hud));
+        let full = format!("{text} {}:FULL", key(Do::Full));
+        // (as much as there is room for next to the hearts)
+        right_to(c, 224, if full.len() > 30 { &text } else { &full });
     }
     if at_gate {
         c.left = middle;
-        c.text(112, 180, names.pick("X: OPEN GATE", "E: OPEN GATE"));
+        centred(c, 180, &format!("{}: OPEN GATE", names.key("X", Do::Use)));
     }
     if p.show_info {
         (c.left, c.top) = (0, top);
@@ -1128,7 +1210,7 @@ pub fn draw(
     pointer: Option<IVec2>,
 ) {
     pixels.fill(0);
-    let names = Names { pad };
+    let names = Names { pad, controls: &game.controls };
     let (width, height) = (size.x as i32, size.y as i32);
     // menus and the like stay together in the middle
     let left = (width - W) / 2;
@@ -1147,8 +1229,13 @@ pub fn draw(
             (c.left, c.top) = (0, 0);
             c.rect(0, 0, width, height, [0; 3], 70);
             (c.left, c.top) = (left, (height - H) / 2);
-            c.rect(40, 36, 240, 184, [8, 12, 24], 110);
-            c.frame_in(40, 36, 240, 184, 150, 90);
+            if game.shown() == State::Controls {
+                // (all of it is full of small letters)
+                c.rect(2, 2, 316, 236, [8, 12, 24], 205);
+            } else {
+                c.rect(40, 36, 240, 184, [8, 12, 24], 110);
+                c.frame_in(40, 36, 240, 184, 150, 90);
+            }
             menu(c, game, console, &names);
         }
         State::Play if !is_split(game) => {

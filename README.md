@@ -46,6 +46,7 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | First person or not | Both sticks pressed (L3 + R3) | C     |
 | Run                 | Square / X   | Shift                  |
 | Jump                | Cross / A    | Space                  |
+| Handbrake in a car  | R1 / RB      | Space                  |
 | Select in menus     | Cross / A    | Space or Enter         |
 | Fire while aiming   | R1 / RB or Cross / A | Left click or Enter |
 | Open the gate       | Cross / A    | E                      |
@@ -61,6 +62,12 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | Gamepad settings    | Hold Select  | -                      |
 | Full screen or not  | -            | F11                    |
 | Console             | -            | ` (backtick)           |
+
+OPTIONS, CONTROLS changes the keyboard and mouse: every action can have up to three keys or
+mouse buttons. Choose one, press Enter and then the new key; Delete leaves it empty. A
+key that did something else before no longer does. RESET ALL goes back to those above. In the menus
+the arrows, Space, Enter and Esc always work too, and Esc always opens the pause menu. The
+gamepad's buttons stay as they are.
 
 Near the closed gate there is no jumping: Cross opens it instead.
 
@@ -208,7 +215,8 @@ Nitro burns blue from the exhausts. A full tank, the bar over the hearts, lasts 
 seconds and fills up again in twelve.
 
 They drive as in GTA San Andreas: gears, tyres that grip up to a limit, steering
-that closes with speed and a handbrake that lets the rear slide. After three
+that closes with speed and a handbrake (Space, or R1) that locks the
+rear wheels: it stops the car, also on the gas, and throws it into a slide in a bend. After three
 seconds upside down a car explodes. That kills everybody in it or within 5 metres,
 hurts those within 9, and sets off other cars close by. A car knocks over
 whoever it hits: that costs one to three hearts, and from 13 metres a second on it
@@ -258,7 +266,7 @@ outline.
 Esc or player 1's Start opens the pause menu over the world: resume, options, skin,
 and quit to the main menu. The world waits behind it, except online.
 
-All of that, the gamepads' players and the address last joined are saved in
+All of that, the controls, the gamepads' players and the address last joined are saved in
 `~/.config/fnak3/settings.txt`, and on Windows in `%APPDATA%\fnak3\settings.txt`.
 
 ## Layout
@@ -282,6 +290,7 @@ All of that, the gamepads' players and the address last joined are saved in
 - `src/net.rs`: hosting and joining servers
 - `src/wire.rs`: the game's state as bytes, for sending
 - `src/sound.rs`: sounds, heard from where they are
+- `src/controls.rs`: which key does what
 - `src/pads.rs`: which gamepad is whose, and the menu for it
 - `src/console.rs`: the console's typing, sliding and commands
 - `src/main.rs`: app, input, sound
