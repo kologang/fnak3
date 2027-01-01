@@ -19,20 +19,21 @@ Ubuntu, Bevy needs these to build:
 
 | Action              | Gamepad      | Keyboard (player 1)    |
 |---------------------|--------------|------------------------|
-| Walk and turn       | D-pad        | Arrows or WASD         |
+| Walk, also sideways | Left stick or D-pad | Arrows or WASD  |
+| Look around         | Right stick  | Mouse                  |
+| First person or not | Both sticks pressed (L3 + R3) | C     |
 | Run                 | Square / X   | Shift                  |
-| Jump or leap        | Cross / A    | Space                  |
+| Jump                | Cross / A    | Space                  |
 | Select in menus     | Cross / A    | Space or Enter         |
-| Fire while aiming   | Cross / A    | Left click or Enter    |
+| Fire while aiming   | R1 / RB or Cross / A | Left click or Enter |
 | Open the gate       | Cross / A    | E                      |
 | Inventory           | Triangle / Y | Tab                    |
 | Get in or out of a car | Triangle / Y | F                   |
 | Noclip, if allowed  | Select       | V                      |
 | Aim                 | R2 / RT      | Right mouse button (or Ctrl) |
-| Turn the aim, also up and down | Right stick | Mouse |
-| Quick camera        | L1 / LB      | Q                      |
+| Look straight ahead again | L1 / LB | Q                     |
 | Coordinates and FPS | Select       | H                      |
-| Main menu, in game  | Start        | Esc or Backspace       |
+| Pause menu          | Start        | Esc or Backspace       |
 | Back, close items   | Circle / B   | Esc or Backspace       |
 | Join or leave (P2)  | Start        | -                      |
 | Gamepad settings    | Hold Select  | -                      |
@@ -41,7 +42,14 @@ Ubuntu, Bevy needs these to build:
 
 Near the closed gate there is no jumping: Cross opens it instead.
 
-The left stick does the same as the D-pad.
+One walks as in Counter-Strike 1.6: forwards, backwards and sideways from where one
+looks, with its acceleration and friction, and turning in the air bends a jump.
+Only the mouse and the right stick turn. Standing still one can look at the
+character from all sides, and in a car the camera swings back behind it after a
+while of driving.
+
+In first person the pistol is always up, and fires without aiming first. In a car
+it is the view from the bonnet.
 
 While aiming, the shot goes where the crosshair is. All menus can be used with the
 mouse too.
@@ -148,8 +156,14 @@ and a new round clears them away.
 SKIN in the main menu is where one chooses a character and a T-shirt, for playing
 alone, as player 1 and online. In split screen player 2 chooses both when joining.
 
-That, the background colour chosen in the options, the gamepads' players and the
-address last joined are saved in
+OPTIONS has the menus' background colour, the volume of all sounds, and the
+crosshair: its size, gap, thickness and colour, and whether it has a dot and an
+outline.
+
+Esc or player 1's Start opens the pause menu over the world: resume, options, skin,
+and quit to the main menu. The world waits behind it, except online.
+
+All of that, the gamepads' players and the address last joined are saved in
 `~/.config/fnak3/settings.txt`.
 
 ## Layout

@@ -51,7 +51,8 @@ pub fn turn(yaw: i32) -> Quat {
 
 /// Whether the game is drawn in two halves
 pub fn is_split(game: &Game) -> bool {
-    game.state == State::Play && game.players[1].active && game.online.is_none()
+    let whole = game.over == Some(State::Skin);
+    game.state == State::Play && game.players[1].active && game.online.is_none() && !whole
 }
 
 #[derive(Component)]
@@ -521,7 +522,13 @@ enum Shows {
 fn shows(game: &Game, view: usize) -> Shows {
     let p = &game.players[game.viewer(view)];
     match game.state {
-        State::Skin if view == 0 => Shows::Skin,
+        _ if game.shown() == State::Skin => {
+            if view == 0 {
+                Shows::Skin
+            } else {
+                Shows::Nothing
+            }
+        }
         State::Play if view == 0 || is_split(game) => {
             if p.choosing {
                 Shows::Join
@@ -763,6 +770,15 @@ pub fn update_world(
     }
 }
 
+/// The character and shirt being chosen on a view, and how far they have turned
+fn dressing(game: &Game, view: usize) -> (usize, usize, i32) {
+    if game.shown() == State::Skin {
+        return (game.skin.0, game.skin.1, game.spin);
+    }
+    let p = &game.players[game.viewer(view)];
+    (p.model, p.shirt, p.spin)
+}
+
 /// The character select and inventory screens
 pub fn update_stage(
     game: Res<crate::Running>,
@@ -788,10 +804,10 @@ pub fn update_stage(
 
     // Whoever is being dressed, as they are then
     for view in 0..2 {
-        let p = &game.players[game.viewer(view)];
-        if p.shirt > 0 && matches!(shows(game, view), Shows::Skin | Shows::Join) {
-            assets.dressed.entry((p.model, p.shirt)).or_insert_with(|| {
-                let look = game.data.look(p.model, p.shirt);
+        let (model, shirt, _) = dressing(game, view);
+        if shirt > 0 && matches!(shows(game, view), Shows::Skin | Shows::Join) {
+            assets.dressed.entry((model, shirt)).or_insert_with(|| {
+                let look = game.data.look(model, shirt);
                 let still = look.frame(0);
                 let body = posed_mesh(&still[..look.body_verts], &look.tris, &look.uvs);
                 [meshes.add(body), meshes.add(shirt_mesh(look, still, &look.shirt_tris))]
@@ -804,8 +820,8 @@ pub fn update_stage(
         let mut placed = None;
         match *part {
             Stage::Model(view, model) => {
-                let p = &game.players[game.viewer(view)];
-                let worn = assets.dressed.get(&(model, p.shirt)).filter(|_| model == p.model);
+                let (chosen, shirt, spin) = dressing(game, view);
+                let worn = assets.dressed.get(&(model, shirt)).filter(|_| model == chosen);
                 mesh.set_if_neq(Mesh3d(worn.map_or(&assets.plain[model], |worn| &worn[0]).clone()));
                 match shows(game, view) {
                     // The chosen character large and turning in the middle, the
@@ -818,12 +834,12 @@ pub fn update_stage(
                             (25.0, 100.0, 2000.0, 2),
                             (76.0, 106.0, 1400.0, 1),
                         ];
-                        let slot = (model + MODELS - p.model) % MODELS;
+                        let slot = (model + MODELS - chosen) % MODELS;
                         let (sx, sy, distance, light) = PLACE[slot];
                         // the models' feet are at 0 and they are 400 tall
                         let at = on_screen(sx, sy, distance) - Vec3::Y * (200.0 / UNITS);
                         let facing = if slot == 0 {
-                            turn(p.spin)
+                            turn(spin)
                         } else {
                             Quat::from_rotation_y(-(at.x / -at.z).atan())
                         };
@@ -832,23 +848,23 @@ pub fn update_stage(
                         }
                         placed = Some(Transform::from_translation(at).with_rotation(facing));
                     }
-                    Shows::Join if model == p.model => {
+                    Shows::Join if model == chosen => {
                         let at = on_screen(160.0, middle, 960.0) - Vec3::Y * (140.0 / UNITS);
-                        placed = Some(Transform::from_translation(at).with_rotation(turn(p.spin)));
+                        placed = Some(Transform::from_translation(at).with_rotation(turn(spin)));
                     }
                     _ => {}
                 }
             }
             Stage::Shirt(view) => {
-                let p = &game.players[game.viewer(view)];
+                let (model, shirt, spin) = dressing(game, view);
                 let at = match shows(game, view) {
                     Shows::Skin => Some(on_screen(CHOSEN.0, CHOSEN.1, 900.0) - Vec3::Y * (200.0 / UNITS)),
                     Shows::Join => Some(on_screen(160.0, middle, 960.0) - Vec3::Y * (140.0 / UNITS)),
                     _ => None,
                 };
-                if let (Some(at), Some([_, shirt])) = (at, assets.dressed.get(&(p.model, p.shirt))) {
+                if let (Some(at), Some([_, shirt])) = (at, assets.dressed.get(&(model, shirt))) {
                     mesh.set_if_neq(Mesh3d(shirt.clone()));
-                    placed = Some(Transform::from_translation(at).with_rotation(turn(p.spin)));
+                    placed = Some(Transform::from_translation(at).with_rotation(turn(spin)));
                 }
             }
             Stage::Gun(view) => {

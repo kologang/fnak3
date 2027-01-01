@@ -14,6 +14,147 @@ use crate::scene::is_split;
 const W: i32 = 320;
 const H: i32 = 240;
 
+/// How the crosshair looks, as chosen in the options
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Crosshair {
+    /// length of the four lines, and how far they are from the middle
+    pub size: i32,
+    pub gap: i32,
+    pub thickness: i32,
+    /// one of CROSS_COLOURS
+    pub colour: i32,
+    /// in the middle
+    pub dot: i32,
+    pub outline: i32,
+}
+
+const CROSS_COLOURS: [(&str, [u8; 3]); 7] = [
+    ("GREEN", [90, 255, 110]),
+    ("WHITE", [255, 255, 255]),
+    ("RED", [255, 50, 50]),
+    ("YELLOW", [255, 235, 60]),
+    ("CYAN", [70, 235, 255]),
+    ("PINK", [255, 90, 220]),
+    ("BLUE", [80, 120, 255]),
+];
+
+impl Default for Crosshair {
+    fn default() -> Crosshair {
+        Crosshair { size: 5, gap: 3, thickness: 1, colour: 0, dot: 1, outline: 1 }
+    }
+}
+
+impl Crosshair {
+    /// Its menu: a row each, and one to have it as it was
+    pub const ROWS: [&str; 7] = ["SIZE", "GAP", "THICKNESS", "COLOUR", "DOT", "OUTLINE", "RESET"];
+    /// The least and most of each
+    const RANGES: [(i32, i32); 6] =
+        [(0, 15), (0, 15), (1, 6), (0, CROSS_COLOURS.len() as i32 - 1), (0, 1), (0, 1)];
+
+    pub fn numbers(&self) -> [i32; 6] {
+        [self.size, self.gap, self.thickness, self.colour, self.dot, self.outline]
+    }
+
+    /// From its numbers, each at least in its range
+    pub fn from_numbers(numbers: [i32; 6]) -> Crosshair {
+        let within = |i: usize| numbers[i].clamp(Self::RANGES[i].0, Self::RANGES[i].1);
+        let [size, gap, thickness, colour, dot, outline] = std::array::from_fn(within);
+        Crosshair { size, gap, thickness, colour, dot, outline }
+    }
+
+    /// Left or right on a row of the menu
+    pub fn change(&mut self, row: usize, step: i32) {
+        let mut numbers = self.numbers();
+        if let Some(number) = numbers.get_mut(row) {
+            *number += step;
+            if row >= 3 {
+                // (colours go round, and so do yes and no)
+                *number = number.rem_euclid(Self::RANGES[row].1 + 1);
+            }
+            *self = Self::from_numbers(numbers);
+        }
+    }
+
+    fn value(&self, row: usize) -> Option<String> {
+        let number = *self.numbers().get(row)?;
+        Some(match row {
+            3 => CROSS_COLOURS[number as usize].0.into(),
+            4 | 5 => ["OFF", "ON"][number as usize].into(),
+            _ => number.to_string(),
+        })
+    }
+
+    /// Around the canvas's origin
+    fn draw(&self, c: &mut Canvas) {
+        let (long, gap, thick) = (self.size, self.gap, self.thickness);
+        // the middle is a square as wide as the lines
+        let near = -(thick - 1) / 2;
+        let far = near + thick;
+        let lines = [
+            [near - gap - long, near, long, thick],
+            [far + gap, near, long, thick],
+            [near, near - gap - long, thick, long],
+            [near, far + gap, thick, long],
+            [near, near, thick * self.dot, thick],
+        ];
+        for outline in [true, false] {
+            if outline && self.outline == 0 {
+                continue;
+            }
+            let grow = outline as i32;
+            let (colour, alpha) =
+                if outline { ([10; 3], 110) } else { (CROSS_COLOURS[self.colour as usize].1, 255) };
+            for [x, y, w, h] in lines.into_iter().filter(|l| l[2] > 0 && l[3] > 0) {
+                c.rect(x - grow, y - grow, w + 2 * grow, h + 2 * grow, colour, alpha);
+            }
+        }
+    }
+}
+
+/// The rows of a menu of settings: their names, and what they are set to now
+fn rows(game: &Game) -> Vec<(&'static str, Option<String>)> {
+    match game.shown() {
+        State::Options => vec![
+            ("BACKGROUND", Some(["BLUE", "RED", "GREEN"][game.color].into())),
+            ("VOLUME", Some(format!("{}%", game.volume * 10))),
+            ("CROSSHAIR", None),
+        ],
+        State::Crosshair => {
+            Crosshair::ROWS.iter().enumerate().map(|(i, &name)| (name, game.crosshair.value(i))).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// Where they start, and how far apart they are
+fn rows_at(game: &Game) -> (i32, i32) {
+    if game.shown() == State::Crosshair {
+        (100, 13)
+    } else {
+        (92, 20)
+    }
+}
+
+fn settings(c: &mut Canvas, game: &Game) {
+    let (top, step) = rows_at(game);
+    for (i, (name, value)) in rows(game).into_iter().enumerate() {
+        let y = top + i as i32 * step;
+        let chosen = i == game.menu_item;
+        let grey = [if chosen { 255 } else { 205 }; 3];
+        if chosen {
+            c.solid(64, y - 3, 192, 13, [45, 65, 110]);
+        }
+        c.text_in(72, y, name, grey);
+        if let Some(value) = value {
+            c.text_in(168, y, "<", grey);
+            c.text_in(212 - value.len() as i32 * 4, y, &value, grey);
+            c.text_in(244, y, ">", grey);
+        } else if game.shown() == State::Options {
+            c.text_in(244, y, ">", grey);
+        }
+    }
+}
+
 pub struct Canvas<'a> {
     pixels: &'a mut [u8],
     /// the picture's real size
@@ -203,6 +344,7 @@ fn glyph(c: char) -> [u8; 7] {
         '7' => [31, 1, 2, 4, 8, 8, 8],
         '8' => [14, 17, 17, 14, 17, 17, 14],
         '9' => [14, 17, 17, 15, 1, 2, 12],
+        '%' => [24, 25, 2, 4, 8, 19, 3],
         ':' => [0, 4, 4, 0, 4, 4, 0],
         '.' => [0, 0, 0, 0, 0, 12, 12],
         ',' => [0, 0, 0, 0, 4, 4, 8],
@@ -325,7 +467,8 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
         }
     };
     const BACK_AT: [i32; 4] = [246, 8, 60, 16];
-    match game.state {
+    match game.shown() {
+        State::Paused => items(&PAUSED),
         State::Menu => {
             items(&MAIN_MENU);
             if pads.owners().next().is_some() {
@@ -334,9 +477,17 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
         }
         State::Multiplayer => items(&MULTIPLAYER),
         State::Join => here([128, 124, 64, 14], Touch::Press(CROSS)),
-        State::Options => {
-            here([160, 96, 20, 16], Touch::Press(LEFT));
-            here([182, 96, 64, 16], Touch::Press(RIGHT));
+        State::Options | State::Crosshair => {
+            let (first, step) = rows_at(game);
+            for (i, (_, value)) in rows(game).into_iter().enumerate() {
+                let y = first - 3 + i as i32 * step;
+                if value.is_some() {
+                    here([162, y, 20, 13], Touch::Row(i, LEFT));
+                    here([184, y, 72, 13], Touch::Row(i, RIGHT));
+                } else {
+                    here([64, y, 192, 13], Touch::Row(i, CROSS));
+                }
+            }
         }
         State::Skin => {
             for row in 0..2 {
@@ -374,8 +525,8 @@ pub fn touched(zones: &[Zone], at: IVec2) -> Option<Zone> {
 
 /// Whether there is a button to go back, in the top right corner
 fn has_back(game: &Game) -> bool {
-    match game.state {
-        State::Menu => false,
+    match game.shown() {
+        State::Menu | State::Paused => false,
         State::Play => {
             let p = &game.players[game.viewer(0)];
             p.inventory && !is_split(game)
@@ -385,10 +536,20 @@ fn has_back(game: &Game) -> bool {
 }
 
 const MAIN_MENU: [&str; 5] = ["SINGLE PLAYER / SPLIT SCREEN", "MULTIPLAYER", "OPTIONS", "SKIN", "CREDITS"];
+const PAUSED: [&str; 4] = ["RESUME GAME", "OPTIONS", "SKIN", "QUIT TO MAIN MENU"];
 const MULTIPLAYER: [&str; 2] = ["JOIN SERVER", "HOST SERVER"];
 
 fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
-    match game.state {
+    let change = names.pick("LEFT/RIGHT: CHANGE  O: BACK", "LEFT/RIGHT: CHANGE  ESC: BACK");
+    match game.shown() {
+        State::Paused => {
+            centred(c, 50, "PAUSED");
+            if game.online.is_some() {
+                centred(c, 66, "(THE GAME GOES ON ONLINE)");
+            }
+            items(c, &PAUSED, game.menu_item);
+            centred(c, 200, names.pick("X: SELECT   START: RESUME", "SPACE: SELECT   ESC: RESUME"));
+        }
         State::Menu => {
             centred(c, 50, "FNAK 3");
             items(c, &MAIN_MENU, game.menu_item);
@@ -420,11 +581,22 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
             centred(c, 200, names.pick("O: BACK", "ESC: BACK"));
         }
         State::Options => {
-            c.text(72, 100, "BACKGROUND:");
-            c.text(168, 100, "<");
-            c.text(184, 100, ["BLUE", "RED", "GREEN"][game.color]);
-            c.text(232, 100, ">");
-            centred(c, 200, names.pick("LEFT/RIGHT: CHANGE  O: BACK", "LEFT/RIGHT: CHANGE  ESC: BACK"));
+            centred(c, 50, "OPTIONS");
+            settings(c, game);
+            centred(c, 200, change);
+        }
+        State::Crosshair => {
+            centred(c, 10, "CROSSHAIR");
+            // on something dark and something light
+            c.solid(120, 22, 40, 70, [38, 42, 36]);
+            c.solid(160, 22, 40, 70, [125, 118, 100]);
+            c.frame(119, 21, 82, 72, 150);
+            let (left, top) = (c.left, c.top);
+            (c.left, c.top) = (left + 160, top + 57);
+            game.crosshair.draw(c);
+            (c.left, c.top) = (left, top);
+            settings(c, game);
+            centred(c, 206, change);
         }
         State::Credits => {
             for (i, line) in CREDITS.iter().enumerate() {
@@ -523,18 +695,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     if p.sighting() {
         // the middle of the view is where the shot goes
         (c.left, c.top) = (c.width / 2, top + real_h / 2);
-        for (grow, colour) in [(1, [10, 10, 10]), (0, [90, 255, 110])] {
-            for [x, y, w, h] in [[-8, 0, 5, 1], [4, 0, 5, 1], [0, -8, 1, 5], [0, 4, 1, 5], [0, 0, 1, 1]] {
-                c.rect(
-                    x - grow,
-                    y - grow,
-                    w + 2 * grow,
-                    h + 2 * grow,
-                    colour,
-                    if grow == 1 { 110 } else { 255 },
-                );
-            }
-        }
+        game.crosshair.draw(c);
     }
     (c.left, c.top) = (0, bottom);
     c.hearts(heart_y, p.hearts);
@@ -602,7 +763,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         c.text(64, 200, "UP/R2:GAS X:NITRO SQUARE:BRAKE");
         c.text(72, 212, "R1:HANDBRAKE TRI:OUT L1:BEHIND");
     } else if driving {
-        c.text(88, 200, "ARROWS:DRIVE SPACE:HANDBRAKE");
+        c.text(104, 200, "WASD:DRIVE SPACE:HANDBRAKE");
         c.text(104, 212, "SHIFT:NITRO F:OUT Q:BEHIND");
     }
     if names.pad {
@@ -613,15 +774,15 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
             c.text(176, 200, "X:JUMP TRI:ITEMS");
         }
         if p.equipped && !driving {
-            c.text(168, 188, "R2:AIM  R2+X:FIRE");
+            c.text(184, 188, "R2:AIM  R1:FIRE");
         }
         if !driving {
-            c.text(104, 212, "D-PAD:WALK/TURN SQUARE:RUN");
+            c.text(80, 212, "L.STICK:MOVE R:LOOK SQUARE:RUN");
         }
         if game.may_cheat(index, index) {
-            c.text(88, 224, "L1:CAM SEL:NOCLIP START:MENU");
+            c.text(80, 224, "L3+R3:VIEW SEL:NOCLIP ST:MENU");
         } else {
-            c.text(112, 224, "L1:CAM SEL:HUD START:MENU");
+            c.text(104, 224, "L3+R3:VIEW SEL:HUD ST:MENU");
         }
     } else {
         if driving {
@@ -634,12 +795,12 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
             c.text(72, 188, "RIGHT MOUSE:AIM  +CLICK:FIRE");
         }
         if !driving {
-            c.text(120, 212, "ARROWS:MOVE  SHIFT:RUN");
+            c.text(136, 212, "WASD:MOVE  SHIFT:RUN");
         }
         if game.may_cheat(index, index) {
             c.text(248, 176, "V:NOCLIP");
         }
-        c.text(80, 224, "Q:CAM H:HUD ESC:MENU F11:FULL");
+        c.text(72, 224, "C:VIEW H:HUD ESC:MENU F11:FULL");
     }
     if at_gate {
         c.left = middle;
@@ -757,10 +918,14 @@ pub fn draw(
     let c = &mut Canvas { pixels, width, height, left, top: (height - H) / 2 };
 
     match game.state {
-        State::Menu | State::Options | State::Credits | State::Multiplayer | State::Join | State::Waiting => {
-            menu(c, game, console, &names)
+        _ if game.shown() == State::Skin => skin(c, game, &names),
+        // over the world, which shows through
+        State::Play if game.over.is_some() => {
+            (c.left, c.top) = (0, 0);
+            c.rect(0, 0, width, height, [0; 3], 155);
+            (c.left, c.top) = (left, (height - H) / 2);
+            menu(c, game, console, &names);
         }
-        State::Skin => skin(c, game, &names),
         State::Play if !is_split(game) => {
             let me = game.viewer(0);
             let p = &game.players[me];
@@ -797,6 +962,7 @@ pub fn draw(
             (c.left, c.top) = (0, 0);
             c.solid(0, height / 2, width, 1, [90; 3]);
         }
+        _ => menu(c, game, console, &names),
     }
     if has_back(game) && pads.menu().is_none() {
         (c.left, c.top) = (left, (height - H) / 2);
@@ -834,6 +1000,32 @@ mod tests {
             g.state = State::Join;
             assert_eq!(touch(&g, 160, 130), Some(Touch::Press(CROSS)));
             assert_eq!(touch(&g, 270, 14), Some(Touch::Press(CIRCLE)));
+            // over the world too
+            (g.state, g.over) = (State::Play, Some(State::Paused));
+            assert_eq!(touch(&g, 160, 156), Some(Touch::Item(3)));
+            g.over = Some(State::Options);
+            assert_eq!(touch(&g, 170, 115), Some(Touch::Row(1, LEFT)));
+            assert_eq!(touch(&g, 210, 135), Some(Touch::Row(2, CROSS)));
+            assert_eq!(touch(&g, 270, 14), Some(Touch::Press(CIRCLE)));
+            g.over = None;
         }
+    }
+
+    #[test]
+    fn crosshairs_stay_in_their_ranges() {
+        for row in 0..Crosshair::ROWS.len() {
+            for step in [-1, 1] {
+                let mut cross = Crosshair::default();
+                for _ in 0..40 {
+                    cross.change(row, step);
+                    assert_eq!(cross, Crosshair::from_numbers(cross.numbers()));
+                }
+                // (they stop at the ends, or come round)
+                let mut pixels = vec![0; 64 * 64 * 4];
+                let c = &mut Canvas { pixels: &mut pixels, width: 64, height: 64, left: 32, top: 32 };
+                cross.draw(c);
+            }
+        }
+        assert_eq!(Crosshair::from_numbers([-9, 999, 0, 70, 5, -1]).numbers(), [0, 15, 1, 6, 1, 0]);
     }
 }

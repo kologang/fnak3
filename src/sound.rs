@@ -50,11 +50,19 @@ fn ears(game: &Game) -> Vec<Transform> {
 pub fn heard(game: &Game, at: Vec3, reach: f32) -> (Transform, f32) {
     let from = |ear: &Transform| ear.rotation.inverse() * (at - ear.translation);
     let nearest = ears(game).iter().map(from).min_by(|a, b| a.length().total_cmp(&b.length()));
-    let Some(way) = nearest else { return (Transform::default(), 1.0) };
+    // (half the number sounds half as loud)
+    let whole = (game.volume as f32 / 10.0).powi(2);
+    let Some(way) = nearest else { return (Transform::default(), whole) };
     let far = way.length();
     // (what is right by the camera is in the middle)
     let around = way / far.max(2.5);
-    (Transform::from_translation(around), 1.0 / (1.0 + (far / reach).powi(2)))
+    (Transform::from_translation(around), whole / (1.0 + (far / reach).powi(2)))
+}
+
+/// A shot right by the ear, to hear how loud sounds are now
+pub fn sample(commands: &mut Commands, sounds: &Sounds, game: &Game) {
+    let p = &game.players[game.viewer(0)];
+    play(commands, sounds, game, (Sound::Shot, [p.cam_x, p.cam_y, p.cam_z]));
 }
 
 pub fn play(commands: &mut Commands, sounds: &Sounds, game: &Game, (sound, at): (Sound, V3)) {
@@ -93,5 +101,9 @@ mod tests {
         assert!(ahead.translation.z < -0.9 && ahead.translation.x.abs() < 0.01);
         assert!(right.translation.x > 0.9 && left.translation.x < -0.9);
         assert!(near > 0.7 && far < 0.25);
+        for (volume, loud) in [(5, near / 4.0), (0, 0.0)] {
+            g.volume = volume;
+            assert!((heard(&g, Vec3::new(-10.0, 0.0, 0.0), 20.0).1 - loud).abs() < 0.001);
+        }
     }
 }

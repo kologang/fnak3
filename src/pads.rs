@@ -185,9 +185,9 @@ impl Pads {
         if pressed & (CROSS | CIRCLE | SELECT | BACK) != 0 {
             self.menu = None;
         } else if pressed & UP != 0 {
-            self.menu = Some((row + count - 1) % count);
+            self.menu = Some(row.saturating_sub(1));
         } else if pressed & DOWN != 0 {
-            self.menu = Some((row + 1) % count);
+            self.menu = Some((row + 1).min(count - 1));
         } else if pressed & LEFT != 0 {
             self.choose(self.pads[row].id, 0);
         } else if pressed & RIGHT != 0 {

@@ -10,6 +10,7 @@ use crate::car::{Car, Controls};
 use crate::data::{GameData, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
 use crate::enemy::{Enemy, MAX_ENEMIES};
 use crate::fence::Fence;
+use crate::hud::Crosshair;
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Lying, Pose, PoseInput, COCK_TIME};
 use crate::wire::{wire, wire_enum, Wire};
@@ -28,7 +29,7 @@ pub const SELECT: u32 = 1 << 10;
 pub const START: u32 = 1 << 11;
 pub const USE: u32 = 1 << 12; // E on the keyboard: only opens the gate
 pub const JUMP: u32 = 1 << 13; // Space: jumps in the world, and selects elsewhere
-pub const BACK: u32 = 1 << 14; // Esc: to the main menu from the world, and back elsewhere
+pub const BACK: u32 = 1 << 14; // Esc: the menu over the world, and back elsewhere
 pub const FIRE: u32 = 1 << 15; // click or Enter: as CROSS, but without its jumping
 pub const ITEMS: u32 = 1 << 17; // Tab: as TRIANGLE, but never a car's door
 pub const DOOR: u32 = 1 << 18; // F: in and out of cars
@@ -102,6 +103,10 @@ pub enum State {
     Credits,
     /// choosing one's character and shirt
     Skin,
+    /// the crosshair's own options
+    Crosshair,
+    /// the menu over the world
+    Paused,
 }
 
 /// What the menus ask of net.rs
@@ -110,6 +115,8 @@ pub enum Request {
     Host,
     Join,
     Leave,
+    /// leave for the main menu
+    Quit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -515,9 +522,18 @@ pub struct Game {
     pub data: Arc<GameData>,
     pub state: State,
     pub menu_item: usize,
+    /// a menu over the world: that of the pause, or one reached from there
+    pub over: Option<State>,
     pub color: usize,
+    /// of all sounds, from 0 to 10
+    pub volume: usize,
+    /// play something, to hear how loud that is
+    pub sample: bool,
+    pub crosshair: Crosshair,
     /// the character and shirt of whoever plays at this computer
     pub skin: (usize, usize),
+    /// how far they have turned in their menu
+    pub spin: i32,
     pub players: [Player; 2],
     pub gate: Gate,
     pub gate_time: i32,
@@ -551,6 +567,9 @@ pub struct Game {
     /// what to say about the server
     pub notice: String,
     previous: [u32; 2],
+    /// what was held when "pause" last looked, and what the world must not see of it
+    menu_held: u32,
+    blocked: u32,
 }
 
 impl Game {
@@ -560,8 +579,13 @@ impl Game {
             data,
             state: State::Menu,
             menu_item: 0,
+            over: None,
             color: 0,
+            volume: 10,
+            sample: false,
+            crosshair: Crosshair::default(),
             skin: (0, 0),
+            spin: 0,
             players: Default::default(),
             gate: Gate::Closed,
             gate_time: 0,
@@ -583,6 +607,8 @@ impl Game {
             request: None,
             notice: String::new(),
             previous: [0; 2],
+            menu_held: 0,
+            blocked: 0,
         }
     }
 
@@ -646,6 +672,12 @@ impl Game {
         if !sound || !from.is_empty() {
             return false;
         }
+        for (i, p) in players.iter().enumerate() {
+            // (somebody in other clothes has to be posed anew)
+            if (p.model, p.shirt) != (self.players[i].model, self.players[i].shirt) {
+                self.poses[i] = Pose::default();
+            }
+        }
         self.players = players;
         (self.gate, self.gate_time, self.gate_slide) = gate;
         (self.round_time, self.sv_cheats, self.host_cheats) = rules;
@@ -679,6 +711,14 @@ impl Game {
         self.players[0].hearts = MAX_HEARTS;
     }
 
+    /// Other clothes, or another character altogether
+    pub fn change(&mut self, index: usize, (model, shirt): (usize, usize)) {
+        let p = &mut self.players[index];
+        p.model = model % self.data.models.len();
+        p.shirt = shirt % (self.data.wardrobe.shirts() + 1);
+        self.pose_player(index);
+    }
+
     /// and goes
     pub fn part(&mut self) {
         self.unseat(1);
@@ -690,6 +730,7 @@ impl Game {
     /// The server is over, or was not there
     pub fn leave_online(&mut self, state: State) {
         self.online = None;
+        self.over = None;
         self.state = state;
         self.menu_item = 0;
         self.players[1].active = false;
@@ -1831,7 +1872,19 @@ impl Game {
     }
 
     /// Advance by one tick. "held" are the buttons down on each controller.
-    pub fn tick(&mut self, held: [u32; 2]) {
+    pub fn tick(&mut self, mut held: [u32; 2]) {
+        held[0] = self.pause(held[0]);
+        if self.is_frozen() {
+            self.sounds.clear();
+            self.turned = [[0; 2]; 2];
+            self.previous = held;
+        } else {
+            self.simulate(held);
+        }
+    }
+
+    /// The same, without the menu over the world
+    pub fn simulate(&mut self, held: [u32; 2]) {
         let dt = DT;
         self.sounds.clear();
         for i in 0..2 {
@@ -1841,17 +1894,13 @@ impl Game {
 
             // Some buttons do other things in the world than in menus
             let world = self.state == State::Play && !self.players[i].inventory && !self.players[i].choosing;
-            let swap = |hit: u32, from: u32, to: u32| if hit & from != 0 { hit & !from | to } else { hit };
             let mut hit = self.players[i].hit;
             if world {
                 if hit & CROSS != 0 {
                     hit |= JUMP; // (unless there is something else for it to do)
                 }
-                if i == 0 {
-                    hit = swap(hit, START, BACK); // (the second player's joins and leaves)
-                }
             } else {
-                hit = swap(swap(hit, JUMP, CROSS), BACK, CIRCLE);
+                hit = Self::in_menus(hit);
             }
             if hit & FIRE != 0 {
                 hit |= CROSS;
@@ -1863,39 +1912,123 @@ impl Game {
     }
 
     fn advance(&mut self, dt: i32) {
-        let hit = self.players[0].hit;
-        let models = self.data.models.len();
+        if self.state == State::Play {
+            self.tick_play(dt);
+        } else {
+            self.use_menu(self.players[0].hit, dt);
+        }
+    }
 
-        match self.state {
+    /// The menu on the screen: over the world there can be one too
+    pub fn shown(&self) -> State {
+        self.over.unwrap_or(self.state)
+    }
+
+    /// Whether the world stands still behind a menu. With others it cannot
+    pub fn is_frozen(&self) -> bool {
+        self.over.is_some() && self.online.is_none()
+    }
+
+    /// Go to a menu, with one of its items chosen
+    fn go(&mut self, to: State, item: usize) {
+        if self.state == State::Play {
+            self.over = Some(to);
+        } else {
+            self.state = to;
+        }
+        self.menu_item = item;
+    }
+
+    /// The menu over the world, for whoever is at this computer: opens it, uses it,
+    /// and gives the buttons that are left for the world
+    pub fn pause(&mut self, held: u32) -> u32 {
+        let hit = held & !self.menu_held;
+        self.menu_held = held;
+        self.blocked &= held;
+        if self.state != State::Play {
+            return held & !self.blocked;
+        }
+        let open = self.over.is_some();
+        if open {
+            self.use_menu(Self::in_menus(hit), DT);
+        } else {
+            let p = &self.players[self.viewer(0)];
+            if hit & (BACK | START) != 0 && !p.inventory && !p.choosing {
+                self.go(State::Paused, 0);
+            }
+        }
+        // (also what has just closed it)
+        if open || self.over.is_some() {
+            self.blocked = held;
+        }
+        held & !self.blocked
+    }
+
+    /// What buttons do in menus
+    fn in_menus(hit: u32) -> u32 {
+        let swap = |hit: u32, from: u32, to: u32| if hit & from != 0 { hit & !from | to } else { hit };
+        swap(swap(swap(hit, JUMP, CROSS), BACK, CIRCLE), FIRE, CROSS)
+    }
+
+    /// Up and down in a menu, as far as its first and last items
+    fn choose(&mut self, hit: u32, count: usize) {
+        if hit & UP != 0 {
+            self.menu_item = self.menu_item.saturating_sub(1);
+        }
+        if hit & DOWN != 0 {
+            self.menu_item = (self.menu_item + 1).min(count - 1);
+        }
+    }
+
+    /// The character chosen in the menu, at once if they are in the world. (Somebody
+    /// at another computer tells the host: see net.rs)
+    fn dress(&mut self) {
+        if self.state == State::Play && self.online != Some(1) {
+            self.change(0, self.skin);
+        }
+    }
+
+    fn use_menu(&mut self, hit: u32, dt: i32) {
+        let over = self.state == State::Play;
+        // where the menus that are in both of them go back to
+        let home = |item: usize| if over { (State::Paused, item - 1) } else { (State::Menu, item) };
+        let press = hit & (CROSS | START) != 0;
+        let back = hit & CIRCLE != 0;
+        let step = (hit & RIGHT != 0) as i32 - (hit & LEFT != 0) as i32;
+        let turn = |now: usize, of: usize| (now as i32 + step).rem_euclid(of as i32) as usize;
+        match self.shown() {
+            State::Play => {}
             State::Menu => {
-                if hit & UP != 0 {
-                    self.menu_item = (self.menu_item + 4) % 5;
-                }
-                if hit & DOWN != 0 {
-                    self.menu_item = (self.menu_item + 1) % 5;
-                }
-                if hit & (CROSS | START) != 0 {
+                self.choose(hit, 5);
+                if press {
                     match self.menu_item {
                         0 => self.begin(),
-                        1 => (self.state, self.menu_item) = (State::Multiplayer, 0),
-                        2 => self.state = State::Options,
-                        3 => {
-                            (self.state, self.menu_item) = (State::Skin, 0);
-                            (self.players[0].model, self.players[0].shirt) = self.skin;
-                            self.players[0].spin = 0;
-                        }
-                        _ => self.state = State::Credits,
+                        1 => self.go(State::Multiplayer, 0),
+                        2 => self.go(State::Options, 0),
+                        3 => self.go(State::Skin, 0),
+                        _ => self.go(State::Credits, 0),
+                    }
+                }
+            }
+            State::Paused => {
+                self.choose(hit, 4);
+                if back || hit & START != 0 {
+                    self.over = None;
+                } else if press {
+                    match self.menu_item {
+                        0 => self.over = None,
+                        1 => self.go(State::Options, 0),
+                        2 => self.go(State::Skin, 0),
+                        _ => self.quit(),
                     }
                 }
             }
             State::Multiplayer => {
-                if hit & (UP | DOWN) != 0 {
-                    self.menu_item ^= 1;
-                }
-                if hit & CIRCLE != 0 {
-                    (self.state, self.menu_item) = (State::Menu, 1);
+                self.choose(hit, 2);
+                if back {
+                    self.go(State::Menu, 1);
                     self.notice.clear();
-                } else if hit & (CROSS | START) != 0 {
+                } else if press {
                     self.notice.clear();
                     if self.menu_item == 0 {
                         self.state = State::Join;
@@ -1906,10 +2039,10 @@ impl Game {
             }
             // (the keyboard types the address: see console.rs)
             State::Join => {
-                if hit & CIRCLE != 0 {
-                    (self.state, self.menu_item) = (State::Multiplayer, 0);
+                if back {
+                    self.go(State::Multiplayer, 0);
                     self.notice.clear();
-                } else if hit & (CROSS | START) != 0 {
+                } else if press {
                     self.request = Some(Request::Join);
                 }
             }
@@ -1919,46 +2052,72 @@ impl Game {
                 }
             }
             State::Skin => {
-                let step = (hit & RIGHT != 0) as usize + (hit & LEFT != 0) as usize * usize::MAX;
-                let turn = |now: usize, of: usize| (now + of).wrapping_add(step) % of;
                 let (model, shirt) = self.skin;
                 if self.menu_item == 0 {
-                    self.skin = (turn(model, models), shirt);
+                    self.skin = (turn(model, self.data.models.len()), shirt);
                 } else {
                     self.skin = (model, turn(shirt, self.data.wardrobe.shirts() + 1));
                 }
-                let one = &mut self.players[0];
-                (one.model, one.shirt) = self.skin;
-                one.spin = (one.spin + 24 * dt / 2) & 4095;
-                if hit & (UP | DOWN) != 0 {
-                    self.menu_item ^= 1;
+                if self.skin != (model, shirt) {
+                    self.dress();
                 }
+                self.spin = (self.spin + 24 * dt / 2) & 4095;
+                self.choose(hit, 2);
                 // (it is saved as it is chosen)
                 if hit & CROSS != 0 && self.menu_item == 0 {
                     self.menu_item = 1;
-                } else if hit & (CROSS | START | CIRCLE) != 0 {
-                    (self.state, self.menu_item) = (State::Menu, 3);
+                } else if press || back {
+                    let (to, item) = home(3);
+                    self.go(to, item);
                 }
             }
-            State::Play => self.tick_play(dt),
-            State::Options | State::Credits => {
-                if hit & CIRCLE != 0 {
-                    self.state = State::Menu;
+            State::Options => {
+                self.choose(hit, 3);
+                match self.menu_item {
+                    0 => self.color = turn(self.color, 3),
+                    1 if step != 0 => {
+                        self.volume = (self.volume as i32 + step).clamp(0, 10) as usize;
+                        self.sample = true;
+                    }
+                    2 if press || step > 0 => return self.go(State::Crosshair, 0),
+                    _ => {}
                 }
-                if self.state == State::Options {
-                    if hit & LEFT != 0 {
-                        self.color = (self.color + 2) % 3;
-                    }
-                    if hit & RIGHT != 0 {
-                        self.color = (self.color + 1) % 3;
-                    }
+                if back {
+                    let (to, item) = home(2);
+                    self.go(to, item);
+                }
+            }
+            State::Crosshair => {
+                self.choose(hit, Crosshair::ROWS.len());
+                self.crosshair.change(self.menu_item, step);
+                if press && self.menu_item == Crosshair::ROWS.len() - 1 {
+                    self.crosshair = Crosshair::default();
+                }
+                if back {
+                    self.go(State::Options, 2);
+                }
+            }
+            State::Credits => {
+                if back {
+                    self.go(State::Menu, 4);
                 }
             }
         }
     }
 
+    /// From the world to the main menu
+    fn quit(&mut self) {
+        self.over = None;
+        self.menu_item = 0;
+        if self.online == Some(1) {
+            self.request = Some(Request::Quit);
+        } else {
+            self.state = State::Menu;
+            self.players[1].active = false;
+        }
+    }
+
     fn tick_play(&mut self, dt: i32) {
-        let hit = self.players[0].hit;
         let models = self.data.models.len();
 
         // Start on the second controller joins, and leaves again
@@ -2009,7 +2168,6 @@ impl Game {
         }
 
         let split = self.players[1].active;
-        let quit = hit & BACK != 0;
 
         // Select is "noclip" on a gamepad and V on the keyboard, for those who may use it
         for i in 0..2 {
@@ -2056,11 +2214,6 @@ impl Game {
             if self.players[i].is_playing() {
                 self.pose_player(i);
             }
-        }
-
-        if quit {
-            self.state = State::Menu;
-            self.players[1].active = false;
         }
     }
 }
@@ -2225,12 +2378,90 @@ mod tests {
         press(&mut g, 0, CIRCLE);
         assert!(!g.players[0].inventory && g.players[0].jump.is_none());
         press(&mut g, 0, START);
+        assert!(g.state == State::Play && g.over == Some(State::Paused));
+        quit(&mut g);
         assert!(g.state == State::Menu);
         // on the keyboard: Space selects here, without a jump to start with
         press(&mut g, 0, JUMP);
         assert!(g.state == State::Play && g.players[0].jump.is_none());
         press(&mut g, 0, BACK);
+        quit(&mut g);
         assert!(g.state == State::Menu);
+    }
+
+    /// From the top of the menu over the world
+    fn quit(g: &mut Game) {
+        for _ in 0..3 {
+            press(g, 0, DOWN);
+        }
+        // (held for a while, it does not start a game at once)
+        hold(g, 5, [CROSS, 0]);
+        hold(g, 1, [0, 0]);
+    }
+
+    #[test]
+    fn the_world_waits_behind_the_menu() {
+        let mut g = playing();
+        hold(&mut g, 10, [UP, 0]);
+        for (open, shut) in [(BACK, BACK), (START, START), (BACK, CIRCLE), (START, CROSS), (BACK, JUMP)] {
+            hold(&mut g, 2, [UP | open, 0]);
+            let (x, fast) = (g.players[0].px, g.players[0].speed());
+            hold(&mut g, 20, [UP, 0]);
+            assert!(g.over == Some(State::Paused) && g.players[0].px == x && g.players[0].speed() == fast);
+            hold(&mut g, 1, [0, 0]);
+            // what closes it does nothing else
+            hold(&mut g, 5, [shut, 0]);
+            assert!(g.over.is_none() && g.players[0].jump.is_none() && g.state == State::Play);
+            hold(&mut g, 2, [0, 0]);
+        }
+    }
+
+    #[test]
+    fn options_and_skin_go_back_to_the_pause() {
+        let mut g = playing();
+        press(&mut g, 0, START);
+        press(&mut g, 0, DOWN);
+        press(&mut g, 0, CROSS);
+        assert!(g.shown() == State::Options);
+        press(&mut g, 0, DOWN);
+        press(&mut g, 0, LEFT);
+        assert!(g.volume == 9 && g.sample);
+        press(&mut g, 0, RIGHT);
+        press(&mut g, 0, RIGHT);
+        assert_eq!(g.volume, 10);
+        press(&mut g, 0, DOWN);
+        press(&mut g, 0, CROSS);
+        assert!(g.shown() == State::Crosshair);
+        let before = g.crosshair;
+        press(&mut g, 0, RIGHT);
+        assert!(g.crosshair != before);
+        for _ in 0..20 {
+            press(&mut g, 0, DOWN);
+        }
+        press(&mut g, 0, CROSS);
+        assert!(g.crosshair == before);
+        press(&mut g, 0, BACK);
+        press(&mut g, 0, BACK);
+        assert!(g.over == Some(State::Paused) && g.menu_item == 1);
+        press(&mut g, 0, DOWN);
+        press(&mut g, 0, CROSS);
+        press(&mut g, 0, RIGHT);
+        press(&mut g, 0, DOWN);
+        press(&mut g, 0, RIGHT);
+        assert!((g.players[0].model, g.players[0].shirt) == (1, 1));
+        press(&mut g, 0, CROSS);
+        assert!(g.over == Some(State::Paused) && g.menu_item == 2 && g.state == State::Play);
+    }
+
+    #[test]
+    fn menus_stop_at_their_ends() {
+        let mut g = game();
+        press(&mut g, 0, UP);
+        assert_eq!(g.menu_item, 0);
+        for _ in 0..9 {
+            press(&mut g, 0, DOWN);
+        }
+        assert_eq!(g.menu_item, 4);
     }
 
     /// Jump with "held" down: how high and how far it goes
@@ -2623,7 +2854,9 @@ mod tests {
         press(&mut g, 0, CROSS);
         assert!(g.state == State::Play && g.request == Some(Request::Host));
         let mut g = game();
-        press(&mut g, 0, UP);
+        for _ in 0..4 {
+            press(&mut g, 0, DOWN);
+        }
         press(&mut g, 0, CROSS);
         assert!(g.state == State::Credits);
     }

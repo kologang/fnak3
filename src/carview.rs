@@ -409,7 +409,8 @@ pub fn update_engines(
 ) {
     let game = &game.0;
     let waiting = (pads.menu().is_some() && game.online.is_none())
-        || (game.players[0].inventory && !game.players[1].active);
+        || (game.players[0].inventory && !game.players[1].active)
+        || game.is_frozen();
     let running = |car: &&Car| game.state == State::Play && !waiting && !car.wreck && car.driver().is_some();
     for (entity, engine, mut transform, sink) in &mut engines {
         match game.cars.iter().filter(running).find(|car| car.id == engine.0) {

@@ -50,6 +50,8 @@ enum Message {
     Reply(bool, String),
     /// the number of the last buttons that went into it, sounds, and the game
     World(u32, Vec<(Sound, V3)>, Vec<u8>),
+    /// another character and shirt
+    Skin((usize, usize)),
 }
 
 wire_enum!(Sound { Shot, Hurt, Boom, Crash });
@@ -60,6 +62,7 @@ impl Wire for Message {
             Message::Hello(text, skin) => (0u8, text.clone(), *skin).put(out),
             Message::Refuse(text) => (1u8, text.clone()).put(out),
             Message::Wait => 2u8.put(out),
+            Message::Skin(skin) => (7u8, *skin).put(out),
             Message::Buttons(number, held, turn) => {
                 (3u8, *number, *held).put(out);
                 turn.put(out);
@@ -80,6 +83,7 @@ impl Wire for Message {
             0 => Message::Hello(Wire::get(from)?, Wire::get(from).unwrap_or_default()),
             1 => Message::Refuse(Wire::get(from)?),
             2 => Message::Wait,
+            7 => Message::Skin(Wire::get(from)?),
             3 => Message::Buttons(Wire::get(from)?, Wire::get(from)?, Wire::get(from)?),
             4 => Message::Command(Wire::get(from)?),
             5 => Message::Reply(Wire::get(from)?, Wire::get(from)?),
@@ -179,6 +183,8 @@ enum Side {
         /// buttons the host has not had yet, as far as is known
         ahead: VecDeque<(u32, u32, Turn)>,
         before: u32,
+        /// the character the host knows of
+        skin: (usize, usize),
         sounds: Vec<(Sound, V3)>,
     },
 }
@@ -274,6 +280,7 @@ impl Net {
             Some(Request::Host) => self.host(game),
             Some(Request::Join) => self.join(game, &console.address.text),
             Some(Request::Leave) => self.stop(game, State::Multiplayer, ""),
+            Some(Request::Quit) => self.stop(game, State::Menu, ""),
             None => {}
         }
         match &mut self.side {
@@ -288,6 +295,7 @@ impl Net {
                             number: 0,
                             ahead: VecDeque::new(),
                             before: u32::MAX,
+                            skin: game.skin,
                             sounds: Vec::new(),
                         };
                         game.notice = "WAITING FOR THE HOST".into();
@@ -338,6 +346,12 @@ impl Net {
                 Ok(Some(Message::Buttons(number, held, turn))) if them.known => {
                     // (at most a whole turn)
                     them.queue.push_back((number, held, turn.map(|t| t.clamp(-4096, 4096))));
+                }
+                Ok(Some(Message::Skin(skin))) if them.known => {
+                    them.skin = skin;
+                    if game.players[1].active {
+                        game.change(1, skin);
+                    }
                 }
                 Ok(Some(Message::Command(line))) if them.known => {
                     let (good, text) = match console::run(game, 1, &line) {
@@ -401,7 +415,7 @@ impl Net {
                 ahead.retain(|buttons| buttons.0 > number);
                 for &(_, held, turn) in ahead.iter() {
                     game.turned[1] = turn;
-                    game.tick([game.last_held(0), held]);
+                    game.simulate([game.last_held(0), held]);
                 }
             } else {
                 why = Some("THAT IS NOT A SERVER".into());
@@ -442,7 +456,7 @@ impl Net {
                     // (they come and go by their connection)
                     theirs = them.last.1 & !START;
                 }
-                game.turned[0] = own_turn;
+                game.turned[0] = if game.over.is_none() { own_turn } else { [0; 2] };
                 game.tick([own, theirs]);
                 if let Some(them) = guest.as_mut().filter(|them| them.known) {
                     if game.state == State::Play && game.players[1].active {
@@ -457,21 +471,22 @@ impl Net {
                     }
                 }
             }
-            Side::Joined { link, number, ahead, before, sounds } => {
+            Side::Joined { link, number, ahead, before, skin, sounds } => {
+                let shut = game.over.is_none();
+                let world = game.pause(own);
                 let hit = own & !*before;
                 *before = own;
-                let me = &game.players[1];
-                let leave = match game.state {
-                    State::Play if !me.inventory => BACK | START,
-                    State::Play => 0,
-                    _ => BACK | START | CIRCLE,
-                };
-                if hit & leave != 0 {
+                if game.state != State::Play && hit & (BACK | START | CIRCLE) != 0 {
                     game.ignore_held(own);
                     self.stop(game, State::Multiplayer, "");
                     return Vec::new();
                 }
-                let buttons = own & !START;
+                if *skin != game.skin {
+                    *skin = game.skin;
+                    link.send(Message::Skin(*skin));
+                }
+                let buttons = world & !START;
+                let own_turn = if shut { own_turn } else { [0; 2] };
                 *number += 1;
                 link.send(Message::Buttons(*number, buttons, own_turn));
                 if game.state == State::Play {
@@ -479,7 +494,7 @@ impl Net {
                     if ahead.len() < AHEAD {
                         ahead.push_back((*number, buttons, own_turn));
                         game.turned[1] = own_turn;
-                        game.tick([game.last_held(0), buttons]);
+                        game.simulate([game.last_held(0), buttons]);
                     }
                 }
                 // The host says what is to be heard
@@ -498,7 +513,7 @@ fn default<T: Default>() -> T {
 mod tests {
     use super::*;
     use crate::data::GameData;
-    use crate::game::{CROSS, JUMP, R2, RIGHT, UP};
+    use crate::game::{CROSS, DOWN, JUMP, LEFT, R2, RIGHT, UP};
 
     struct Computer {
         net: Net,
@@ -654,16 +669,51 @@ mod tests {
         assert_eq!(host.game.cars.len(), 1);
     }
 
+    /// Down to the last item of the menu over the world
+    fn quit(host: &mut Computer, guest: &mut Computer, who: usize) {
+        for _ in 0..3 {
+            for held in [0, DOWN, 0] {
+                run_for(host, guest, if who == 0 { [held, 0] } else { [0, held] }, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn the_guest_changes_clothes() {
+        let (mut host, mut guest) = playing();
+        run_for(&mut host, &mut guest, [0, START], 2);
+        for button in [0, DOWN, 0, DOWN, 0, CROSS, 0, RIGHT, 0, DOWN, 0, LEFT, 0] {
+            run_for(&mut host, &mut guest, [0, button], 1);
+        }
+        assert_eq!(guest.game.skin, (4, 6));
+        run(&mut host, &mut guest, [0, 0], |h, g| {
+            [h, g].iter().all(|g| (g.players[1].model, g.players[1].shirt) == (4, 6))
+        });
+        run_for(&mut host, &mut guest, [0, 0], 5);
+        for g in [&host.game, &guest.game] {
+            assert_eq!(g.poses[1].body.len(), g.data.look(4, 6).num_verts);
+        }
+    }
+
     #[test]
     fn leaving_ends_it_for_the_other() {
         let (mut host, mut guest) = playing();
-        run(&mut host, &mut guest, [0, BACK], |h, g| g.state == State::Multiplayer && !h.players[1].active);
+        // the menu is over the world, which goes on
+        run_for(&mut host, &mut guest, [0, BACK], 2);
+        run_for(&mut host, &mut guest, [0, 0], 2);
+        let before = host.game.players[1].px;
+        run_for(&mut host, &mut guest, [0, UP], 8);
+        assert!(guest.game.over == Some(State::Paused) && host.game.players[1].px == before);
+        quit(&mut host, &mut guest, 1);
+        run(&mut host, &mut guest, [0, CROSS], |h, g| g.state == State::Menu && !h.players[1].active);
         assert!(host.game.state == State::Play && guest.game.online.is_none());
         // and the host is ready for the next
         let mut next = Computer::join(host.net.port);
         run(&mut host, &mut next, [0, 0], |h, g| h.players[1].is_playing() && g.state == State::Play);
         // the host goes back to the menu
-        run(&mut host, &mut next, [BACK, 0], |h, g| h.state == State::Menu && g.state == State::Join);
+        run_for(&mut host, &mut next, [BACK, 0], 2);
+        quit(&mut host, &mut next, 0);
+        run(&mut host, &mut next, [CROSS, 0], |h, g| h.state == State::Menu && g.state == State::Join);
         assert_eq!(next.game.notice, "THE HOST HAS GONE");
         assert!(!host.net.is_on() && !next.net.is_on());
     }
@@ -718,7 +768,7 @@ mod tests {
 
     #[test]
     fn every_real_state_is_accepted() {
-        use crate::game::{DOOR, DOWN, FIRE, ITEMS, LEFT, NOCLIP, R1, R2, RUN, VIEW};
+        use crate::game::{DOOR, FIRE, ITEMS, NOCLIP, R1, R2, RUN, VIEW};
         let mut random = 99u32;
         let mut next = |below: usize| {
             random = random.wrapping_mul(1664525).wrapping_add(1013904223);

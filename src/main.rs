@@ -94,7 +94,7 @@ fn point(
     let Ok((window, mut cursor)) = windows.single_mut() else { return };
     let game = &game.0;
     let me = &game.players[game.viewer(0)];
-    let in_world = game.state == State::Play && !me.inventory && !me.choosing;
+    let in_world = game.shown() == State::Play && !me.inventory && !me.choosing;
     pointer.caught = in_world && !console.open && pads.menu().is_none() && window.focused;
     let mode = if pointer.caught { CursorGrabMode::Locked } else { CursorGrabMode::None };
     if cursor.grab_mode != mode {
@@ -118,6 +118,8 @@ fn main() {
     let settings = settings::path().map(|path| Settings::load(&path)).unwrap_or_default();
     let mut game = Game::new(Arc::new(data::GameData::load()));
     game.color = settings.color;
+    game.volume = settings.volume;
+    game.crosshair = settings.crosshair;
     // (the file may have been changed by hand)
     let (models, shirts) = (game.data.models.len(), game.data.wardrobe.shirts() + 1);
     game.skin = (settings.skin.0 % models, settings.skin.1 % shirts);
@@ -306,7 +308,15 @@ fn save_settings(
     // (an address once it is used, not while it is being typed)
     let used = game.0.state == State::Waiting;
     let address = if used { console.address.text.clone() } else { saved.0.address.clone() };
-    let now = Settings { color: game.0.color, pads: chosen, skin: game.0.skin, address };
+    let g = &game.0;
+    let now = Settings {
+        color: g.color,
+        volume: g.volume,
+        crosshair: g.crosshair,
+        pads: chosen,
+        skin: g.skin,
+        address,
+    };
     if now == saved.0 {
         return;
     }
@@ -387,7 +397,7 @@ fn run_game(
     }
     // and clicks on what is in the menus
     if let Some((_, touch)) = pointer.over.filter(|_| !console.open) {
-        if let (Touch::Item(item), true) = (touch, pointer.moved) {
+        if let (Touch::Item(item) | Touch::Row(item, _), true) = (touch, pointer.moved) {
             game.0.menu_item = item;
         }
         if mouse.just_pressed(MouseButton::Left) {
@@ -436,6 +446,9 @@ fn run_game(
         for sound in net.tick(&mut game.0, [held[0] | tapped[0], held[1] | tapped[1]], turns) {
             sound::play(&mut commands, &sounds, &game.0, sound);
         }
+    }
+    if std::mem::take(&mut game.0.sample) {
+        sound::sample(&mut commands, &sounds, &game.0);
     }
 
     clock.frames += 1;
