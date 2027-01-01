@@ -7,6 +7,8 @@ pub const NUM_RUN_FRAMES: i32 = 8;
 /// Of each jump: 8 steps of taking off, 8 in the air and 8 of landing
 pub const NUM_JUMP_FRAMES: i32 = 25;
 
+use bevy::math::{Vec2, Vec3};
+
 pub type V3 = [i32; 3];
 
 pub struct MapTri {
@@ -57,6 +59,23 @@ pub struct Gun {
     pub muzzle_z: i32,
 }
 
+/// A piece of a car, in metres
+pub struct CarPart {
+    pub pos: Vec<Vec3>,
+    pub uv: Vec<Vec2>,
+    pub tris: Vec<[usize; 3]>,
+    pub tex: usize,
+}
+
+pub struct CarModel {
+    pub body: Vec<CarPart>,
+    /// front left, front right, rear left and rear right, each around its middle
+    pub wheels: Vec<CarPart>,
+    /// where those middles are
+    pub hubs: [Vec3; 4],
+    pub textures: Vec<Texture>,
+}
+
 pub struct Map {
     pub tris: Vec<MapTri>,
     pub gate: Vec<MapTri>,
@@ -85,10 +104,19 @@ pub struct GameData {
     pub map: Map,
     pub models: Vec<Model>,
     pub gun: Gun,
+    /// in the order of `car::CAR_NAMES`
+    pub cars: Vec<CarModel>,
 }
 
 impl GameData {
     pub fn load() -> Self {
         crate::load::game_data()
+    }
+
+    /// The same for every test, as loading takes a while
+    #[cfg(test)]
+    pub fn shared() -> std::sync::Arc<GameData> {
+        static DATA: std::sync::OnceLock<std::sync::Arc<GameData>> = std::sync::OnceLock::new();
+        DATA.get_or_init(|| std::sync::Arc::new(GameData::load())).clone()
     }
 }

@@ -2,6 +2,7 @@
 //! is what the PS1 project's converters (`tools/*.py` there) did ahead of time,
 //! so the results are still in the PS1 game's units: 229 to a metre, y down.
 
+mod car;
 mod characters;
 mod gun;
 mod map;
@@ -29,6 +30,7 @@ pub fn game_data() -> GameData {
         map: map::load(&Glb::open(&models.join("deathmatch.glb"))),
         models: characters::load(&Glb::open(&models.join("psx_characters_pack.glb"))),
         gun: gun::load(&Glb::open(&models.join("usp.glb"))),
+        cars: crate::car::CAR_NAMES.map(|n| car::load(&Glb::open(&models.join(format!("{n}.glb"))))).into(),
     }
 }
 
@@ -112,7 +114,11 @@ impl Glb {
             .base_color_texture()
             .or_else(|| material.pbr_specular_glossiness()?.diffuse_texture())
             .expect("a textured material");
-        match info.texture().source().source() {
+        self.picture(&info.texture())
+    }
+
+    fn picture(&self, texture: &gltf::Texture) -> RgbaImage {
+        match texture.source().source() {
             gltf::image::Source::View { view, .. } => {
                 let bytes = &self.blob[view.offset()..view.offset() + view.length()];
                 image::load_from_memory(bytes).expect("a readable picture").to_rgba8()

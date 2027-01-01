@@ -25,7 +25,7 @@ use crate::pose::place_gun;
 
 pub const COLORS: [[u8; 3]; 3] = [[0, 0, 80], [60, 0, 0], [0, 50, 20]];
 const MODELS: usize = 5;
-const WORLD: usize = 0;
+pub const WORLD: usize = 0;
 // The fog, black: (start, end) alone and in split screen. The PS1's ended at 3150
 // and 2250, which hid the forest along the road.
 const FOG: [(f32, f32); 2] = [(1450.0, 7000.0), (1000.0, 6000.0)];
@@ -87,7 +87,7 @@ pub struct Assets3d {
     flash_meshes: [Handle<Mesh>; 2],
 }
 
-fn image(t: &Texture, sampler: ImageSamplerDescriptor) -> Image {
+pub fn image(t: &Texture, sampler: ImageSamplerDescriptor) -> Image {
     let mut image = Image::new(
         Extent3d { width: t.size, height: t.size, depth_or_array_layers: 1 },
         TextureDimension::D2,
@@ -102,7 +102,12 @@ fn image(t: &Texture, sampler: ImageSamplerDescriptor) -> Image {
 /// A material showing its texture at its own colours, whatever the lights do
 /// (the PSX shader always lights, so the texture is given as emission), and
 /// which a lamp such as the muzzle flash can still brighten.
-fn material(settings: &PsxSettings, texture: Handle<Image>, masked: bool, two_sided: bool) -> PsxMaterial {
+pub fn material(
+    settings: &PsxSettings,
+    texture: Handle<Image>,
+    masked: bool,
+    two_sided: bool,
+) -> PsxMaterial {
     let mut extension = PsxMaterialExtension::default();
     extension.snap_amount = settings.snap_amount;
     extension.set_snap_enabled(settings.snap_enabled);
@@ -128,7 +133,7 @@ fn material(settings: &PsxSettings, texture: Handle<Image>, masked: bool, two_si
 }
 
 /// Brightness as the PS1 meant it: 128 is the texture's own
-fn glow(light: f32) -> LinearRgba {
+pub fn glow(light: f32) -> LinearRgba {
     let k = (light / 128.0).powf(2.2);
     LinearRgba::rgb(k, k, k)
 }
@@ -541,7 +546,7 @@ pub fn update_world(
             continue;
         };
         let p = &game.players[i];
-        let visible = visible && game.state == State::Play && p.is_playing();
+        let visible = visible && game.state == State::Play && p.is_playing() && p.car.is_none();
         *visibility = if visible { Visibility::Inherited } else { Visibility::Hidden };
         *transform = place(i);
     }

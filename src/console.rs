@@ -9,6 +9,7 @@ use bevy::{
     prelude::*,
 };
 
+use crate::car::CAR_NAMES;
 use crate::game::{Game, State};
 use crate::hud::can_draw;
 use crate::Running;
@@ -196,6 +197,34 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             game.set_noclip(target, on);
             Ok(format!("noclip {} for {label}", if on { "ON" } else { "OFF" }))
         }
+        "spawn" => {
+            // "spawn car 1" or "spawn renault"
+            let known = |name: &str| CAR_NAMES.iter().position(|car| car.eq_ignore_ascii_case(name));
+            let kind = match args {
+                [car, number] if car.eq_ignore_ascii_case("car") => {
+                    let number: Option<usize> = number.parse().ok();
+                    number
+                        .and_then(|n| n.checked_sub(1))
+                        .filter(|&n| n < CAR_NAMES.len())
+                        .ok_or_else(|| format!("No such car: there are 1 to {}", CAR_NAMES.len()))?
+                }
+                [car] if !car.eq_ignore_ascii_case("car") => {
+                    known(car).ok_or_else(|| format!("Nothing called {car} to spawn"))?
+                }
+                _ => return Err("Usage: spawn car 1 or spawn renault".into()),
+            };
+            if !game.may_cheat(who, who) {
+                return Err("Can't use cheat command spawn unless sv_cheats is 1".into());
+            }
+            if game.state != State::Play || !game.players[who].is_playing() {
+                return Err("Can't use spawn outside a game".into());
+            }
+            if game.players[who].hearts <= 0 {
+                return Err("The dead can't spawn cars".into());
+            }
+            game.spawn_car(who, kind)?;
+            Ok(format!("Spawned {}", CAR_NAMES[kind]))
+        }
         _ => Err(format!("Unknown command: {name}")),
     }
 }
@@ -205,11 +234,10 @@ mod tests {
     use super::*;
     use crate::data::GameData;
     use crate::game::{CROSS, START};
-    use std::sync::Arc;
 
     /// Both players in the world
     fn playing() -> Game {
-        let mut g = Game::new(Arc::new(GameData::load()));
+        let mut g = Game::new(GameData::shared());
         for held in [[CROSS, 0], [CROSS, 0], [0, START], [0, CROSS]] {
             g.tick(held);
             g.tick([0; 2]);
@@ -256,6 +284,20 @@ mod tests {
         run(&mut g, 0, "noclip p2").unwrap();
         assert_eq!(flying(&g), [true; 2]);
         assert!(run(&mut g, 1, "noclip").is_err());
+    }
+
+    #[test]
+    fn spawn_makes_a_car() {
+        let mut g = playing();
+        assert!(run(&mut g, 0, "spawn car 1").is_err());
+        run(&mut g, 0, "sv_cheats 1").unwrap();
+        run(&mut g, 0, "spawn car 1").unwrap();
+        run(&mut g, 0, "spawn Renault").unwrap();
+        assert_eq!(g.cars.len(), 2);
+        for line in ["spawn", "spawn car", "spawn car 0", "spawn car 2", "spawn bike"] {
+            assert!(run(&mut g, 0, line).is_err(), "{line}");
+        }
+        assert_eq!(g.cars.len(), 2);
     }
 
     #[test]

@@ -13,6 +13,8 @@ pub type Buttons = (u32, u32);
 
 struct Pad {
     id: Entity,
+    /// what kind it is, and which of that kind: "054c:09cc#0"
+    name: String,
     /// how long Select has been down
     select: f32,
     /// buttons that were down when the menu closed, until they are let go
@@ -28,9 +30,23 @@ pub struct Pads {
     /// the row chosen in the menu, while it is open
     menu: Option<usize>,
     keys_blocked: u32,
+    /// the names of those chosen for the players in the menu, now or in an
+    /// earlier run
+    chosen: [Option<String>; 2],
+    changed: bool,
 }
 
 impl Pads {
+    /// With the gamepads that were chosen in an earlier run
+    pub fn new(chosen: [Option<String>; 2]) -> Pads {
+        Pads { chosen, ..default() }
+    }
+
+    /// The gamepads chosen for the players, if that has changed since last asked
+    pub fn changes(&mut self) -> Option<[Option<String>; 2]> {
+        std::mem::take(&mut self.changed).then(|| self.chosen.clone())
+    }
+
     pub fn of_player(&self, player: usize) -> Option<Entity> {
         self.slots[player]
     }
@@ -57,8 +73,17 @@ impl Pads {
         }
     }
 
-    /// Forget the gamepads that have gone, and give new ones to whoever has none
-    fn connect(&mut self, now: &[(Entity, Buttons)]) {
+    /// The same, by hand: to be remembered
+    fn choose(&mut self, id: Entity, player: usize) {
+        self.assign(id, player);
+        let name = |id| self.pads.iter().find(|pad| Some(pad.id) == id).map(|pad| pad.name.clone());
+        self.chosen = self.slots.map(name);
+        self.changed = true;
+    }
+
+    /// Forget the gamepads that have gone, and give new ones to the player they
+    /// were chosen for, or to whoever has none. "kind" tells what a gamepad is
+    pub fn connect(&mut self, now: &[(Entity, Buttons)], kind: impl Fn(Entity) -> String) {
         let here = |id: Entity| now.iter().any(|n| n.0 == id);
         let chosen = self.menu.and_then(|row| self.pads.get(row)).map(|pad| pad.id);
         self.pads.retain(|pad| here(pad.id));
@@ -67,8 +92,19 @@ impl Pads {
         }
         for &(id, _) in now {
             if self.pads.iter().all(|pad| pad.id != id) {
-                self.pads.push(Pad { id, select: 0.0, blocked: 0 });
-                if let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none()) {
+                // (gamepads of one kind are told apart only by their order)
+                let kind = kind(id);
+                let name = (0..)
+                    .map(|n| format!("{kind}#{n}"))
+                    .find(|name| self.pads.iter().all(|pad| pad.name != *name))
+                    .unwrap();
+                let wanted = self.chosen.iter().position(|c| c.as_ref() == Some(&name));
+                self.pads.push(Pad { id, name, select: 0.0, blocked: 0 });
+                if let Some(player) = wanted {
+                    // somebody else's that had filled in moves over
+                    let other = self.slots[player].replace(id);
+                    self.slots[1 - player] = self.slots[1 - player].or(other);
+                } else if let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none()) {
                     *free = Some(id);
                 }
             }
@@ -82,7 +118,6 @@ impl Pads {
     /// Take a frame's buttons, from the gamepads and from the keyboard: each
     /// player's, or None while the menu has them
     pub fn update(&mut self, dt: f32, now: &[(Entity, Buttons)], keys: Buttons) -> Option<[Buttons; 2]> {
-        self.connect(now);
         self.keys_blocked &= keys.0;
         let keys = (keys.0 & !self.keys_blocked, keys.1 & !self.keys_blocked);
 
@@ -141,9 +176,9 @@ impl Pads {
         } else if pressed & DOWN != 0 {
             self.menu = Some((row + 1) % count);
         } else if pressed & LEFT != 0 {
-            self.assign(self.pads[row].id, 0);
+            self.choose(self.pads[row].id, 0);
         } else if pressed & RIGHT != 0 {
-            self.assign(self.pads[row].id, 1);
+            self.choose(self.pads[row].id, 1);
         }
     }
 }
@@ -159,11 +194,16 @@ mod tests {
         [1, 2, 3].map(|i| Entity::from_raw_u32(i).unwrap())
     }
 
+    fn frame(p: &mut Pads, now: &[(Entity, Buttons)], keys: Buttons) -> Option<[Buttons; 2]> {
+        p.connect(now, |_| "pad".into());
+        p.update(FRAME, now, keys)
+    }
+
     /// A frame with "buttons" newly pressed on one of "count" gamepads
     fn press(p: &mut Pads, count: usize, pad: usize, buttons: u32) -> Option<[Buttons; 2]> {
         let mut now: Vec<_> = ids()[..count].iter().map(|&id| (id, NONE)).collect();
         now[pad].1 = (buttons, buttons);
-        p.update(FRAME, &now, NONE)
+        frame(p, &now, NONE)
     }
 
     fn rest(p: &mut Pads, count: usize) -> Option<[Buttons; 2]> {
@@ -175,7 +215,7 @@ mod tests {
         let mut now: Vec<_> = ids()[..count].iter().map(|&id| (id, NONE)).collect();
         now[pad].1 = (SELECT, 0); // (pressed once, and kept down)
         for _ in 0..8 {
-            p.update(FRAME, &now, NONE);
+            frame(p, &now, NONE);
         }
         assert_eq!(p.menu(), Some(pad));
         assert!(rest(p, count).is_none());
@@ -228,11 +268,41 @@ mod tests {
         assert_eq!((p.of_player(0), p.of_player(1)), (None, Some(ids()[0])));
         // the keyboard's Esc closes the menu, without leaving the game
         let now = [(ids()[0], NONE)];
-        assert_eq!(p.update(FRAME, &now, (BACK, BACK)), Some([NONE; 2]));
-        assert_eq!(p.update(FRAME, &now, (BACK, 0)), Some([NONE; 2]));
+        assert_eq!(frame(&mut p, &now, (BACK, BACK)), Some([NONE; 2]));
+        assert_eq!(frame(&mut p, &now, (BACK, 0)), Some([NONE; 2]));
         // the next one to come is player 1's
         rest(&mut p, 2);
         assert_eq!(owners(&p), [Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn the_choice_is_remembered() {
+        let [a, b, c] = ids();
+        let kind = |id| if id == a { "a" } else { "b" }.to_string();
+        let mut p = Pads::default();
+        let both = [(a, NONE), (b, NONE)];
+        p.connect(&both, kind);
+        assert!(p.changes().is_none());
+        p.menu = Some(0);
+        p.use_menu(RIGHT);
+        let chosen = p.changes().unwrap();
+        assert_eq!(chosen, [Some("b#0".into()), Some("a#0".into())]);
+        assert!(p.changes().is_none());
+
+        // the next run, whichever comes first
+        for order in [[0, 1], [1, 0]] {
+            let mut p = Pads::new(chosen.clone());
+            p.connect(&[both[order[0]]], kind);
+            p.connect(&[both[order[0]], both[order[1]]], kind);
+            assert_eq!(p.slots, [Some(b), Some(a)]);
+        }
+        // one that filled in makes way
+        let mut p = Pads::new(chosen);
+        let other = |id| if id == c { "c".into() } else { kind(id) };
+        p.connect(&[(c, NONE)], other);
+        assert_eq!(p.slots, [Some(c), None]);
+        p.connect(&[(c, NONE), (b, NONE)], other);
+        assert_eq!(p.slots, [Some(b), Some(c)]);
     }
 
     #[test]
@@ -244,6 +314,6 @@ mod tests {
         press(&mut p, 3, 2, RIGHT);
         assert_eq!(owners(&p), [Some(0), None, Some(1)]);
         // unplugging them all closes the menu
-        assert!(p.update(FRAME, &[], NONE).is_some());
+        assert!(frame(&mut p, &[], NONE).is_some());
     }
 }

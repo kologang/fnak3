@@ -26,6 +26,7 @@ Ubuntu, Bevy needs these to build:
 | Fire while aiming   | Cross / A    | Left click or Enter    |
 | Open the gate       | Cross / A    | E                      |
 | Inventory           | Triangle / Y | Tab                    |
+| Get in or out of a car | Triangle / Y | F                   |
 | Aim                 | R2 / RT      | Ctrl (or right click)  |
 | Quick camera        | L1 / LB      | Q                      |
 | Coordinates and FPS | Select       | H                      |
@@ -42,7 +43,9 @@ The first gamepad is player 1's and the second is player 2's. To change that, ho
 Select on any gamepad: up and down choose a gamepad, and left and right give it to
 player 1 or 2. The other player's gamepad changes places with it. The game waits
 meanwhile. The keyboard always controls player 1, so with a single gamepad given to
-player 2, two can play. The game starts in full screen.
+player 2, two can play. The choice is kept for the next time; two gamepads of the
+same make can only be told apart by the order they connect in. The game starts in
+full screen.
 
 The button names on screen follow what player 1 pressed last: keyboard or
 mouse, or gamepad.
@@ -59,6 +62,7 @@ on underneath. The up and down arrows go through earlier commands.
 | `host_cheats 1`  | Lets only the host, player 1, cheat (`0`: no longer)        |
 | `noclip`         | Fly through everything, or stop. Needs one of the above     |
 | `noclip p2`      | The same for player 2. Only the host can do it for others   |
+| `spawn car 1`    | Puts a car in front of you; `spawn renault` is the same one |
 
 Without a number, the first two say what they are set to. On a gamepad,
 Select is `noclip` for oneself, for whoever may use it: both players under
@@ -69,9 +73,32 @@ Flying: Cross / Space goes up, Circle, R2 / Ctrl down, and Square / Shift is fas
 Stopping inside a wall puts one back at the last place with room to stand. Turning
 both cheats off stops everybody's noclip.
 
+## Cars
+
+| Action                       | Gamepad               | Keyboard         |
+|------------------------------|-----------------------|------------------|
+| Accelerate                   | Cross / A or up       | Up or W          |
+| Brake, then reverse          | Square / X or down    | Down or S        |
+| Steer                        | D-pad left and right  | Left/right, A/D  |
+| Handbrake                    | R1 / RB               | Space            |
+| Roll over, in the air or flipped | D-pad left and right | Left/right, A/D |
+| Nose up or down, in the air  | D-pad up and down     | Up/down, W/S     |
+| Look behind                  | L1 / LB               | Q                |
+| Get in or out                | Triangle / Y          | F                |
+
+The first to get in drives, and others are passengers. Next to a car or in one,
+Triangle is for its doors and does not open the inventory; Tab still does.
+
+They drive as in GTA San Andreas: gears, tyres that grip up to a limit, steering
+that closes with speed and a handbrake that lets the rear slide. After three
+seconds upside down a car explodes. That kills everybody in it or within 5 metres,
+hurts those within 9, and sets off other cars close by. Being run over hurts too,
+or kills at speed. The gate opens by itself for a car. There can be six at a time,
+and a new round clears them away.
+
 ## Settings
 
-The background colour chosen in the options is saved in
+The background colour chosen in the options and the gamepads' players are saved in
 `~/.config/fnak3/settings.txt`.
 
 ## Layout
@@ -79,6 +106,8 @@ The background colour chosen in the options is saved in
 - `src/game.rs`: rules, movement, collision, gate, shooting, rounds (no Bevy)
 - `src/pose.rs`: arm, pistol and death poses
 - `src/scene.rs`: cameras, meshes, materials, fog
+- `src/car.rs`: cars: driving, crashes, explosions, getting in and out
+- `src/carview.rs`: draws them and their fire, and plays their engines
 - `src/hud.rs`: text, hearts, menus, the console's looks
 - `src/pads.rs`: which gamepad is whose, and the menu for it
 - `src/console.rs`: the console's typing, sliding and commands
@@ -86,7 +115,7 @@ The background colour chosen in the options is saved in
 - `src/load/`: builds the map, characters and pistol from the models
 - `assets/models`, `assets/sounds`: the game's files, read when it starts
 
-`cargo test` checks the gates, hits, round restart, cheats and sounds.
+`cargo test` checks the gates, hits, round restart, cars, cheats and sounds.
 
 ## Changing the models
 
@@ -98,6 +127,8 @@ loader (`src/load`) still expects things about them:
   are set at the top of `map.rs`.
 - `psx_characters_pack.glb`: one mesh for each character, standing in a T-pose.
   The character select screen shows five.
+- `renault.glb`: the body and wheels hang from a node called `Car`, and the wheels'
+  names start with `Tire`. How it drives is set in `src/car.rs`.
 - `usp.glb`: the slide is found by how many triangles its pieces have.
 
 The models are the source now: changes to the PS1 game's code or converters need
@@ -113,3 +144,8 @@ porting by hand.
   model's own, and the fog is further away so that they show.
 - The muzzle flash is solid rather than added onto the picture.
 - The sliding gate has its twin next to it (`D_M.001`) complete.
+
+## Models
+
+The car is [PSX Low-poly Car - Renault](https://sketchfab.com/3d-models/psx-low-poly-car-renault-652615054a504e4b94933b870118e434)
+by korkskrew2000, under [CC BY-SA 4.0](http://creativecommons.org/licenses/by-sa/4.0/).

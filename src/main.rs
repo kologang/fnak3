@@ -1,5 +1,7 @@
 //! fnak3: the PS1 game, ported to Bevy and drawn with bevy_psx.
 
+mod car;
+mod carview;
 mod console;
 mod data;
 mod game;
@@ -25,6 +27,7 @@ use bevy_psx::prelude::*;
 use crate::console::Console;
 use crate::game::*;
 use crate::pads::Pads;
+use crate::settings::Settings;
 
 /// Seconds per tick: the PS1 version ran at 30 frames a second
 const TICK: f32 = 1.0 / 30.0;
@@ -33,6 +36,10 @@ const WINDOW: UVec2 = UVec2::new(960, 720);
 
 #[derive(Resource)]
 pub struct Running(pub Game);
+
+/// The settings as they are in the file
+#[derive(Resource)]
+struct Saved(Settings);
 
 #[derive(Resource, Default)]
 struct Clock {
@@ -51,12 +58,17 @@ struct Clock {
 struct Sounds {
     shot: Handle<AudioSource>,
     hurt: Handle<AudioSource>,
+    boom: Handle<AudioSource>,
+    crash: Handle<AudioSource>,
 }
 
 #[derive(Component)]
 struct Overlay(Handle<Image>);
 
 fn main() {
+    let settings = settings::path().map(|path| Settings::load(&path)).unwrap_or_default();
+    let mut game = Game::new(Arc::new(data::GameData::load()));
+    game.color = settings.color;
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -84,32 +96,26 @@ fn main() {
         })
         .add_plugins(PsxCameraPlugin)
         .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(Running(new_game()))
+        .insert_resource(Running(game))
         .init_resource::<Clock>()
         .init_resource::<Console>()
-        .init_resource::<Pads>()
-        .add_systems(Startup, (scene::setup, setup_overlay_and_sounds))
+        .insert_resource(Pads::new(settings.pads.clone()))
+        .insert_resource(Saved(settings))
+        .add_systems(Startup, (scene::setup, carview::setup, setup_overlay_and_sounds))
         .add_systems(PreUpdate, fit_resolution)
         .add_systems(
             Update,
             (
                 console::update,
                 run_game,
+                save_settings,
                 (scene::update_views, scene::update_world, scene::update_stage, draw_overlay),
+                (carview::update_cars, carview::update_fire, carview::update_engines),
                 fullscreen,
             )
                 .chain(),
         )
         .run();
-}
-
-/// A fresh game, with the options as they were last left
-fn new_game() -> Game {
-    let mut game = Game::new(Arc::new(data::GameData::load()));
-    if let Some(path) = settings::path() {
-        game.color = settings::load_color(&path);
-    }
-    game
 }
 
 fn overlay_image(size: UVec2) -> Image {
@@ -136,6 +142,8 @@ fn setup_overlay_and_sounds(
     commands.insert_resource(Sounds {
         shot: asset_server.load("sounds/shot.wav"),
         hurt: asset_server.load("sounds/hurt.wav"),
+        boom: asset_server.load("sounds/boom.wav"),
+        crash: asset_server.load("sounds/crash.wav"),
     });
 }
 
@@ -148,8 +156,9 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, conso
         (&[ArrowRight, KeyD], RIGHT),
         (&[Space], JUMP),
         (&[Escape, Backspace], BACK),
-        (&[ShiftLeft, ShiftRight], SQUARE),
-        (&[Tab], TRIANGLE),
+        (&[ShiftLeft, ShiftRight], RUN),
+        (&[Tab], ITEMS),
+        (&[KeyF], DOOR),
         (&[KeyE], USE),
         (&[ControlLeft, ControlRight], R2),
         (&[KeyQ], L1),
@@ -194,6 +203,7 @@ fn gamepad(pad: &Gamepad) -> (u32, u32) {
         (North, TRIANGLE),
         (RightTrigger2, R2),
         (LeftTrigger, L1),
+        (RightTrigger, R1),
         (Select, SELECT),
         (Start, START),
     ];
@@ -210,12 +220,35 @@ fn gamepad(pad: &Gamepad) -> (u32, u32) {
     (held, tapped)
 }
 
+/// What a gamepad is, the same by cable or wireless and in every run
+fn kind_of(pad: &Gamepad, name: Option<&Name>) -> String {
+    match (pad.vendor_id(), pad.product_id()) {
+        (Some(vendor), Some(product)) => format!("{vendor:04x}:{product:04x}"),
+        _ => name.map_or("gamepad".into(), |name| name.as_str().replace(['\n', '='], " ").trim().to_string()),
+    }
+}
+
+/// Write the settings down when one has changed
+fn save_settings(game: Res<Running>, mut pads: ResMut<Pads>, mut saved: ResMut<Saved>) {
+    let chosen = pads.bypass_change_detection().changes().unwrap_or_else(|| saved.0.pads.clone());
+    let now = Settings { color: game.0.color, pads: chosen };
+    if now == saved.0 {
+        return;
+    }
+    saved.0 = now;
+    if let Some(path) = settings::path() {
+        if let Err(error) = saved.0.save(&path) {
+            warn!("cannot save {}: {error}", path.display());
+        }
+    }
+}
+
 fn run_game(
     mut commands: Commands,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    gamepads: Query<(Entity, &Gamepad)>,
+    gamepads: Query<(Entity, &Gamepad, Option<&Name>)>,
     mut pads: ResMut<Pads>,
     sounds: Res<Sounds>,
     console: Res<Console>,
@@ -223,8 +256,9 @@ fn run_game(
     mut game: ResMut<Running>,
 ) {
     // The keyboard is player 1's, and the gamepads whose "pads" says
-    let mut now: Vec<_> = gamepads.iter().map(|(id, pad)| (id, gamepad(pad))).collect();
+    let mut now: Vec<_> = gamepads.iter().map(|(id, pad, _)| (id, gamepad(pad))).collect();
     now.sort_by_key(|n| n.0);
+    pads.connect(&now, |id| gamepads.get(id).map_or_else(|_| default(), |(_, pad, name)| kind_of(pad, name)));
     let buttons = pads.update(time.delta_secs(), &now, keyboard(&keys, &mouse, &console));
     let mut held = [0u32; 2];
     if let Some(buttons) = buttons {
@@ -239,11 +273,10 @@ fn run_game(
         clock.pad_last = Some(false);
     }
     let first = pads.of_player(0).and_then(|id| gamepads.get(id).ok());
-    if first.is_some_and(|(_, pad)| pad.get_just_pressed().next().is_some()) {
+    if first.is_some_and(|(_, pad, _)| pad.get_just_pressed().next().is_some()) {
         clock.pad_last = Some(true);
     }
 
-    let color = game.0.color;
     if buttons.is_some() {
         clock.owed = (clock.owed + time.delta_secs()).min(4.0 * TICK);
     } else {
@@ -259,16 +292,10 @@ fn run_game(
             let source = match sound {
                 Sound::Shot => &sounds.shot,
                 Sound::Hurt => &sounds.hurt,
+                Sound::Boom => &sounds.boom,
+                Sound::Crash => &sounds.crash,
             };
             commands.spawn((AudioPlayer::new(source.clone()), PlaybackSettings::DESPAWN));
-        }
-    }
-
-    if game.0.color != color {
-        if let Some(path) = settings::path() {
-            if let Err(error) = settings::save_color(&path, game.0.color) {
-                warn!("cannot save {}: {error}", path.display());
-            }
         }
     }
 
@@ -379,7 +406,7 @@ mod tests {
 
     #[test]
     fn sounds_decode() {
-        for name in ["shot.wav", "hurt.wav"] {
+        for name in ["shot.wav", "hurt.wav", "boom.wav", "crash.wav", "engine.wav"] {
             let bytes = std::fs::read(crate::load::asset_dir().join("sounds").join(name)).unwrap();
             let source = AudioSource { bytes: bytes.into() };
             assert!(source.decoder().count() > 2000, "{name}");

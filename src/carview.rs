@@ -1,0 +1,294 @@
+//! Draws the cars, their fire and explosions, and plays their engines.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    audio::Volume,
+    camera::visibility::RenderLayers,
+    image::ImageSamplerDescriptor,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use bevy_psx::prelude::*;
+
+use crate::car::{Car, BLAST_TIME, FUSE};
+use crate::data::{CarPart, Texture};
+use crate::game::{Game, State};
+use crate::scene::{glow, image, material, WORLD};
+use crate::Running;
+
+const PUFFS: usize = 60;
+const BLAST_PUFFS: usize = 16;
+
+/// What is drawn of each kind of car
+struct Look {
+    body: Vec<(Handle<Mesh>, usize)>,
+    wheels: Vec<(Handle<Mesh>, usize)>,
+    /// one for each texture, and the same burnt black
+    paint: [Vec<Handle<PsxMaterial>>; 2],
+}
+
+#[derive(Resource)]
+pub struct CarAssets {
+    looks: Vec<Look>,
+    fire: Handle<PsxMaterial>,
+    smoke: Handle<PsxMaterial>,
+    engine: Handle<AudioSource>,
+}
+
+/// A car's entity, by its number
+#[derive(Component)]
+pub struct CarBody(u32);
+
+#[derive(Component)]
+pub struct CarWheel(u32, usize);
+
+/// Which texture a part has
+#[derive(Component)]
+pub struct Painted(usize);
+
+/// A ball of fire or smoke
+#[derive(Component)]
+pub struct Puff(usize);
+
+#[derive(Component)]
+pub struct FireLight;
+
+#[derive(Component)]
+pub struct Engine(u32);
+
+fn mesh(part: &CarPart) -> Mesh {
+    let indices = part.tris.iter().flatten().map(|&i| i as u32).collect();
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, part.pos.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, part.uv.clone())
+        .with_inserted_indices(Indices::U32(indices));
+    mesh.compute_smooth_normals();
+    mesh
+}
+
+pub fn setup(
+    mut commands: Commands,
+    game: Res<Running>,
+    settings: Res<PsxSettings>,
+    asset_server: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<PsxMaterial>>,
+) {
+    let looks = game
+        .0
+        .data
+        .cars
+        .iter()
+        .map(|car| {
+            let textures: Vec<Handle<Image>> = car
+                .textures
+                .iter()
+                .map(|t| images.add(image(t, ImageSamplerDescriptor::nearest())))
+                .collect();
+            let paint = [128.0, 42.0].map(|light| {
+                let painted = textures.iter().map(|t| {
+                    let mut m = material(&settings, t.clone(), false, true);
+                    m.base.emissive = glow(light);
+                    materials.add(m)
+                });
+                painted.collect()
+            });
+            let mut all = |parts: &[CarPart]| parts.iter().map(|p| (meshes.add(mesh(p)), p.tex)).collect();
+            Look { body: all(&car.body), wheels: all(&car.wheels), paint }
+        })
+        .collect();
+
+    let mut plain = |colors: &[[u8; 4]; 3]| {
+        let texture = Texture { size: 3, rgba: colors.concat().repeat(3) };
+        let texture = images.add(image(&texture, ImageSamplerDescriptor::linear()));
+        materials.add(material(&settings, texture, false, false))
+    };
+    let fire = plain(&[[255, 225, 120, 255], [240, 120, 15, 255], [150, 35, 0, 255]]);
+    let smoke = plain(&[[34, 32, 32, 255], [24, 22, 22, 255], [14, 13, 13, 255]]);
+
+    let ball = meshes.add(Sphere::new(1.0).mesh().ico(1).expect("a small sphere"));
+    for i in 0..PUFFS {
+        commands.spawn((
+            Puff(i),
+            Mesh3d(ball.clone()),
+            MeshMaterial3d(fire.clone()),
+            Visibility::Hidden,
+            RenderLayers::layer(WORLD),
+        ));
+    }
+    commands.spawn((
+        FireLight,
+        PointLight {
+            color: Color::srgb(1.0, 0.6, 0.25),
+            intensity: 0.0,
+            range: 25.0,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::default(),
+        RenderLayers::layer(WORLD),
+    ));
+    commands.insert_resource(CarAssets {
+        looks,
+        fire,
+        smoke,
+        engine: asset_server.load("sounds/engine.wav"),
+    });
+}
+
+/// The cars in the world: new ones, those that have gone, and where they are
+pub fn update_cars(
+    mut commands: Commands,
+    game: Res<Running>,
+    assets: Res<CarAssets>,
+    mut bodies: Query<(Entity, &CarBody, &mut Transform, &Children), Without<CarWheel>>,
+    mut wheels: Query<(&CarWheel, &mut Transform), Without<CarBody>>,
+    mut parts: Query<(&Painted, &mut MeshMaterial3d<PsxMaterial>)>,
+) {
+    let game = &game.0;
+    let find = |id: u32| game.cars.iter().find(|car| car.id == id);
+    for (entity, body, mut transform, children) in &mut bodies {
+        let Some(car) = find(body.0) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        *transform = Transform::from_translation(car.origin()).with_rotation(car.rot);
+        let paint = &assets.looks[car.kind].paint[car.wreck as usize];
+        for &child in children {
+            if let Ok((painted, mut material)) = parts.get_mut(child) {
+                if material.0 != paint[painted.0] {
+                    material.0 = paint[painted.0].clone();
+                }
+            }
+        }
+    }
+    for (wheel, mut transform) in &mut wheels {
+        if let Some(car) = find(wheel.0) {
+            *transform = wheel_place(game, car, wheel.1);
+        }
+    }
+    for car in &game.cars {
+        if bodies.iter().any(|b| b.1 .0 == car.id) {
+            continue;
+        }
+        let look = &assets.looks[car.kind];
+        let part = |(mesh, tex): &(Handle<Mesh>, usize)| {
+            let paint = MeshMaterial3d(look.paint[car.wreck as usize][*tex].clone());
+            (Mesh3d(mesh.clone()), paint, Painted(*tex), RenderLayers::layer(WORLD))
+        };
+        let place = Transform::from_translation(car.origin()).with_rotation(car.rot);
+        commands.spawn((CarBody(car.id), place, Visibility::default())).with_children(|parent| {
+            for body in &look.body {
+                parent.spawn(part(body));
+            }
+            for (i, wheel) in look.wheels.iter().enumerate() {
+                parent.spawn((part(wheel), CarWheel(car.id, i), wheel_place(game, car, i)));
+            }
+        });
+    }
+}
+
+fn wheel_place(game: &Game, car: &Car, i: usize) -> Transform {
+    let wheel = &car.wheels[i];
+    let hub = game.data.cars[car.kind].hubs[i];
+    Transform::from_translation(hub + Vec3::Y * wheel.offset)
+        .with_rotation(Quat::from_rotation_y(wheel.turn) * Quat::from_rotation_x(wheel.roll))
+}
+
+/// A number from 0 to 1 that looks random, the same each time
+fn scatter(i: usize, salt: usize) -> f32 {
+    let n = (i * 127 + salt * 311 + 17) as f32;
+    (n.sin() * 43758.547).rem_euclid(1.0)
+}
+
+/// Every ball of fire and smoke now: where, how big, and whether it is smoke
+fn puffs(game: &Game) -> Vec<(Vec3, f32, bool)> {
+    let mut out = Vec::new();
+    for &(at, t) in &game.blasts {
+        for i in 0..BLAST_PUFFS {
+            let angle = scatter(i, 1) * std::f32::consts::TAU;
+            let rise = scatter(i, 2);
+            let way = Vec3::new(angle.cos(), 0.2 + rise * 1.3, angle.sin());
+            let burst = 1.0 - (-t * 5.0).exp();
+            let place = at + way * burst * (1.0 + 2.2 * scatter(i, 3)) + Vec3::Y * t * (0.6 + rise);
+            let size = (0.4 + burst * (0.6 + 0.7 * scatter(i, 4))) * (1.0 - t / BLAST_TIME).max(0.0).sqrt();
+            out.push((place, size, t > 0.35 + 0.6 * scatter(i, 5)));
+        }
+    }
+    // Flames from the bonnet: more and more before it blows, and on the wreck
+    for car in &game.cars {
+        let strength = if car.wreck { (1.0 - car.age / 12.0).max(0.0) } else { car.flipped / FUSE };
+        if strength <= 0.0 {
+            continue;
+        }
+        for i in 0..5 {
+            let t = (car.age * 1.3 + i as f32 / 5.0).fract();
+            let at = car.point(Vec3::new(scatter(i, 6) - 0.5, 0.3, 1.5 + 0.5 * scatter(i, 7)));
+            let place = at + Vec3::Y * (0.2 + t * 1.6);
+            out.push((place, 0.3 * strength * (1.0 - t * 0.6), t > 0.55));
+        }
+    }
+    out
+}
+
+pub fn update_fire(
+    game: Res<Running>,
+    assets: Res<CarAssets>,
+    mut balls: Query<(&Puff, &mut Transform, &mut Visibility, &mut MeshMaterial3d<PsxMaterial>)>,
+    mut lights: Query<(&mut Transform, &mut PointLight), (With<FireLight>, Without<Puff>)>,
+) {
+    let puffs = puffs(&game.0);
+    for (puff, mut transform, mut visibility, mut material) in &mut balls {
+        let Some(&(at, size, smoke)) = puffs.get(puff.0) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        visibility.set_if_neq(Visibility::Inherited);
+        *transform = Transform::from_translation(at).with_scale(Vec3::splat(size.max(0.01)));
+        let wanted = if smoke { &assets.smoke } else { &assets.fire };
+        if material.0 != *wanted {
+            material.0 = wanted.clone();
+        }
+    }
+    for (mut transform, mut light) in &mut lights {
+        let last = game.0.blasts.last();
+        light.intensity = last.map_or(0.0, |b| 1_500_000.0 * (1.0 - b.1 / 0.8).max(0.0));
+        if let Some(blast) = last {
+            transform.translation = blast.0 + Vec3::Y;
+        }
+    }
+}
+
+/// An engine's sound for each car that is being driven
+pub fn update_engines(
+    mut commands: Commands,
+    game: Res<Running>,
+    pads: Res<crate::pads::Pads>,
+    assets: Res<CarAssets>,
+    mut engines: Query<(Entity, &Engine, Option<&mut AudioSink>)>,
+) {
+    let game = &game.0;
+    let waiting = pads.menu().is_some() || (game.players[0].inventory && !game.players[1].active);
+    let running = |car: &&Car| game.state == State::Play && !waiting && !car.wreck && car.driver().is_some();
+    for (entity, engine, sink) in &mut engines {
+        match game.cars.iter().filter(running).find(|car| car.id == engine.0) {
+            None => commands.entity(entity).despawn(),
+            Some(car) => {
+                if let Some(mut sink) = sink {
+                    sink.set_speed(0.6 + 1.5 * car.revs);
+                    sink.set_volume(Volume::Linear(0.22 + 0.25 * car.revs));
+                }
+            }
+        }
+    }
+    for car in game.cars.iter().filter(running) {
+        if engines.iter().all(|e| e.1 .0 != car.id) {
+            commands.spawn((
+                Engine(car.id),
+                AudioPlayer::new(assets.engine.clone()),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(0.22)).with_speed(0.6),
+            ));
+        }
+    }
+}

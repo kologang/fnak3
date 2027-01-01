@@ -232,7 +232,7 @@ fn centred(c: &mut Canvas, y: i32, text: &str) {
     c.text(160 - text.len() as i32 * 4, y, text);
 }
 
-const CREDITS: [&str; 11] = [
+const CREDITS: [&str; 12] = [
     "MADE WITH BEVY",
     "",
     "AUTHOR - XAR",
@@ -242,6 +242,7 @@ const CREDITS: [&str; 11] = [
     "Player Models - Shazly",
     "DeathMatch Map - Elbolillo",
     "USP Gun - Iron Minecart2",
+    "Renault Car - korkskrew2000",
     "",
     "THANKS FOR PLAYING!",
 ];
@@ -268,7 +269,7 @@ fn menu(c: &mut Canvas, game: &Game, names: &Names) {
         }
         State::Credits => {
             for (i, line) in CREDITS.iter().enumerate() {
-                centred(c, 60 + i as i32 * 12, line);
+                centred(c, 48 + i as i32 * 12, line);
             }
             centred(c, 200, names.pick("O: BACK", "ESC: BACK"));
         }
@@ -347,6 +348,19 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     c.hearts(heart_y, p.hearts);
 
     let at_gate = game.can_open_gate(p);
+    let door = if let Some(car) = game.car_of(p) {
+        // (rolling is for whoever drives)
+        let over = car.up().y < 0.35 && car.driver() == Some(index);
+        over.then_some("LEFT/RIGHT: ROLL OVER")
+    } else {
+        let pad = index == 1 || names.pad;
+        game.can_enter(p).map(|_| if pad { "TRIANGLE: GET IN" } else { "F: GET IN" })
+    };
+    if let Some(text) = door {
+        (c.left, c.top) = (middle, bottom);
+        centred(c, if split { 85 } else { 168 }, text);
+    }
+    (c.left, c.top) = (0, bottom);
     // position in game units; Y is the height, upwards
     let (x, y, z) = (p.px, -p.py, p.pz);
     if split {
@@ -382,31 +396,45 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
 
     // Button legend, bottom right
     c.left = right;
+    let driving = p.car.is_some();
+    if driving && names.pad {
+        c.text(64, 200, "X:GAS SQUARE:BRAKE R1:HANDBRAKE");
+        c.text(80, 212, "D-PAD:STEER TRI:OUT L1:BEHIND");
+    } else if driving {
+        c.text(88, 200, "ARROWS:DRIVE SPACE:HANDBRAKE");
+        c.text(104, 212, "F:GET OUT  Q:LOOK BEHIND");
+    }
     if names.pad {
-        if p.noclip {
+        if driving {
+        } else if p.noclip {
             c.text(144, 200, "X:UP O:DOWN TRI:ITEMS");
         } else {
             c.text(176, 200, "X:JUMP TRI:ITEMS");
         }
-        if p.equipped && !p.noclip {
+        if p.equipped && !p.noclip && !driving {
             c.text(168, 188, "R2:AIM  R2+X:FIRE");
         }
-        c.text(104, 212, "D-PAD:WALK/TURN SQUARE:RUN");
+        if !driving {
+            c.text(104, 212, "D-PAD:WALK/TURN SQUARE:RUN");
+        }
         if game.may_cheat(index, index) {
             c.text(88, 224, "L1:CAM SEL:NOCLIP START:MENU");
         } else {
             c.text(112, 224, "L1:CAM SEL:HUD START:MENU");
         }
     } else {
-        if p.noclip {
+        if driving {
+        } else if p.noclip {
             c.text(80, 200, "SPACE:UP CTRL:DOWN  TAB:ITEMS");
         } else {
             c.text(144, 200, "SPACE:JUMP TAB:ITEMS");
         }
-        if p.equipped && !p.noclip {
+        if p.equipped && !p.noclip && !driving {
             c.text(136, 188, "CTRL:AIM  +CLICK:FIRE");
         }
-        c.text(120, 212, "ARROWS:MOVE  SHIFT:RUN");
+        if !driving {
+            c.text(120, 212, "ARROWS:MOVE  SHIFT:RUN");
+        }
         c.text(80, 224, "Q:CAM H:HUD ESC:MENU F11:FULL");
     }
     if at_gate {

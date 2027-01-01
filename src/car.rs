@@ -1,0 +1,1204 @@
+//! Cars, driven the way GTA San Andreas does it: a rigid body on four sprung
+//! wheels that grip up to a limit, with gears, a steering lock that closes with
+//! speed and a handbrake that lets the rear slide. They can be rolled back over as
+//! in GTA V, and explode once they have been upside down for a while.
+//!
+//! In metres and seconds, and Bevy's axes: y up. A car's own are x left, y up and
+//! z forwards. Everything is per kilogram, so a car's mass never comes up.
+
+use bevy::math::{Quat, Vec3};
+
+use crate::data::{CarModel, UNITS};
+use crate::game::*;
+
+pub const CAR_NAMES: [&str; 1] = ["renault"];
+pub const MAX_CARS: usize = 6;
+pub const SEATS: usize = 4;
+/// Seconds upside down until it explodes
+pub const FUSE: f32 = 3.0;
+const STEPS: usize = 4; // of the physics in a tick
+const TICK: f32 = DT as f32 / 60.0;
+const STEP: f32 = TICK / STEPS as f32;
+
+const GRAVITY: f32 = 15.0; // heavier than life, like San Andreas
+/// Middle of mass, from the model's middle
+const MASS_AT: Vec3 = Vec3::new(0.0, 0.0, 0.15);
+/// Resistance to turning about x (pitch), y (yaw) and z (roll)
+const TURN_MASS: Vec3 = Vec3::new(1.7, 1.6, 0.45);
+
+/// What San Andreas keeps in handling.cfg
+struct Handling {
+    /// fastest speed of each gear, and how hard it pulls there
+    gears: [(f32, f32); 4],
+    reverse: (f32, f32),
+    drag: f32,
+    brake: f32,
+    /// slowing down with no pedal pressed
+    coast: f32,
+    grip: f32,
+    /// how much of the grip is left once sliding
+    loss: f32,
+    /// of the rear wheels' grip with the handbrake on
+    handbrake: f32,
+    steering_lock: f32,
+    wheel_radius: f32,
+    /// how far springs are pressed at rest, and how much further they can go
+    sag: f32,
+    travel: f32,
+    damping: f32,
+}
+
+const RENAULT: Handling = Handling {
+    gears: [(11.0, 6.8), (20.0, 5.0), (31.0, 3.5), (44.0, 2.6)],
+    reverse: (9.0, 5.0),
+    drag: 0.0013,
+    brake: 11.0,
+    coast: 0.9,
+    grip: 0.85,
+    loss: 0.86,
+    handbrake: 0.14,
+    steering_lock: 0.61,
+    wheel_radius: 0.313,
+    sag: 0.12,
+    travel: 0.15,
+    damping: 2.3,
+};
+
+// The body, as a box, and the roof on top of it
+const SIDE: f32 = 0.8;
+const BACK: f32 = -2.15;
+const FRONT: f32 = 2.2;
+const BOTTOM: f32 = -0.1;
+const DECK: f32 = 0.5;
+const ROOF: f32 = 1.07;
+const ROOF_SIDE: f32 = 0.52;
+const ROOF_BACK: f32 = -0.75;
+const ROOF_FRONT: f32 = 0.56;
+
+/// How near one has to be to get in
+const REACH: f32 = 1.1;
+const DEADLY: f32 = 5.0; // metres from an explosion
+const HARMFUL: f32 = 9.0;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Controls {
+    /// 1 = forwards, -1 = brake, or backwards
+    pub pedal: f32,
+    /// 1 = right
+    pub steer: f32,
+    pub handbrake: bool,
+    /// in the air: 1 = nose down
+    pub lean: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Wheel {
+    /// how far the spring has let it drop (negative) or pushed it up
+    pub offset: f32,
+    pub roll: f32,
+    pub turn: f32,
+}
+
+#[derive(Clone)]
+pub struct Car {
+    pub id: u32,
+    pub kind: usize,
+    /// its middle of mass
+    pub pos: Vec3,
+    pub rot: Quat,
+    pub vel: Vec3,
+    /// turning, in radians a second about the world's axes
+    pub spin: Vec3,
+    /// the players in it: the driver's seat is the first
+    pub seats: [Option<usize>; SEATS],
+    pub wheels: [Wheel; 4],
+    pub controls: Controls,
+    pub wreck: bool,
+    /// seconds it has been upside down
+    pub flipped: f32,
+    /// seconds until it explodes from another's explosion
+    fuse: Option<f32>,
+    /// seconds since it was made or wrecked
+    pub age: f32,
+    /// how fast the engine turns, 0 to 1
+    pub revs: f32,
+    gear: usize,
+    throttle: f32,
+    steer: f32,
+    air_time: f32,
+    quiet: f32,
+}
+
+/// What is at a point
+enum Probe {
+    Free,
+    Ground(f32),
+    Wall,
+}
+
+impl Car {
+    fn new(id: u32, kind: usize, pos: Vec3, heading: f32) -> Car {
+        Car {
+            id,
+            kind,
+            pos,
+            rot: Quat::from_rotation_y(heading),
+            vel: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            seats: [None; SEATS],
+            wheels: [Wheel::default(); 4],
+            controls: Controls::default(),
+            wreck: false,
+            flipped: 0.0,
+            fuse: None,
+            age: 0.0,
+            revs: 0.0,
+            gear: 0,
+            throttle: 0.0,
+            steer: 0.0,
+            air_time: 0.0,
+            quiet: 0.0,
+        }
+    }
+
+    pub fn up(&self) -> Vec3 {
+        self.rot * Vec3::Y
+    }
+
+    pub fn forward(&self) -> Vec3 {
+        self.rot * Vec3::Z
+    }
+
+    /// Where the model's middle is
+    pub fn origin(&self) -> Vec3 {
+        self.point(Vec3::ZERO)
+    }
+
+    /// A point of the model, in the world
+    pub fn point(&self, local: Vec3) -> Vec3 {
+        self.pos + self.rot * (local - MASS_AT)
+    }
+
+    /// and the other way round
+    fn local(&self, point: Vec3) -> Vec3 {
+        self.rot.inverse() * (point - self.pos) + MASS_AT
+    }
+
+    pub fn driver(&self) -> Option<usize> {
+        self.seats[0]
+    }
+
+    /// Forwards speed
+    pub fn speed(&self) -> f32 {
+        self.vel.dot(self.forward())
+    }
+
+    fn velocity_at(&self, point: Vec3) -> Vec3 {
+        self.vel + self.spin.cross(point - self.pos)
+    }
+
+    /// "v" divided by the turning masses, which are along the car's own axes
+    fn ease(&self, v: Vec3) -> Vec3 {
+        self.rot * ((self.rot.inverse() * v) / TURN_MASS)
+    }
+
+    /// How much an impulse along "dir" at a point changes the speed there
+    fn give(&self, point: Vec3, dir: Vec3) -> f32 {
+        let r = point - self.pos;
+        1.0 + self.ease(r.cross(dir)).cross(r).dot(dir)
+    }
+
+    fn push(&mut self, point: Vec3, impulse: Vec3) {
+        self.vel += impulse;
+        self.spin += self.ease((point - self.pos).cross(impulse));
+    }
+
+    /// How far a point is outside the body, looking from above
+    fn distance(&self, point: Vec3) -> f32 {
+        let p = self.local(point);
+        let outside = Vec3::new(p.x.abs() - SIDE, 0.0, (BACK - p.z).max(p.z - FRONT));
+        outside.max(Vec3::ZERO).length()
+    }
+}
+
+/// The points of the body that bump into things
+fn body_points() -> impl Iterator<Item = Vec3> {
+    let along = (0..=11).map(|i| BACK + (FRONT - BACK) * i as f32 / 11.0);
+    let sides = along.flat_map(|z| [-SIDE, SIDE].map(|x| Vec3::new(x, 0.3, z)));
+    let ends = [-0.4, 0.0, 0.4].into_iter().flat_map(|x| [BACK, FRONT].map(|z| Vec3::new(x, 0.3, z)));
+    let corners = [-SIDE, SIDE].into_iter().flat_map(|x| {
+        [BACK, FRONT].into_iter().flat_map(move |z| [BOTTOM, DECK].map(|y| Vec3::new(x, y, z)))
+    });
+    let roof = [-ROOF_SIDE, ROOF_SIDE]
+        .into_iter()
+        .flat_map(|x| [ROOF_BACK, -0.1, ROOF_FRONT].map(|z| Vec3::new(x, ROOF, z)));
+    sides.chain(ends).chain(corners).chain(roof)
+}
+
+/// Towards "target" by at most "step"
+fn approach(value: f32, target: f32, step: f32) -> f32 {
+    value + (target - value).clamp(-step, step)
+}
+
+/// The game's units, for a point in metres
+fn in_units(p: Vec3) -> (i32, i32, i32) {
+    ((p.x * UNITS) as i32, (-p.y * UNITS) as i32, (-p.z * UNITS) as i32)
+}
+
+pub fn in_metres(x: i32, y: i32, z: i32) -> Vec3 {
+    Vec3::new(x as f32, -y as f32, -z as f32) / UNITS
+}
+
+/// The way something faces, as the game's angles have it
+fn yaw_of(forward: Vec3) -> i32 {
+    (((-forward.x).atan2(forward.z) * 4096.0 / std::f32::consts::TAU).round() as i32) & 4095
+}
+
+/* The world, for cars */
+
+impl Game {
+    /// The floor at a point's (x, z): the highest that is not above "highest", with
+    /// room for the point over it. None inside walls
+    fn car_floor(&self, p: Vec3, highest: f32) -> Option<f32> {
+        let (x, _, z) = in_units(p);
+        if self.in_gate(x, z) {
+            return None;
+        }
+        let level = self.data.map.height_unit as f32 / UNITS;
+        let floors = self.levels(self.column_at(x, z)?);
+        floors
+            .filter(|&(floor, top)| {
+                floor as f32 * level <= highest && (top == 127 || top as f32 * level > p.y)
+            })
+            .map(|(floor, _)| floor as f32 * level)
+            .last()
+    }
+
+    /// The same, without the steps between the squares of the grid
+    fn smooth_floor(&self, p: Vec3) -> Option<f32> {
+        let highest = p.y + 0.35;
+        let here = self.car_floor(p, highest)?;
+        let map = &self.data.map;
+        let cell = map.grid_cell_mm as f32 / 16.0 / UNITS;
+        let corner = in_metres(map.grid_x0, 0, map.grid_z0);
+        let (gx, gz) = ((p.x - corner.x) / cell - 0.5, (corner.z - p.z) / cell - 0.5);
+        let (tx, tz) = (gx - gx.floor(), gz - gz.floor());
+        let at = |dx: f32, dz: f32| {
+            let x = corner.x + (gx.floor() + dx + 0.5) * cell;
+            let z = corner.z - (gz.floor() + dz + 0.5) * cell;
+            let floor = self.car_floor(Vec3::new(x, p.y, z), highest);
+            floor.filter(|f| (f - here).abs() < 0.35).unwrap_or(here)
+        };
+        let near = at(0.0, 0.0) * (1.0 - tx) + at(1.0, 0.0) * tx;
+        let far = at(0.0, 1.0) * (1.0 - tx) + at(1.0, 1.0) * tx;
+        Some(near * (1.0 - tz) + far * tz)
+    }
+
+    /// Which way the floor there faces
+    fn floor_normal(&self, p: Vec3, here: f32) -> Vec3 {
+        let at = |x: f32, z: f32| self.smooth_floor(p + Vec3::new(x, 0.0, z)).unwrap_or(here);
+        let slope = |a: f32, b: f32| ((b - a) / 1.0).clamp(-0.8, 0.8);
+        Vec3::new(-slope(at(-0.5, 0.0), at(0.5, 0.0)), 1.0, -slope(at(0.0, -0.5), at(0.0, 0.5))).normalize()
+    }
+
+    fn probe(&self, p: Vec3, middle: Vec3) -> Probe {
+        // (even for a part that has sunk in a little)
+        match self.car_floor(p, (p.y + 0.35).max(middle.y - 0.5)) {
+            None => Probe::Wall,
+            Some(floor) if p.y < floor => Probe::Ground(floor),
+            Some(_) => Probe::Free,
+        }
+    }
+
+    /// Which way out of a wall it is: to where there is room, on the car's side
+    fn wall_normal(&self, p: Vec3, middle: Vec3) -> Vec3 {
+        let inwards = ((middle - p) * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::X);
+        let mut normal = Vec3::ZERO;
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                let to = Vec3::new(dx as f32, 0.0, dz as f32) * 0.4;
+                if to != Vec3::ZERO && !matches!(self.probe(p + to, middle), Probe::Wall) {
+                    normal += to / to.length_squared();
+                }
+            }
+        }
+        let normal = normal.normalize_or(inwards);
+        if normal.dot(inwards) > 0.15 {
+            normal
+        } else {
+            inwards
+        }
+    }
+
+    /* Driving */
+
+    /// One small step for one car. Gives how hard it hit something
+    fn step_car(&self, car: &mut Car, model: &CarModel) -> f32 {
+        let h = &RENAULT;
+        car.vel.y -= GRAVITY * STEP;
+        let (up, forward) = (car.up(), car.forward());
+        let speed = car.vel.dot(forward);
+        let c = car.controls;
+
+        // The engine: the pedal takes a moment, and each gear pulls less
+        car.throttle = approach(car.throttle, c.pedal, STEP * 5.0);
+        let pedal = if c.pedal == 0.0 { 0.0 } else { car.throttle };
+        let braking = (pedal < 0.0 && speed > 0.5) || (pedal > 0.0 && speed < -0.5);
+        while car.gear + 1 < h.gears.len() && speed > h.gears[car.gear].0 {
+            car.gear += 1;
+        }
+        while car.gear > 0 && speed < h.gears[car.gear - 1].0 * 0.8 {
+            car.gear -= 1;
+        }
+        let (top, pull) = if pedal < 0.0 { h.reverse } else { h.gears[car.gear] };
+        let drive = if braking || speed.abs() > top { 0.0 } else { pedal * pull };
+        let revs = if car.driver().is_none() { 0.0 } else { 0.15 + 0.85 * (speed.abs() / top).min(1.0) };
+        car.revs = approach(car.revs, revs, STEP * 3.0);
+        let mut brake = if braking { h.brake * pedal.abs() } else { 0.0 };
+        if pedal == 0.0 {
+            brake = if car.driver().is_none() && speed.abs() < 3.0 { 4.0 } else { h.coast };
+        }
+
+        // At speed the wheel turns only as far as the tyres can follow, and
+        // further into a slide
+        let rate = if c.steer == 0.0 || c.steer * car.steer < 0.0 { 6.0 } else { 3.5 };
+        car.steer = approach(car.steer, c.steer, STEP * rate);
+        let base = model.hubs[0].z - model.hubs[2].z;
+        let axle = car.point(Vec3::new(0.0, 0.0, model.hubs[2].z));
+        let sideways = car.velocity_at(axle).dot(car.rot * Vec3::X);
+        let slide = if speed > 4.0 { (sideways / speed).atan().abs() } else { 0.0 };
+        let needed = (base * h.grip * GRAVITY * 1.1 / (speed * speed).max(0.1)).atan() + 0.03 + slide;
+        // (and the handbrake is for throwing it into one)
+        let needed = if c.handbrake { needed + 0.3 } else { needed };
+        let turn = -car.steer * needed.min(h.steering_lock);
+
+        // The wheels
+        let spring = GRAVITY / 4.0 / h.sag;
+        let mut grounded = 0;
+        for i in 0..4 {
+            let front = i < 2;
+            let highest = car.point(model.hubs[i] + Vec3::Y * h.travel);
+            let wheel = &mut car.wheels[i];
+            wheel.turn = if front { turn } else { 0.0 };
+            let floor = self.smooth_floor(highest).filter(|_| up.y > 0.35);
+            let length = floor.map(|floor| (highest.y - floor) / up.y - h.wheel_radius);
+            let pressed = length.map_or(0.0, |length| h.sag + h.travel - length);
+            wheel.offset = pressed.clamp(0.0, h.sag + h.travel) - h.sag;
+            if pressed <= 0.0 || car.wreck {
+                wheel.roll += car.throttle * STEP * 20.0 * front as i32 as f32;
+                continue;
+            }
+            grounded += 1;
+            let contact = highest - up * (length.unwrap() + h.wheel_radius);
+            let normal = self.floor_normal(highest, floor.unwrap());
+
+            let closing = -car.velocity_at(contact).dot(up);
+            let stop = (pressed - h.sag - h.travel).max(0.0) * spring * 3.0;
+            let load = (pressed * spring + stop + closing * h.damping).clamp(0.0, GRAVITY * 1.5);
+            car.push(contact, normal * load * STEP);
+
+            // The tyre stops what sideways motion it can. (Held higher than the road,
+            // or the body would lean far too much)
+            let at = contact + up * 0.2;
+            let wheel_dir = car.rot * Quat::from_rotation_y(car.wheels[i].turn) * Vec3::Z;
+            let along = (wheel_dir - normal * wheel_dir.dot(normal)).normalize_or(forward);
+            let across = normal.cross(along);
+            let moving = car.velocity_at(at);
+            let locked = c.handbrake && !front;
+            let mut limit = h.grip * load * STEP;
+            let mut side = -moving.dot(across) / car.give(at, across);
+            let stopping = -moving.dot(along) / car.give(at, along);
+            let mut long;
+            if locked {
+                side = side.clamp(-limit * h.handbrake, limit * h.handbrake);
+                long = stopping.clamp(-limit * 0.4, limit * 0.4);
+            } else {
+                // (the brakes are stronger in front)
+                let most = brake * STEP * if front { 0.3 } else { 0.2 };
+                long = stopping.clamp(-most, most);
+                if front {
+                    long += drive * STEP / 2.0;
+                }
+            }
+            let wanted = side.hypot(long);
+            if wanted > limit {
+                limit *= h.loss;
+                side *= limit / wanted;
+                long *= limit / wanted;
+            }
+            car.push(at, across * side + along * long);
+            if !locked {
+                car.wheels[i].roll += moving.dot(along) / h.wheel_radius * STEP;
+            }
+        }
+
+        car.vel -= car.vel * car.vel.length() * h.drag * STEP;
+        car.spin *= 1.0 - 0.4 * STEP;
+
+        // The body
+        let (mut hardest, mut touching) = (0.0f32, false);
+        let (mut lift, mut out, mut walls) = (0.0f32, Vec3::ZERO, 0.0f32);
+        for local in body_points() {
+            let p = car.point(local);
+            let (normal, rub) = match self.probe(p, car.pos) {
+                Probe::Free => continue,
+                Probe::Ground(floor) => {
+                    lift = lift.max(floor - p.y);
+                    (self.floor_normal(p, floor), 0.5)
+                }
+                Probe::Wall => {
+                    let normal = self.wall_normal(p, car.pos);
+                    out += normal;
+                    walls += 1.0;
+                    (normal, 0.25)
+                }
+            };
+            touching = true;
+            let v = car.velocity_at(p);
+            let into = -v.dot(normal);
+            if into <= 0.0 {
+                continue;
+            }
+            let bounce = if into > 2.0 { 0.25 } else { 0.0 };
+            let hit = (1.0 + bounce) * into / car.give(p, normal);
+            hardest = hardest.max(into);
+            car.push(p, normal * hit);
+            let v = car.velocity_at(p);
+            let sliding = v - normal * v.dot(normal);
+            let fast = sliding.length();
+            if fast > 1e-3 {
+                let dir = sliding / fast;
+                car.push(p, -dir * (fast / car.give(p, dir)).min(hit * rub));
+            }
+        }
+        car.pos.y += lift * 0.3;
+        if walls > 0.0 {
+            car.pos += out.normalize_or_zero() * 0.03;
+        }
+
+        // Rolling over, as in GTA V: the steering rocks a car that is not on its wheels
+        car.air_time = if grounded == 0 { car.air_time + STEP } else { 0.0 };
+        if !car.wreck && car.driver().is_some() && (grounded == 0 || up.y < 0.35) {
+            let strength = if touching { 34.0 } else { 7.0 };
+            let rolling = car.spin.dot(forward);
+            if c.steer != 0.0 && rolling * c.steer.signum() < 3.5 {
+                car.spin += forward * c.steer * strength * STEP;
+            }
+            let left = car.rot * Vec3::X;
+            if c.lean != 0.0 && car.air_time > 0.25 && car.spin.dot(left) * c.lean.signum() < 2.5 {
+                car.spin += left * c.lean * 5.0 * STEP;
+            }
+        }
+
+        car.pos += car.vel * STEP;
+        car.rot = (Quat::from_scaled_axis(car.spin * STEP) * car.rot).normalize();
+        hardest
+    }
+
+    /// Keep one car's points out of another
+    fn bump_cars(a: &mut Car, b: &mut Car) -> f32 {
+        let mut hardest = 0.0f32;
+        if a.pos.distance(b.pos) > 5.0 {
+            return hardest;
+        }
+        for local in body_points() {
+            let p = a.point(local);
+            let q = b.local(p);
+            let over_cabin = q.z > ROOF_BACK - 0.5 && q.z < ROOF_FRONT + 0.5;
+            let top = if over_cabin { ROOF } else { DECK };
+            // how deep it is, from each side
+            let (x, z) = (SIDE - q.x.abs(), (q.z - BACK).min(FRONT - q.z));
+            let y = (top - q.y).min(q.y - BOTTOM);
+            if x <= 0.0 || y <= 0.0 || z <= 0.0 {
+                continue;
+            }
+            let (depth, way) = if y < x && y < z {
+                (y, Vec3::Y * if top - q.y < q.y - BOTTOM { 1.0 } else { -1.0 })
+            } else if x < z {
+                (x, Vec3::X * q.x.signum())
+            } else {
+                (z, Vec3::Z * if q.z - BACK < FRONT - q.z { -1.0 } else { 1.0 })
+            };
+            let normal = b.rot * way;
+            a.pos += normal * depth * 0.1;
+            b.pos -= normal * depth * 0.1;
+            let into = -(a.velocity_at(p) - b.velocity_at(p)).dot(normal);
+            if into > 0.0 {
+                let hit = 1.2 * into / (a.give(p, normal) + b.give(p, normal));
+                a.push(p, normal * hit);
+                b.push(p, -normal * hit);
+                hardest = hardest.max(into);
+            }
+        }
+        hardest
+    }
+
+    /// Move all cars on by a tick, and what comes of it
+    pub fn update_cars(&mut self) {
+        for blast in &mut self.blasts {
+            blast.1 += TICK;
+        }
+        self.blasts.retain(|b| b.1 < BLAST_TIME);
+
+        let data = self.data.clone();
+        let mut cars = std::mem::take(&mut self.cars);
+        for car in &mut cars {
+            car.controls = match car.driver() {
+                Some(i) if !car.wreck => self.players[i].controls(),
+                _ => Controls::default(),
+            };
+        }
+        let mut hits = vec![0.0f32; cars.len()];
+        for _ in 0..STEPS {
+            for (car, hit) in cars.iter_mut().zip(&mut hits) {
+                *hit = hit.max(self.step_car(car, &data.cars[car.kind]));
+            }
+            for i in 1..cars.len() {
+                let (before, rest) = cars.split_at_mut(i);
+                for (j, other) in before.iter_mut().enumerate() {
+                    let hit = Self::bump_cars(&mut rest[0], other).max(Self::bump_cars(other, &mut rest[0]));
+                    hits[i] = hits[i].max(hit);
+                    hits[j] = hits[j].max(hit);
+                }
+            }
+        }
+        let mut exploding = Vec::new();
+        for (car, hit) in cars.iter_mut().zip(hits) {
+            car.age += TICK;
+            car.quiet -= TICK;
+            if hit > 3.5 && car.quiet <= 0.0 {
+                car.quiet = 0.4;
+                self.sounds.push(Sound::Crash);
+            }
+            if car.wreck {
+                continue;
+            }
+            car.flipped = if car.up().y < -0.3 { car.flipped + TICK } else { 0.0 };
+            if let Some(fuse) = &mut car.fuse {
+                *fuse -= TICK;
+            }
+            if car.flipped >= FUSE || car.fuse.is_some_and(|fuse| fuse <= 0.0) {
+                exploding.push(car.id);
+            }
+        }
+        self.cars = cars;
+
+        for id in exploding {
+            self.explode(id);
+        }
+        for i in 0..2 {
+            self.carry(i);
+            self.bump_player(i);
+        }
+    }
+
+    /// Blow a car up, with everybody in it and around it
+    fn explode(&mut self, id: u32) {
+        let Some(at) = self.car_index(id) else { return };
+        let middle = self.cars[at].pos;
+        let riders = self.cars[at].seats;
+        self.sounds.push(Sound::Boom);
+        self.blasts.push((middle, 0.0));
+        let car = &mut self.cars[at];
+        car.wreck = true;
+        car.age = 0.0;
+        car.flipped = 0.0;
+        car.revs = 0.0;
+        car.vel += Vec3::Y * 6.5;
+        car.spin += car.rot * Vec3::new(1.2, 0.5, 2.0);
+        for (i, other) in self.cars.iter_mut().enumerate() {
+            let away = other.pos - middle;
+            if i != at && !other.wreck && away.length() < DEADLY + 1.0 {
+                other.fuse.get_or_insert(0.5);
+                other.vel += away.normalize_or(Vec3::Y) * 3.0 + Vec3::Y * 2.0;
+            }
+        }
+
+        // Once somebody has won, nobody else dies
+        let over = self.round_time.is_some();
+        let from = in_units(middle);
+        for i in 0..2 {
+            let inside = riders.contains(&Some(i));
+            if !self.players[i].is_playing() || self.players[i].hearts <= 0 {
+                continue;
+            }
+            let p = &self.players[i];
+            let distance = in_metres(p.px, p.py, p.pz).distance(middle);
+            if inside {
+                self.leave_car(i, true);
+            }
+            if over {
+                continue;
+            }
+            if inside || distance < DEADLY {
+                self.hurt(i, MAX_HEARTS, (from.0, from.2));
+            } else if distance < HARMFUL {
+                self.hurt(i, 2, (from.0, from.2));
+            }
+        }
+    }
+
+    /* People and cars */
+
+    pub fn car_index(&self, id: u32) -> Option<usize> {
+        self.cars.iter().position(|car| car.id == id)
+    }
+
+    /// The car a player is in
+    pub fn car_of(&self, p: &Player) -> Option<&Car> {
+        p.car.and_then(|id| self.car_index(id)).map(|i| &self.cars[i])
+    }
+
+    /// The nearest car within reach of somebody on foot, wrecks aside
+    fn car_by(&self, p: &Player) -> Option<&Car> {
+        if p.car.is_some() || p.noclip || p.hearts <= 0 {
+            return None;
+        }
+        let at = in_metres(p.px, p.py, p.pz) + Vec3::Y * 0.5;
+        self.cars
+            .iter()
+            .filter(|car| !car.wreck && (car.pos.y - at.y).abs() < 1.5)
+            .map(|car| (car.distance(at), car))
+            .filter(|(distance, _)| *distance < REACH)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, car)| car)
+    }
+
+    /// In a car or next to one, where a gamepad's Triangle is for its doors
+    pub fn at_car(&self, p: &Player) -> bool {
+        p.car.is_some() || self.car_by(p).is_some()
+    }
+
+    /// The car a player could get into now, if it is the right way up and slow enough
+    pub fn can_enter(&self, p: &Player) -> Option<&Car> {
+        self.car_by(p).filter(|car| {
+            p.on_feet() && car.up().y > 0.2 && car.vel.length() < 5.0 && car.seats.contains(&None)
+        })
+    }
+
+    /// Get in or out. The first in drives, and others are passengers
+    pub fn use_car(&mut self, index: usize) {
+        if self.players[index].car.is_some() {
+            self.leave_car(index, false);
+        } else if let Some(id) = self.can_enter(&self.players[index]).map(|car| car.id) {
+            let at = self.car_index(id).unwrap();
+            let seats = &mut self.cars[at].seats;
+            let free = seats.iter().position(|s| s.is_none()).unwrap();
+            seats[free] = Some(index);
+            self.players[index].sit(id);
+            self.carry(index);
+        }
+    }
+
+    /// Take a player out of their seat, leaving them where they are
+    pub fn unseat(&mut self, index: usize) {
+        self.players[index].car = None;
+        for seat in self.cars.iter_mut().flat_map(|car| &mut car.seats) {
+            if *seat == Some(index) {
+                *seat = None;
+            }
+        }
+    }
+
+    /// Put a player next to their car, on their own side if there is room there.
+    /// Unless they have to get out, they stay in when there is none at all
+    pub fn leave_car(&mut self, index: usize, must: bool) {
+        let Some(car) = self.car_of(&self.players[index]) else { return };
+        let driver = car.driver() == Some(index);
+        let level = self.data.map.height_unit as f32 / UNITS;
+        let base = ((car.pos.y - 0.3) / level).round() as i32;
+        let ahead = (car.forward() * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::Z);
+        let left = Vec3::Y.cross(ahead);
+        let side = if driver { 1.0 } else { -1.0 };
+        let gap = SIDE + 0.45;
+        let spots = [
+            left * gap * side,
+            left * gap * side - ahead * 1.2,
+            -left * gap * side,
+            -left * gap * side - ahead * 1.2,
+            ahead * (BACK - 0.5),
+            ahead * (FRONT + 0.5),
+        ];
+        let spot = spots.into_iter().find_map(|to| {
+            let (x, _, z) = in_units(car.pos + to);
+            let clear = self.cars.iter().all(|c| c.distance(car.pos + to) > 0.2);
+            (clear && self.can_step(x, z, base)).then(|| (x, z, self.floor_from(x, z, base)))
+        });
+        if let Some(spot) = spot {
+            self.unseat(index);
+            self.stand(index, spot);
+        } else if must {
+            let (x, _, z) = in_units(car.pos);
+            let floor = self.floor_from(x, z, base);
+            self.unseat(index);
+            if self.can_step(x, z, base) {
+                self.stand(index, (x, z, floor));
+            } else {
+                let safe = self.players[index].safe;
+                self.stand(index, safe);
+            }
+        }
+    }
+
+    /// Keep somebody in a car where the car is, with the camera behind it
+    fn carry(&mut self, index: usize) {
+        let Some(car) = self.car_of(&self.players[index]) else { return };
+        let mut p = self.players[index].clone();
+        let (x, y, z) = in_units(car.pos - Vec3::Y * 0.3);
+        (p.px, p.py, p.pz) = (x, y, z);
+        let floor = self.floor_from(x, z, (-y).div_euclid(self.data.map.height_unit));
+        if self.can_step(x, z, p.height) && floor != BLOCKED {
+            p.height = floor;
+            p.safe = (x, z, floor);
+        }
+        let ahead = car.forward() * Vec3::new(1.0, 0.0, 1.0);
+        let drift = car.vel * Vec3::new(1.0, 0.0, 1.0);
+        let fast = drift.length();
+        let mut look = p.cam_goal;
+        if ahead.length() > 0.3 {
+            p.yaw = yaw_of(ahead);
+            // (half towards where it is really going, in a slide)
+            let slide = if car.speed() > 4.0 { drift / fast } else { ahead.normalize() };
+            look = yaw_of(ahead.normalize() + slide * 0.6);
+        }
+        p.cam_goal = look;
+        self.chase_camera(&mut p, fast);
+        self.players[index] = p;
+    }
+
+    /// Cars push people on foot out of the way, and hurt them at speed
+    fn bump_player(&mut self, index: usize) {
+        let p = &mut self.players[index];
+        p.safe_time = (p.safe_time - DT).max(0);
+        if !p.is_playing() || p.hearts <= 0 || p.noclip || p.car.is_some() {
+            return;
+        }
+        for i in 0..self.cars.len() {
+            let p = &self.players[index];
+            let car = &self.cars[i];
+            let at = in_metres(p.px, p.py, p.pz) + Vec3::Y * 0.5;
+            let q = car.local(at);
+            let margin = 0.25;
+            let (x, z) = (SIDE + margin - q.x.abs(), (q.z - BACK).min(FRONT - q.z) + margin);
+            if x <= 0.0 || z <= 0.0 || q.y < BOTTOM - 0.7 || q.y > ROOF + 0.3 {
+                continue;
+            }
+            let sideways = car.rot * Vec3::X * q.x.signum() * x;
+            let endways = car.rot * Vec3::Z * if q.z > 0.0 { z } else { -z };
+            let ways = if x < z { [sideways, endways] } else { [endways, sideways] };
+            let hit = car.velocity_at(at).dot(ways[0].normalize_or_zero());
+            let (from, height) = (in_units(car.pos), p.height);
+            for way in ways {
+                let (x, _, z) = in_units(at + way);
+                if self.can_step(x, z, height) {
+                    let floor = self.floor_from(x, z, height);
+                    self.players[index].move_to(x, z, floor);
+                    break;
+                }
+            }
+            if hit > 5.0 && self.players[index].safe_time == 0 && self.round_time.is_none() {
+                self.players[index].safe_time = 45;
+                self.hurt(index, if hit > 13.0 { MAX_HEARTS } else { 2 }, (from.0, from.2));
+                return;
+            }
+        }
+    }
+
+    /// Put a new car in front of a player, or wherever there is room around them
+    pub fn spawn_car(&mut self, index: usize, kind: usize) -> Result<(), String> {
+        let p = &self.players[index];
+        let middle = in_metres(p.px, 0, p.pz);
+        let level = self.data.map.height_unit as f32 / UNITS;
+        let floor = p.height as f32 * level;
+        let facing = -(p.yaw as f32) * std::f32::consts::TAU / 4096.0;
+        let model = &self.data.cars[kind];
+        let stand = RENAULT.wheel_radius - model.hubs[0].y + MASS_AT.y;
+        let mut place = None;
+        'search: for distance in [3.5, 4.5, 6.0, 8.0] {
+            for turn in [0.0, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4, 3.1] {
+                let way = Quat::from_rotation_y(facing + turn) * Vec3::Z;
+                for heading in [1.57, 0.0] {
+                    let heading = facing + turn + heading;
+                    let at = middle + way * distance;
+                    let Some(ground) = self.car_floor(at.with_y(floor + 0.3), floor + 0.6) else { continue };
+                    let car = Car::new(0, kind, at.with_y(ground + stand + 0.03), heading);
+                    let free = body_points().all(|q| {
+                        let q = car.point(q);
+                        matches!(self.probe(q, car.pos), Probe::Free)
+                            && self.car_floor(q, ground + 0.4).is_some_and(|f| (f - ground).abs() < 0.4)
+                    });
+                    let alone = self.cars.iter().all(|c| c.pos.distance(car.pos) > 4.7)
+                        && self
+                            .players
+                            .iter()
+                            .all(|p| !p.is_playing() || car.distance(in_metres(p.px, p.py, p.pz)) > 0.4);
+                    if free && alone {
+                        place = Some(car);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let mut car = place.ok_or("No room for a car here")?;
+        if self.cars.len() >= MAX_CARS {
+            // the oldest empty one makes way
+            let old = self.cars.iter().position(|c| c.seats == [None; SEATS]).ok_or("Too many cars")?;
+            self.cars.remove(old);
+        }
+        self.next_car += 1;
+        car.id = self.next_car;
+        self.cars.push(car);
+        Ok(())
+    }
+
+    /// Whether the gate should open by itself for somebody driving up to it, and
+    /// whether a car is in its way
+    pub fn cars_at_gate(&self) -> (bool, bool) {
+        let m = &self.data.map;
+        let near = |car: &&Car, reach: i32| {
+            let (x, _, z) = in_units(car.pos);
+            x > m.gate_x0 - reach
+                && x < m.gate_x1 + reach
+                && z > m.gate_z0 - reach / 2
+                && z < m.gate_z1 + reach / 2
+        };
+        let driven = self.cars.iter().filter(|c| c.driver().is_some() && !c.wreck);
+        (driven.clone().any(|c| near(&c, 1400)), self.cars.iter().any(|c| near(&c, 620)))
+    }
+}
+
+/// Seconds an explosion lasts
+pub const BLAST_TIME: f32 = 2.4;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::GameData;
+
+    const LANE_X: i32 = -18000;
+
+    fn hold(g: &mut Game, ticks: i32, held: [u32; 2]) {
+        for _ in 0..ticks {
+            g.tick(held);
+        }
+    }
+
+    fn press(g: &mut Game, pad: usize, buttons: u32) {
+        let mut held = [0; 2];
+        held[pad] = buttons;
+        g.tick(held);
+        g.tick([0; 2]);
+    }
+
+    /// Player 1 on foot, next to a car on the open ground in the north
+    fn beside_a_car() -> Game {
+        let mut g = Game::new(GameData::shared());
+        press(&mut g, 0, CROSS);
+        press(&mut g, 0, CROSS);
+        // the widest lane without trees: one grid square is 92 units
+        let clear = |z: i32, half: i32| {
+            let ahead = LANE_X - 1200..LANE_X + 17000;
+            let across = move || (-half..=half).step_by(60);
+            ahead.step_by(80).all(|x| {
+                let side = if x < LANE_X + 9000 { half } else { 500 };
+                across().all(|dz| dz.abs() > side || g.floor_from(x, z + dz, 0) == 0)
+            })
+        };
+        let widest = [3000, 2400, 1800, 1400].into_iter();
+        let lane = widest.flat_map(|half| (-16000..-4500).step_by(100).map(move |z| (z, half)));
+        let (lane, _) = lane.into_iter().find(|&(z, half)| clear(z, half)).expect("a clear lane");
+        g.stand(0, (LANE_X, lane, 0));
+        g.spawn_car(0, 0).unwrap();
+        assert!(g.can_enter(&g.players[0]).is_none(), "too far away");
+        // facing along the field
+        let car = &mut g.cars[0];
+        car.rot = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let at = car.point(Vec3::new(SIDE + 0.5, 0.0, 0.0));
+        let (x, _, z) = in_units(at);
+        g.stand(0, (x, z, 0));
+        hold(&mut g, 20, [0; 2]);
+        g
+    }
+
+    fn driving() -> Game {
+        let mut g = beside_a_car();
+        press(&mut g, 0, DOOR);
+        assert_eq!(g.cars[0].driver(), Some(0));
+        g
+    }
+
+    /// Player 2 too, on foot by the car
+    fn with_player_2(g: &mut Game) {
+        press(g, 1, START);
+        press(g, 1, CROSS);
+        let (x, _, z) = in_units(g.cars[0].point(Vec3::new(-SIDE - 0.5, 0.0, 0.0)));
+        g.stand(1, (x, z, 0));
+    }
+
+    fn turn_over(g: &mut Game) {
+        let car = &mut g.cars[0];
+        car.rot = Quat::from_rotation_z(std::f32::consts::PI);
+        car.pos.y = 1.2;
+    }
+
+    #[test]
+    fn rests_on_its_wheels() {
+        let mut g = beside_a_car();
+        let before = g.cars[0].pos;
+        hold(&mut g, 90, [0; 2]);
+        let car = &g.cars[0];
+        assert!(car.pos.distance(before) < 0.02, "crept {before} {}", car.pos);
+        assert!(car.up().y > 0.999 && car.vel.length() < 0.05);
+        for (wheel, hub) in car.wheels.iter().zip(&g.data.cars[0].hubs) {
+            let bottom = car.point(*hub + Vec3::Y * (wheel.offset - RENAULT.wheel_radius)).y;
+            assert!(bottom.abs() < 0.03, "a wheel is {bottom} off the ground");
+        }
+    }
+
+    #[test]
+    fn speeds_up_brakes_and_reverses() {
+        let mut g = driving();
+        let mut speeds = Vec::new();
+        for _ in 0..6 {
+            hold(&mut g, 30, [UP, 0]);
+            speeds.push(g.cars[0].speed());
+        }
+        println!("speeds each second {speeds:?}");
+        assert!((4.0..8.0).contains(&speeds[0]) && (18.0..30.0).contains(&speeds[5]), "{speeds:?}");
+        assert!(speeds.windows(2).all(|s| s[1] > s[0]) && g.cars[0].gear >= 2);
+        let (before, mut ticks) = (g.cars[0].speed(), 0);
+        while g.cars[0].speed() > 0.5 && ticks < 200 {
+            g.tick([DOWN, 0]);
+            ticks += 1;
+        }
+        println!("from {before} to rest in {ticks} ticks");
+        assert!((45..110).contains(&ticks), "{ticks}");
+        hold(&mut g, 60, [DOWN, 0]);
+        assert!((-9.5..-4.0).contains(&g.cars[0].speed()), "{}", g.cars[0].speed());
+        // and it rolls to a stop by itself
+        hold(&mut g, 300, [0; 2]);
+        assert!(g.cars[0].speed().abs() < 0.3, "{}", g.cars[0].speed());
+    }
+
+    #[test]
+    fn steers_without_falling_over() {
+        for (button, way) in [(RIGHT, -1.0), (LEFT, 1.0)] {
+            let mut g = driving();
+            hold(&mut g, 75, [UP, 0]);
+            let before = g.cars[0].forward();
+            let mut level = 1.0f32;
+            for _ in 0..25 {
+                g.tick([UP | button, 0]);
+                level = level.min(g.cars[0].up().y);
+            }
+            let turned = before.cross(g.cars[0].forward()).y.asin() * way;
+            println!("turned {turned} in 25 ticks, up {level}, speed {}", g.cars[0].vel.length());
+            assert!(turned > 0.3 && level > 0.97, "{turned} {level}");
+        }
+    }
+
+    #[test]
+    fn the_handbrake_slides_the_rear() {
+        let slide = |buttons: u32| {
+            let mut g = driving();
+            hold(&mut g, 75, [UP, 0]);
+            let mut most = 0.0f32;
+            for _ in 0..25 {
+                g.tick([RIGHT | buttons, 0]);
+                let car = &g.cars[0];
+                most = most.max((car.vel.dot(car.rot * Vec3::X) / car.vel.length().max(1.0)).abs());
+            }
+            most
+        };
+        let (with, without) = (slide(JUMP), slide(0));
+        println!("sideways {with} with the handbrake, {without} without");
+        assert!(with > 0.3 && with > 2.0 * without, "{with} {without}");
+    }
+
+    #[test]
+    fn walls_stop_it() {
+        // straight at the edge of the map
+        let mut g = driving();
+        let edge = g.data.map.grid_x0 as f32 / UNITS;
+        g.cars[0].rot = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        let mut crash = false;
+        for _ in 0..240 {
+            g.tick([UP, 0]);
+            crash |= g.sounds.contains(&Sound::Crash);
+        }
+        let car = &g.cars[0];
+        assert!(crash && car.pos.x > edge && car.pos.y.abs() < 1.5, "{} {edge}", car.pos);
+    }
+
+    #[test]
+    fn rolls_back_over() {
+        for button in [LEFT, RIGHT] {
+            let mut g = driving();
+            turn_over(&mut g);
+            hold(&mut g, 10, [0; 2]);
+            assert!(g.cars[0].up().y < -0.8);
+            let mut ticks = 0;
+            while g.cars[0].up().y < 0.9 && ticks < 80 {
+                g.tick([button, 0]);
+                ticks += 1;
+            }
+            println!("righted in {ticks} ticks");
+            assert!(ticks < 75 && !g.cars[0].wreck);
+            hold(&mut g, 60, [0; 2]);
+            assert!(g.cars[0].up().y > 0.95 && g.cars[0].flipped == 0.0);
+        }
+    }
+
+    #[test]
+    fn explodes_upside_down_after_three_seconds() {
+        let mut g = driving();
+        with_player_2(&mut g);
+        let (z, floor) = (g.players[0].pz, 0);
+        g.stand(1, (LANE_X + 5000, z, floor));
+        turn_over(&mut g);
+        hold(&mut g, 85, [0; 2]);
+        assert!(!g.cars[0].wreck && g.players[0].hearts == MAX_HEARTS);
+        hold(&mut g, 10, [0; 2]);
+        assert!(g.cars[0].wreck && g.blasts.len() == 1);
+        assert!(g.players[0].hearts == 0 && g.players[0].car.is_none());
+        assert_eq!(g.players[1].hearts, MAX_HEARTS, "far enough away");
+        assert!(g.round_time.is_some());
+        hold(&mut g, 200, [0; 2]);
+        assert!(g.round_time.is_none() && g.cars.is_empty() && g.players[0].hearts == MAX_HEARTS);
+    }
+
+    #[test]
+    fn the_explosion_kills_passengers_and_those_nearby() {
+        for inside in [true, false] {
+            let mut g = driving();
+            with_player_2(&mut g);
+            if inside {
+                press(&mut g, 1, TRIANGLE);
+                assert_eq!(g.cars[0].seats[..2], [Some(0), Some(1)]);
+            }
+            turn_over(&mut g);
+            hold(&mut g, 95, [0; 2]);
+            assert!(g.cars[0].wreck);
+            assert_eq!([g.players[0].hearts, g.players[1].hearts], [0, 0]);
+        }
+    }
+
+    #[test]
+    fn gets_in_and_out() {
+        let mut g = beside_a_car();
+        with_player_2(&mut g);
+        // Triangle is for the door here, and Tab still for the items
+        press(&mut g, 0, TRIANGLE);
+        assert!(g.players[0].car.is_some() && !g.players[0].inventory);
+        press(&mut g, 1, TRIANGLE);
+        assert_eq!(g.cars[0].seats[..2], [Some(0), Some(1)]);
+        hold(&mut g, 40, [UP, 0]);
+        // (the passenger comes along)
+        assert!(g.cars[0].speed() > 5.0);
+        assert_eq!(g.players[1].px, g.players[0].px);
+        press(&mut g, 0, TRIANGLE);
+        assert!(g.players[0].car.is_none() && !g.players[0].inventory && g.cars[0].driver().is_none());
+        assert_eq!(g.cars[0].seats[1], Some(1));
+        press(&mut g, 1, TRIANGLE);
+        assert_eq!(g.cars[0].seats, [None; SEATS]);
+        // away from it, Triangle opens the items as ever
+        let z = g.players[0].pz;
+        g.stand(0, (LANE_X + 9000, z, 0));
+        press(&mut g, 0, TRIANGLE);
+        assert!(g.players[0].inventory);
+    }
+
+    #[test]
+    fn tab_opens_the_items_by_a_car() {
+        let mut g = beside_a_car();
+        press(&mut g, 0, ITEMS);
+        assert!(g.players[0].inventory && g.players[0].car.is_none());
+    }
+
+    #[test]
+    fn runs_people_over_and_does_not_let_them_through() {
+        let mut g = driving();
+        with_player_2(&mut g);
+        let (x, _, z) = in_units(g.cars[0].point(Vec3::new(0.0, 0.0, 25.0)));
+        g.stand(1, (x, z, 0));
+        hold(&mut g, 120, [UP, 0]);
+        assert!(g.players[1].hearts < MAX_HEARTS);
+        // on foot, one cannot walk into it
+        let mut g = beside_a_car();
+        g.players[0].yaw = yaw_of(g.cars[0].rot * -Vec3::X);
+        hold(&mut g, 60, [UP, 0]);
+        let p = &g.players[0];
+        assert!(g.cars[0].distance(in_metres(p.px, p.py, p.pz)) > 0.15);
+    }
+
+    #[test]
+    fn cars_do_not_go_through_each_other() {
+        let mut g = driving();
+        let mut other = g.cars[0].clone();
+        other.id = 99;
+        other.seats = [None; SEATS];
+        other.pos = g.cars[0].point(Vec3::new(0.0, 0.0, 15.0) + MASS_AT);
+        let before = other.pos;
+        g.cars.push(other);
+        hold(&mut g, 120, [UP, 0]);
+        let apart = g.cars[1].pos - g.cars[0].pos;
+        assert!(apart.length() > 1.4, "{apart}");
+        assert!(g.cars[1].pos.distance(before) > 0.5, "it was not pushed");
+    }
+
+    #[test]
+    fn the_gate_opens_for_a_car() {
+        let mut g = Game::new(GameData::shared());
+        press(&mut g, 0, CROSS);
+        press(&mut g, 0, CROSS);
+        g.spawn_car(0, 0).unwrap();
+        let m = &g.data.map;
+        let at = in_metres(m.gate_x1 + 1000, 0, (m.gate_z0 + m.gate_z1) / 2);
+        let car = &mut g.cars[0];
+        car.pos = at.with_y(car.pos.y);
+        car.rot = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        car.seats[0] = Some(0);
+        let id = car.id;
+        g.players[0].sit(id);
+        hold(&mut g, 50, [0; 2]);
+        assert!(g.gate == Gate::Open);
+        hold(&mut g, 75, [UP, 0]);
+        assert!(g.players[0].px < g.data.map.gate_x0, "did not fit through");
+    }
+
+    #[test]
+    fn wild_driving_goes_nowhere_strange() {
+        let mut random = 12345u32;
+        let mut next = || {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            random >> 16
+        };
+        let mut g = driving();
+        g.spawn_car(0, 0).unwrap();
+        g.spawn_car(0, 0).unwrap();
+        let (mut buttons, mut farthest) = (UP, 0.0f32);
+        let start = g.cars[0].pos;
+        for tick in 0..6000 {
+            if tick % 20 == 0 {
+                buttons = [UP, UP, UP, DOWN][next() as usize % 4]
+                    | [0, LEFT, RIGHT][next() as usize % 3]
+                    | [0, 0, 0, JUMP][next() as usize % 4];
+            }
+            g.players[0].hearts = MAX_HEARTS;
+            g.tick([buttons, 0]);
+            let m = &g.data.map;
+            for car in &g.cars {
+                let (x, _, z) = in_units(car.pos);
+                assert!(car.pos.is_finite() && car.rot.is_finite(), "tick {tick}");
+                assert!((-1.5..6.0).contains(&car.pos.y), "tick {tick}: at {}", car.pos);
+                assert!(x > m.grid_x0 - 100 && z > m.grid_z0 - 100, "tick {tick}: left the map");
+                assert!(car.vel.length() < 50.0, "tick {tick}: {}", car.vel);
+            }
+            if g.cars.is_empty() || g.cars[0].wreck {
+                break;
+            }
+            farthest = farthest.max(g.cars[0].pos.distance(start));
+        }
+        assert!(farthest > 30.0, "{farthest}");
+    }
+}

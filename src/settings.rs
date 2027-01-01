@@ -1,9 +1,18 @@
-//! The options that are kept from one run to the next, in a small text file:
+//! What is kept from one run to the next, in a small text file:
 //! `~/.config/fnak3/settings.txt` on Linux.
 
 use std::path::{Path, PathBuf};
 
 const COLORS: [&str; 3] = ["blue", "red", "green"]; // in the order of the menu
+const PLAYERS: [&str; 2] = ["gamepad1", "gamepad2"];
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Settings {
+    /// the background colour
+    pub color: usize,
+    /// the gamepad each player was given in the menu (see pads.rs for its name)
+    pub pads: [Option<String>; 2],
+}
 
 /// Where the file belongs, if the system says where settings go
 pub fn path() -> Option<PathBuf> {
@@ -13,22 +22,34 @@ pub fn path() -> Option<PathBuf> {
     Some(folder.join("fnak3").join("settings.txt"))
 }
 
-/// The saved background colour: the first one if there is none yet, or if the
-/// file makes no sense
-pub fn load_color(path: &Path) -> usize {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    text.lines()
-        .filter_map(|line| line.split_once('='))
-        .filter(|(key, _)| key.trim() == "background")
-        .find_map(|(_, value)| COLORS.iter().position(|&c| c == value.trim()))
-        .unwrap_or(0)
-}
-
-pub fn save_color(path: &Path, color: usize) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
+impl Settings {
+    /// What was saved. Anything missing, or that makes no sense, is as at first
+    pub fn load(path: &Path) -> Settings {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let mut out = Settings::default();
+        for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            let (key, value) = (key.trim(), value.trim());
+            if key == "background" {
+                out.color = COLORS.iter().position(|&c| c == value).unwrap_or(0);
+            } else if let Some(player) = PLAYERS.iter().position(|&p| p == key) {
+                out.pads[player] = (!value.is_empty()).then(|| value.to_string());
+            }
+        }
+        out
     }
-    std::fs::write(path, format!("background={}\n", COLORS[color]))
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let mut text = format!("background={}\n", COLORS[self.color]);
+        for (name, pad) in PLAYERS.iter().zip(&self.pads) {
+            if let Some(pad) = pad {
+                text += &format!("{name}={pad}\n");
+            }
+        }
+        std::fs::write(path, text)
+    }
 }
 
 #[cfg(test)]
@@ -36,14 +57,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn color_is_kept() {
+    fn settings_are_kept() {
         let folder = std::env::temp_dir().join(format!("fnak3-test-{}", std::process::id()));
         let file = folder.join("new").join("settings.txt");
-        assert_eq!(load_color(&file), 0);
-        save_color(&file, 2).unwrap();
-        assert_eq!(load_color(&file), 2);
+        assert_eq!(Settings::load(&file), Settings::default());
+        let set = Settings { color: 2, pads: [None, Some("054c:09cc#1".into())] };
+        set.save(&file).unwrap();
+        assert_eq!(Settings::load(&file), set);
         std::fs::write(&file, "background=purple\n").unwrap();
-        assert_eq!(load_color(&file), 0);
+        assert_eq!(Settings::load(&file), Settings::default());
         std::fs::remove_file(&file).unwrap();
     }
 }

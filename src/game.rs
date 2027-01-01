@@ -4,6 +4,9 @@
 
 use std::sync::Arc;
 
+use bevy::math::Vec3;
+
+use crate::car::{Car, Controls};
 use crate::data::{GameData, NUM_FRAMES, V3};
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Pose, PoseInput, COCK_TIME};
@@ -24,6 +27,10 @@ pub const USE: u32 = 1 << 12; // E on the keyboard: only opens the gate
 pub const JUMP: u32 = 1 << 13; // Space: jumps in the world, and selects elsewhere
 pub const BACK: u32 = 1 << 14; // Esc: to the main menu from the world, and back elsewhere
 pub const FIRE: u32 = 1 << 15; // click or Enter: as CROSS, but without its jumping
+pub const ITEMS: u32 = 1 << 17; // Tab: as TRIANGLE, but never a car's door
+pub const DOOR: u32 = 1 << 18; // F: in and out of cars
+pub const RUN: u32 = 1 << 19; // Shift: as SQUARE, but never a car's brake
+pub const R1: u32 = 1 << 20;
 pub const INFO: u32 = 1 << 16; // H on the keyboard: as SELECT, but never noclip
 
 pub const DT: i32 = 2; // 60ths of a second per tick
@@ -31,11 +38,14 @@ const RATE: i32 = 60;
 
 const CAM_DIST: i32 = 710;
 const CAM_HEIGHT: i32 = 450;
+const CAR_CAM_DIST: i32 = 1180;
+const CAR_CAM_HEIGHT: i32 = 440;
+const CAR_CAM_DROP: i32 = 290; // how far down it looks, over its distance
 const SIGHT_DIST: i32 = 520; // how far behind the camera is while aiming
 const SIGHT_DROP: i32 = 140; // how far down it looks (less = more level)
 const SIGHT_RISE: i32 = 110; // and how much higher it sits
 const BODY: i32 = 30; // how far the player stays from walls
-const BLOCKED: i32 = -128;
+pub const BLOCKED: i32 = -128;
 const FIRE_DELAY: i32 = 20;
 // Jumps: ticks until the feet leave the floor and ticks of landing, on the spot
 // and leaping; and upward speeds, in sixteenths of a unit per tick
@@ -70,6 +80,8 @@ pub enum State {
 pub enum Sound {
     Shot,
     Hurt,
+    Boom,
+    Crash,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -147,7 +159,13 @@ pub struct Player {
     /// flying through everything (see console.rs for who may)
     pub noclip: bool,
     /// while flying: the last place with room to stand, as x, z and floor
-    safe: (i32, i32, i32),
+    pub safe: (i32, i32, i32),
+    /// the car this player is in
+    pub car: Option<u32>,
+    /// ticks before a car can hurt them again
+    pub safe_time: i32,
+    /// which way the camera turns to, in a car
+    pub cam_goal: i32,
     cam_yaw: i32,
     cam_h: i32,
     cam_dist: i32,
@@ -165,6 +183,44 @@ pub struct Player {
 impl Player {
     pub fn is_playing(&self) -> bool {
         self.active && !self.choosing
+    }
+
+    /// Standing or walking, with their hands free
+    pub fn on_feet(&self) -> bool {
+        self.jump.is_none() && self.fall_speed == 0 && !(self.equipped && self.cock < COCK_TIME)
+    }
+
+    /// Down in the car's driver's seat, what the buttons do
+    pub fn controls(&self) -> Controls {
+        if self.inventory {
+            return Controls::default();
+        }
+        let held = |buttons: u32| (self.held & buttons != 0) as i32 as f32;
+        Controls {
+            pedal: held(CROSS | UP) - held(SQUARE | DOWN),
+            steer: held(RIGHT) - held(LEFT),
+            handbrake: self.held & (R1 | JUMP) != 0,
+            lean: held(UP) - held(DOWN),
+        }
+    }
+
+    /// Get into a car
+    pub fn sit(&mut self, car: u32) {
+        self.car = Some(car);
+        self.safe = (self.px, self.pz, self.height);
+        self.cam_goal = self.cam_yaw;
+        self.frame = 0;
+        self.anim = 0;
+        self.sprint = false;
+        self.aim = 0;
+        self.look = 0;
+        self.swing = 0;
+    }
+
+    pub fn move_to(&mut self, x: i32, z: i32, floor: i32) {
+        (self.px, self.pz, self.height) = (x, z, floor);
+        self.fx = x * 4096;
+        self.fz = z * 4096;
     }
 }
 
@@ -186,6 +242,11 @@ pub struct Game {
     pub sv_cheats: bool,
     /// "host_cheats 1": only the host (player 1) can
     pub host_cheats: bool,
+    pub cars: Vec<Car>,
+    /// explosions: where, and how many seconds ago
+    pub blasts: Vec<(Vec3, f32)>,
+    /// the number the last car got
+    pub next_car: u32,
     previous: [u32; 2],
 }
 
@@ -205,6 +266,9 @@ impl Game {
             sounds: Vec::new(),
             sv_cheats: false,
             host_cheats: false,
+            cars: Vec::new(),
+            blasts: Vec::new(),
+            next_car: 0,
             previous: [0; 2],
         }
     }
@@ -212,7 +276,7 @@ impl Game {
     /* Collision */
 
     /// Which list of levels the square of the grid at (x, z) has
-    fn column_at(&self, x: i32, z: i32) -> Option<usize> {
+    pub fn column_at(&self, x: i32, z: i32) -> Option<usize> {
         let map = &self.data.map;
         let col = ((x - map.grid_x0) * 16) / map.grid_cell_mm;
         let row = ((z - map.grid_z0) * 16) / map.grid_cell_mm;
@@ -234,7 +298,7 @@ impl Game {
     }
 
     /// The (floor, ceiling) pairs of a square, from the lowest up
-    fn levels(&self, list: usize) -> impl Iterator<Item = (i32, i32)> + '_ {
+    pub fn levels(&self, list: usize) -> impl Iterator<Item = (i32, i32)> + '_ {
         let map = &self.data.map;
         let range = map.span_start[list] as usize..map.span_start[list + 1] as usize;
         range.map(|i| (map.spans[i * 2], map.spans[i * 2 + 1]))
@@ -250,7 +314,7 @@ impl Game {
         }
     }
 
-    fn in_gate(&self, x: i32, z: i32) -> bool {
+    pub fn in_gate(&self, x: i32, z: i32) -> bool {
         let m = &self.data.map;
         x > m.gate_x0 - 20
             && x < m.gate_x1 + 20
@@ -270,7 +334,7 @@ impl Game {
         self.gate == Gate::Closed && !p.noclip && self.near_gate(p.px, p.pz)
     }
 
-    fn can_step(&self, x: i32, z: i32, height: i32) -> bool {
+    pub fn can_step(&self, x: i32, z: i32, height: i32) -> bool {
         !self.in_gate(x, z) && self.floor_from(x, z, height) != BLOCKED
     }
 
@@ -285,8 +349,12 @@ impl Game {
 
     /// How far back the camera can go from the player before it hits a wall
     fn camera_room(&self, px: i32, pz: i32, height: i32, yaw: i32) -> i32 {
+        self.room_behind(px, pz, height, yaw, CAM_DIST)
+    }
+
+    fn room_behind(&self, px: i32, pz: i32, height: i32, yaw: i32, most: i32) -> i32 {
         let mut dist = 60;
-        while dist < CAM_DIST {
+        while dist < most {
             let x = px + ((isin(yaw) * (dist + 60)) >> 12);
             let z = pz + ((icos(yaw) * (dist + 60)) >> 12);
             if self.floor_from(x, z, height) == BLOCKED || self.in_gate(x, z) {
@@ -294,7 +362,27 @@ impl Game {
             }
             dist += 60;
         }
-        dist.min(CAM_DIST).max(240)
+        dist.min(most).max(240)
+    }
+
+    /// The camera for somebody in a car: further back, and swinging round behind it
+    pub fn chase_camera(&self, p: &mut Player, speed: f32) {
+        let diff = ((p.cam_goal - p.cam_yaw + 2048) & 4095) - 2048;
+        let step = diff * DT / 14;
+        p.cam_yaw = (p.cam_yaw + if step == 0 { diff.signum() } else { step }) & 4095;
+        let back = p.held & L1 != 0 && !p.inventory;
+        let orbit = (p.cam_yaw + if back { 2048 } else { 0 }) & 4095;
+        p.cam_h += (p.py - p.cam_h) / 3;
+        let room = self.room_behind(p.px, p.pz, p.height, orbit, CAR_CAM_DIST + (speed * 8.0) as i32);
+        p.cam_dist += (room - p.cam_dist) / if room < p.cam_dist { 2 } else { 8 };
+        p.cam_x = p.px + ((isin(orbit) * p.cam_dist) >> 12);
+        p.cam_z = p.pz + ((icos(orbit) * p.cam_dist) >> 12);
+        p.cam_y = p.cam_h - CAR_CAM_HEIGHT;
+        let length = isqrt(CAR_CAM_DROP * CAR_CAM_DROP + p.cam_dist * p.cam_dist);
+        p.tilt_c = p.cam_dist * 4096 / length;
+        p.tilt_s = CAR_CAM_DROP * 4096 / length;
+        p.cam_level = p.height;
+        p.view = (2048 - orbit) & 4095;
     }
 
     /* Cheats */
@@ -319,6 +407,9 @@ impl Game {
     }
 
     pub fn set_noclip(&mut self, index: usize, on: bool) {
+        if on {
+            self.unseat(index);
+        }
         let mut p = self.players[index].clone();
         if p.noclip == on {
             return;
@@ -359,7 +450,7 @@ impl Game {
     /// with the aim button or circle
     fn fly(&self, p: &mut Player, held: u32, walk: i32, dt: i32) {
         let m = &self.data.map;
-        let speed = if held & SQUARE != 0 { FLY_FAST } else { FLY };
+        let speed = if held & (SQUARE | RUN) != 0 { FLY_FAST } else { FLY };
         let rise = (held & (CROSS | JUMP) != 0) as i32 - (held & (R2 | CIRCLE) != 0) as i32;
         let (x1, z1) =
             (m.grid_x0 + m.grid_w * m.grid_cell_mm / 16, m.grid_z0 + m.grid_h * m.grid_cell_mm / 16);
@@ -381,6 +472,7 @@ impl Game {
 
     /// Put a player on the road in front of the gate, facing it
     fn spawn(&mut self, index: usize) {
+        self.unseat(index);
         let (spawn_x, spawn_z) = (self.data.map.spawn_x, self.data.map.spawn_z);
         let height_unit = self.data.map.height_unit;
         let px = spawn_x;
@@ -419,6 +511,19 @@ impl Game {
         p.show_info = false;
         p.hearts = MAX_HEARTS;
         self.poses[index] = Pose::default();
+    }
+
+    /// Put a player on their feet somewhere, out of a car
+    pub fn stand(&mut self, index: usize, (x, z, floor): (i32, i32, i32)) {
+        let height_unit = self.data.map.height_unit;
+        let p = &mut self.players[index];
+        p.move_to(x, z, floor);
+        p.py = -floor * height_unit;
+        p.fall_speed = 0;
+        p.jump = None;
+        p.falling = false;
+        p.cam_level = floor;
+        p.safe_time = 30;
     }
 
     /// Whether a bullet can pass through (x, z) at "height"
@@ -474,20 +579,28 @@ impl Game {
             }
         }
 
+        self.hurt(other, 1, (p.px, p.pz));
+    }
+
+    /// Take hearts from a player, for something that came from "from"
+    pub fn hurt(&mut self, index: usize, hearts: i32, from: (i32, i32)) {
         self.sounds.push(Sound::Hurt);
-        self.players[other].hearts -= 1;
-        if self.players[other].hearts > 0 {
+        let left = (self.players[index].hearts - hearts).max(0);
+        self.players[index].hearts = left;
+        if left > 0 {
             return;
         }
 
-        // (the dead do not fly)
-        self.set_noclip(other, false);
-        let target = self.players[other].clone();
+        // (the dead neither fly nor drive)
+        self.set_noclip(index, false);
+        self.leave_car(index, true);
+        let target = self.players[index].clone();
+        let (dx, dz) = (target.px - from.0, target.pz - from.1);
 
         // Shot from behind: fall on the face, otherwise on the back, unless
         // there is a wall that way and room the other way
         let (fx, fz) = (-isin(target.yaw), -icos(target.yaw));
-        let dir = if dx * fx + dz * fz > 0 { -1 } else { 1 };
+        let dir = if dx as i64 * fx as i64 + dz as i64 * fz as i64 > 0 { -1 } else { 1 };
         let room: [bool; 2] = std::array::from_fn(|i| {
             let way = if i == 1 { -dir } else { dir };
             let x = target.px - ((fx * way * 360) >> 12);
@@ -503,17 +616,17 @@ impl Game {
             let away = self.camera_room(target.px, target.pz, target.height, orbit);
             let x = target.px + ((isin(orbit) * away) >> 12);
             let z = target.pz + ((icos(orbit) * away) >> 12);
-            let score = away * 2 + (x - p.px).abs() + (z - p.pz).abs();
+            let score = away * 2 + (x - from.0).abs() + (z - from.1).abs();
             if score > best {
                 best = score;
                 swing = side;
             }
         }
 
-        let t = &mut self.players[other];
+        let t = &mut self.players[index];
         t.fall_dir = if !room[0] && room[1] { -dir } else { dir };
         t.death_swing = swing;
-        self.round_time = Some(0);
+        self.round_time.get_or_insert(0);
         self.players[0].inventory = false;
         self.players[1].inventory = false;
     }
@@ -526,7 +639,7 @@ impl Game {
 
         if p.inventory {
             p.spin = (p.spin + 16 * dt) & 4095;
-            if hit & (TRIANGLE | CIRCLE) != 0 {
+            if hit & (TRIANGLE | ITEMS | CIRCLE) != 0 {
                 p.inventory = false;
             } else if hit & CROSS != 0 {
                 p.inventory = false;
@@ -542,6 +655,19 @@ impl Game {
             return;
         }
 
+        // Somebody in a car goes where it goes: see car.rs
+        if p.car.is_some() {
+            if hit & ITEMS != 0 && self.round_time.is_none() {
+                p.inventory = true;
+                p.spin = 3072;
+            }
+            if hit & (SELECT | INFO) != 0 && index == 0 {
+                p.show_info = !p.show_info;
+            }
+            self.players[index] = p;
+            return;
+        }
+
         // Tank controls: left/right turn, up walks forward, down backs up
         let mut turn = (held & RIGHT != 0) as i32 - (held & LEFT != 0) as i32;
         let mut walk = (held & UP != 0) as i32 - (held & DOWN != 0) as i32;
@@ -549,7 +675,7 @@ impl Game {
         // Holding aim raises the pistol: no running, only careful steps
         let aiming = p.equipped && held & R2 != 0 && p.cock >= COCK_TIME && p.jump.is_none() && !p.noclip;
         p.frame = 0; // standing
-        p.sprint = walk > 0 && held & SQUARE != 0 && !aiming;
+        p.sprint = walk > 0 && held & (SQUARE | RUN) != 0 && !aiming;
 
         // Stand still while cocking the pistol
         let cocking = p.equipped && p.cock < COCK_TIME;
@@ -812,7 +938,9 @@ impl Game {
         };
         p.view = (2048 - orbit) & 4095;
 
-        if hit & TRIANGLE != 0 && !cocking && !p.falling && p.jump.is_none() && self.round_time.is_none() {
+        // (next to a car Triangle is for its doors)
+        let items = hit & ITEMS != 0 || hit & TRIANGLE != 0 && !self.at_car(&p);
+        if items && !cocking && !p.falling && p.jump.is_none() && self.round_time.is_none() {
             p.inventory = true;
             p.spin = 3072;
         }
@@ -883,6 +1011,11 @@ impl Game {
 
     /// Move the gate along
     fn update_gate(&mut self, elapsed: i32) {
+        let (driving_up, car_in_way) = self.cars_at_gate();
+        if driving_up && self.gate == Gate::Closed {
+            self.gate = Gate::Opening;
+            self.gate_time = 0;
+        }
         match self.gate {
             Gate::Opening => {
                 self.gate_time += elapsed;
@@ -902,7 +1035,7 @@ impl Game {
                         && p.pz > m.gate_z0 - 80
                         && p.pz < m.gate_z1 + 80
                 });
-                if self.gate_time >= RATE * GATE_WAIT && !in_way {
+                if self.gate_time >= RATE * GATE_WAIT && !in_way && !car_in_way {
                     self.gate = Gate::Closing;
                     self.gate_time = 0;
                 }
@@ -971,6 +1104,8 @@ impl Game {
         self.gate_slide = 0;
         self.gate_time = 0;
         self.round_time = None;
+        self.cars.clear();
+        self.blasts.clear();
     }
 
     /// Advance by one tick. "held" are the buttons down on each controller.
@@ -1064,6 +1199,7 @@ impl Game {
         // Start on the second controller joins, and leaves again
         if self.players[1].hit & START != 0 {
             if self.players[1].active {
+                self.unseat(1);
                 self.players[1].active = false;
                 self.players[0].hearts = MAX_HEARTS;
                 self.round_time = None;
@@ -1125,6 +1261,20 @@ impl Game {
             }
         }
 
+        // In and out of cars
+        for i in 0..2 {
+            let p = &self.players[i];
+            if p.is_playing()
+                && p.hearts > 0
+                && !p.inventory
+                && p.hit & (DOOR | TRIANGLE) != 0
+                && self.at_car(p)
+            {
+                self.players[i].hit &= !(DOOR | TRIANGLE);
+                self.use_car(i);
+            }
+        }
+
         // Alone, the world is paused while the inventory is open
         if split || !self.players[0].inventory {
             self.update_player(0, dt);
@@ -1132,6 +1282,7 @@ impl Game {
                 self.update_player(1, dt);
             }
             self.update_gate(dt);
+            self.update_cars();
         } else {
             self.update_player(0, dt);
         }
@@ -1190,7 +1341,7 @@ mod tests {
     use super::*;
 
     fn game() -> Game {
-        Game::new(Arc::new(GameData::load()))
+        Game::new(GameData::shared())
     }
 
     fn press(g: &mut Game, pad: usize, buttons: u32) {
