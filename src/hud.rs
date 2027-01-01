@@ -361,6 +361,12 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         centred(c, if split { 85 } else { 168 }, text);
     }
     (c.left, c.top) = (0, bottom);
+    if let Some(car) = game.car_of(p).filter(|car| !car.wreck) {
+        // what nitro is left
+        c.solid(8, heart_y - 9, 59, 5, [20, 24, 34]);
+        let colour = if car.burning { [150, 215, 255] } else { [40, 120, 235] };
+        c.solid(9, heart_y - 8, (car.tank * 57.0) as i32, 3, colour);
+    }
     // position in game units; Y is the height, upwards
     let (x, y, z) = (p.px, -p.py, p.pz);
     if split {
@@ -398,11 +404,11 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     c.left = right;
     let driving = p.car.is_some();
     if driving && names.pad {
-        c.text(64, 200, "X:GAS SQUARE:BRAKE R1:HANDBRAKE");
-        c.text(80, 212, "D-PAD:STEER TRI:OUT L1:BEHIND");
+        c.text(64, 200, "UP/R2:GAS X:NITRO SQUARE:BRAKE");
+        c.text(72, 212, "R1:HANDBRAKE TRI:OUT L1:BEHIND");
     } else if driving {
         c.text(88, 200, "ARROWS:DRIVE SPACE:HANDBRAKE");
-        c.text(104, 212, "F:GET OUT  Q:LOOK BEHIND");
+        c.text(104, 212, "SHIFT:NITRO F:OUT Q:BEHIND");
     }
     if names.pad {
         if driving {
@@ -434,6 +440,9 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         }
         if !driving {
             c.text(120, 212, "ARROWS:MOVE  SHIFT:RUN");
+        }
+        if game.may_cheat(index, index) {
+            c.text(248, 176, "V:NOCLIP");
         }
         c.text(80, 224, "Q:CAM H:HUD ESC:MENU F11:FULL");
     }
@@ -505,12 +514,18 @@ fn terminal(c: &mut Canvas, console: &Console) {
     let y = bar - LINE - 2;
     c.text_in(4, y, PROMPT, GREEN);
     let room = columns - PROMPT.len() - 1;
-    let count = console.input.chars().count();
-    let typed: String = console.input.chars().skip(count.saturating_sub(room)).collect();
+    let skipped = console.cursor.saturating_sub(room);
+    let typed: String = console.input.chars().skip(skipped).take(room + 1).collect();
     let x = 4 + PROMPT.len() as i32 * 8;
     c.text(x, y, &typed);
     if console.cursor_lit() {
-        c.solid(x + typed.chars().count() as i32 * 8 + 1, y - 1, 6, 9, [210; 3]);
+        let at = console.cursor - skipped;
+        let x = x + at as i32 * 8;
+        c.solid(x, y - 1, 7, 10, [210; 3]);
+        // the letter under it, dark
+        if let Some(letter) = typed.chars().nth(at) {
+            c.text_in(x, y, &letter.to_string(), [12, 14, 18]);
+        }
     }
     let mut y = y;
     'lines: for (ink, line) in console.lines.iter().rev() {

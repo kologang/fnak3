@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bevy::math::Vec3;
 
 use crate::car::{Car, Controls};
-use crate::data::{GameData, NUM_FRAMES, V3};
+use crate::data::{GameData, GROUND_CELL, NUM_FRAMES, V3};
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Pose, PoseInput, COCK_TIME};
 
@@ -31,6 +31,7 @@ pub const ITEMS: u32 = 1 << 17; // Tab: as TRIANGLE, but never a car's door
 pub const DOOR: u32 = 1 << 18; // F: in and out of cars
 pub const RUN: u32 = 1 << 19; // Shift: as SQUARE, but never a car's brake
 pub const R1: u32 = 1 << 20;
+pub const NOCLIP: u32 = 1 << 21; // V, for those who may
 pub const INFO: u32 = 1 << 16; // H on the keyboard: as SELECT, but never noclip
 
 pub const DT: i32 = 2; // 60ths of a second per tick
@@ -142,6 +143,8 @@ pub struct Player {
     pub py: i32,     // where the feet are
     fall_speed: i32,
     jump: Option<Jump>,
+    /// how steeply the floor rises to the left, right, back and front, in 256ths
+    slope: [i32; 4],
     ease: i32, // ticks left of softening the change to another animation
     pub inventory: bool,
     pub equipped: bool,
@@ -197,9 +200,10 @@ impl Player {
         }
         let held = |buttons: u32| (self.held & buttons != 0) as i32 as f32;
         Controls {
-            pedal: held(CROSS | UP) - held(SQUARE | DOWN),
+            pedal: held(CROSS | UP | R2 | RUN) - held(SQUARE | DOWN),
             steer: held(RIGHT) - held(LEFT),
             handbrake: self.held & (R1 | JUMP) != 0,
+            nitro: self.held & (CROSS | RUN) != 0,
             lean: held(UP) - held(DOWN),
         }
     }
@@ -314,6 +318,30 @@ impl Game {
         }
     }
 
+    /// How high the floor of a level really is at (x, z), in units and upwards. The
+    /// grid only has the highest part of each square, in tenths of a metre, which on
+    /// a slope is well above or below the spot itself
+    pub fn surface(&self, x: i32, z: i32, level: i32) -> i32 {
+        let map = &self.data.map;
+        let about = (level * map.height_unit) as f64;
+        let (px, pz) = (x as f64, z as f64);
+        let cell = (x.div_euclid(GROUND_CELL), z.div_euclid(GROUND_CELL));
+        let here = map.ground_cells.get(&cell).into_iter().flatten().filter_map(|&i| {
+            let [a, b, c] = map.ground[i as usize].map(|p| p.as_dvec3());
+            let area = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
+            let u = ((px - a.x) * (c.z - a.z) - (c.x - a.x) * (pz - a.z)) / area;
+            let v = ((b.x - a.x) * (pz - a.z) - (px - a.x) * (b.z - a.z)) / area;
+            let over = u >= -1e-6 && v >= -1e-6 && u + v <= 1.0 + 1e-6;
+            over.then(|| a.y + (b.y - a.y) * u + (c.y - a.y) * v)
+        });
+        let best = here.filter(|y| (about - 140.0..=about + 70.0).contains(y)).fold(f64::MIN, f64::max);
+        if best == f64::MIN {
+            about as i32
+        } else {
+            best.round() as i32
+        }
+    }
+
     pub fn in_gate(&self, x: i32, z: i32) -> bool {
         let m = &self.data.map;
         x > m.gate_x0 - 20
@@ -338,11 +366,12 @@ impl Game {
         !self.in_gate(x, z) && self.floor_from(x, z, height) != BLOCKED
     }
 
-    /// The floor under (x, z) for somebody in the air with their feet at "feet"
+    /// The floor under (x, z) for somebody in the air with their feet "feet" units up
     fn floor_below(&self, x: i32, z: i32, feet: i32) -> i32 {
+        let unit = self.data.map.height_unit;
         let Some(list) = self.column_at(x, z) else { return BLOCKED };
-        match self.levels(list).filter(|l| l.0 <= feet + 1).last() {
-            Some((floor, ceiling)) if ceiling >= feet + 15 && !self.in_gate(x, z) => floor,
+        match self.levels(list).filter(|l| self.surface(x, z, l.0) <= feet + unit).last() {
+            Some((floor, ceiling)) if ceiling >= feet.div_euclid(unit) + 15 && !self.in_gate(x, z) => floor,
             _ => BLOCKED,
         }
     }
@@ -417,7 +446,6 @@ impl Game {
         p.noclip = on;
         p.fall_speed = 0;
         p.ease = 3;
-        let height_unit = self.data.map.height_unit;
         if on {
             p.jump = None;
             p.falling = false;
@@ -425,7 +453,7 @@ impl Game {
         } else {
             // Drop from here, unless this is inside something: then go back to
             // the last place that was not (or, if the gate has shut on it, the start)
-            let here = self.floor_below(p.px, p.pz, (-p.py).div_euclid(height_unit));
+            let here = self.floor_below(p.px, p.pz, -p.py);
             if here != BLOCKED {
                 p.height = here;
             } else {
@@ -438,7 +466,7 @@ impl Game {
                 }
                 p.fx = p.px * 4096;
                 p.fz = p.pz * 4096;
-                p.py = -p.height * height_unit;
+                p.py = -self.surface(p.px, p.pz, p.height);
                 p.cam_h = p.py;
             }
             p.cam_level = p.height;
@@ -461,7 +489,7 @@ impl Game {
         p.px = p.fx >> 12;
         p.pz = p.fz >> 12;
         p.py = (p.py - rise * speed * dt).clamp(-127 * m.height_unit - FLY_MARGIN, FLY_MARGIN);
-        let floor = self.floor_below(p.px, p.pz, (-p.py).div_euclid(m.height_unit));
+        let floor = self.floor_below(p.px, p.pz, -p.py);
         if floor != BLOCKED {
             p.height = floor;
             p.safe = (p.px, p.pz, floor);
@@ -474,13 +502,13 @@ impl Game {
     fn spawn(&mut self, index: usize) {
         self.unseat(index);
         let (spawn_x, spawn_z) = (self.data.map.spawn_x, self.data.map.spawn_z);
-        let height_unit = self.data.map.height_unit;
         let px = spawn_x;
         let mut pz = spawn_z + index as i32 * 160;
         if self.floor_from(px, pz, 0) == BLOCKED {
             pz = spawn_z;
         }
         let height = self.floor_from(px, pz, 0);
+        let up = self.surface(px, pz, height);
         let p = &mut self.players[index];
         p.px = px;
         p.pz = pz;
@@ -488,7 +516,7 @@ impl Game {
         p.fz = pz * 4096;
         p.height = height;
         p.cam_level = height;
-        p.py = -height * height_unit;
+        p.py = -up;
         p.cam_h = p.py;
         p.cam_dist = CAM_DIST;
         p.yaw = 1024;
@@ -515,10 +543,10 @@ impl Game {
 
     /// Put a player on their feet somewhere, out of a car
     pub fn stand(&mut self, index: usize, (x, z, floor): (i32, i32, i32)) {
-        let height_unit = self.data.map.height_unit;
+        let up = self.surface(x, z, floor);
         let p = &mut self.players[index];
         p.move_to(x, z, floor);
-        p.py = -floor * height_unit;
+        p.py = -up;
         p.fall_speed = 0;
         p.jump = None;
         p.falling = false;
@@ -797,7 +825,7 @@ impl Game {
 
         // Small steps are taken at once, bigger drops fall with gravity
         let height_unit = self.data.map.height_unit;
-        let ground_y = -p.height * height_unit;
+        let ground_y = -self.surface(p.px, p.pz, p.height);
         if p.noclip {
             // (nothing pulls it down)
         } else if let Some(jump) = p.jump.as_mut().filter(|j| j.stage == JumpStage::Air) {
@@ -981,7 +1009,7 @@ impl Game {
         }
 
         // One axis at a time, as when walking
-        let feet = (-p.py).div_euclid(self.data.map.height_unit);
+        let feet = -p.py;
         let floor = |x: i32, z: i32, height: i32| {
             if jump.stage == JumpStage::Air {
                 self.floor_below(x, z, feet)
@@ -1061,7 +1089,36 @@ impl Game {
         self.gate_slide = (self.data.map.gate_slide * eased) >> 12;
     }
 
+    /// Find how the floor lies around a player's feet
+    fn feel_slope(&mut self, index: usize) {
+        let p = &self.players[index];
+        // (the dead lie on more of it)
+        let reach = if p.hearts <= 0 { 250 } else { 36 };
+        let (c, s) = (icos(p.yaw), isin(p.yaw));
+        let flying = p.noclip || p.fall_speed != 0 || p.jump.is_some_and(|j| j.stage == JumpStage::Air);
+        let here = self.surface(p.px, p.pz, p.height);
+        let wanted = [(reach, 0), (-reach, 0), (0, reach), (0, -reach)].map(|(x, z)| {
+            let (wx, wz) = (p.px + ((c * x + s * z) >> 12), p.pz + ((c * z - s * x) >> 12));
+            let floor = self.floor_from(wx, wz, p.height);
+            if flying || floor == BLOCKED {
+                return 0;
+            }
+            // not for stairs and ledges
+            let rise = self.surface(wx, wz, floor) - here;
+            if rise.abs() > reach * 11 / 10 {
+                0
+            } else {
+                rise * 256 / reach
+            }
+        });
+        let slope = &mut self.players[index].slope;
+        for (now, wanted) in slope.iter_mut().zip(wanted) {
+            *now += (wanted - *now) / 2;
+        }
+    }
+
     fn pose_player(&mut self, index: usize) {
+        self.feel_slope(index);
         let p = &self.players[index];
         let death = (p.hearts <= 0).then(|| (self.round_time.unwrap_or(0), p.fall_dir));
         let jump = p.jump.filter(|_| p.hearts > 0).map(|j| (j.leap, j.progress(p.fall_speed)));
@@ -1080,6 +1137,7 @@ impl Game {
                 death,
             },
         );
+        posed.stand_on(p.slope, death.map(|d| d.0));
         if p.ease > 0 {
             posed.ease_from(&self.poses[index]);
             self.players[index].ease -= 1;
@@ -1248,12 +1306,12 @@ impl Game {
         let split = self.players[1].active;
         let quit = hit & BACK != 0;
 
-        // Select is "noclip" on a gamepad, for those who may use it
+        // Select is "noclip" on a gamepad and V on the keyboard, for those who may use it
         for i in 0..2 {
             let p = &self.players[i];
-            if p.is_playing() && p.hit & SELECT != 0 && self.may_cheat(i, i) {
+            if p.is_playing() && p.hit & (SELECT | NOCLIP) != 0 && self.may_cheat(i, i) {
                 let p = &mut self.players[i];
-                p.hit &= !SELECT;
+                p.hit &= !(SELECT | NOCLIP);
                 let on = !p.noclip;
                 if p.hearts > 0 && !p.inventory {
                     self.set_noclip(i, on);
@@ -1573,7 +1631,7 @@ mod tests {
         hold(&mut g, 100, [0, 0]);
         let p = &g.players[0];
         assert!(g.can_step(p.px, p.pz, p.height));
-        assert_eq!(p.py, -p.height * g.data.map.height_unit);
+        assert_eq!(p.py, -g.surface(p.px, p.pz, p.height));
     }
 
     #[test]
@@ -1630,5 +1688,80 @@ mod tests {
         assert!(g.players[1].noclip && !g.players[0].noclip);
         g.set_cheats(false, false);
         assert!(!g.players[1].noclip);
+    }
+
+    /// How far the soles are off the floor: the deepest and the highest
+    fn soles(g: &Game) -> (i32, i32) {
+        let (p, pose) = (&g.players[0], &g.poses[0]);
+        let still = g.data.models[p.model].frame(0);
+        let (c, s) = (icos(p.yaw), isin(p.yaw));
+        let gaps = pose.body.iter().zip(still).filter(|(_, rest)| rest[1] > -6).map(|(v, _)| {
+            let (x, z) = (p.px + ((c * v[0] + s * v[2]) >> 12), p.pz + ((c * v[2] - s * v[0]) >> 12));
+            -(p.py + v[1]) - g.surface(x, z, g.floor_from(x, z, p.height))
+        });
+        gaps.fold((i32::MAX, i32::MIN), |(lo, hi), gap| (lo.min(gap), hi.max(gap)))
+    }
+
+    #[test]
+    fn feet_stand_on_slopes() {
+        let mut g = playing();
+        let (mut worst, mut slopes) = ((0, 0), 0);
+        // all over the sides of the ditch, facing every way
+        for x in (-20000..18000).step_by(1900) {
+            for z in (3600..6400).step_by(130) {
+                let floor = g.floor_from(x, z, 0);
+                let around = [-60, 60].map(|d| g.surface(x, z + d, g.floor_from(x, z + d, floor)));
+                let here = g.surface(x, z, floor);
+                let bend = (around[0] + around[1] - 2 * here).abs();
+                // (on the slope itself, not its edges)
+                if floor == BLOCKED || (around[0] - around[1]).abs() < 50 || bend > 3 {
+                    continue;
+                }
+                slopes += 1;
+                g.stand(0, (x, z, floor));
+                g.players[0].yaw = (x + z * 7) & 4095;
+                hold(&mut g, 12, [0, 0]);
+                let (low, high) = soles(&g);
+                worst = (worst.0.min(low), worst.1.max(high));
+            }
+        }
+        println!("{slopes} places, soles from {worst:?}");
+        // in units: 229 to a metre
+        assert!(slopes > 50 && worst.0 > -6 && worst.1 < 14, "{worst:?} in {slopes} places");
+    }
+
+    #[test]
+    fn walks_and_jumps_smoothly_on_slopes() {
+        let mut g = playing();
+        let (x, z) = (-9488, 3700);
+        g.stand(0, (x, z, g.floor_from(x, z, 0)));
+        g.players[0].yaw = 2048; // down it
+        let mut last = g.players[0].py;
+        let mut steepest = 0;
+        for _ in 0..50 {
+            g.tick([UP, 0]);
+            steepest = steepest.max((g.players[0].py - last).abs());
+            last = g.players[0].py;
+        }
+        assert!(last > 200 && steepest <= 22, "down {last}, {steepest} in one tick");
+        // a leap back up gets somewhere
+        g.players[0].yaw = 0;
+        let before = g.players[0].pz;
+        g.tick([UP, 0]);
+        g.tick([UP | JUMP, 0]);
+        hold(&mut g, 40, [UP, 0]);
+        assert!(before - g.players[0].pz > 400, "stuck at {}", g.players[0].pz);
+    }
+
+    #[test]
+    fn v_is_noclip_once_allowed() {
+        let mut g = playing();
+        press(&mut g, 0, NOCLIP);
+        assert!(!g.players[0].noclip);
+        g.set_cheats(true, false);
+        press(&mut g, 0, NOCLIP);
+        assert!(g.players[0].noclip && !g.players[0].show_info);
+        press(&mut g, 0, NOCLIP);
+        assert!(!g.players[0].noclip);
     }
 }

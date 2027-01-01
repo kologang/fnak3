@@ -36,6 +36,8 @@ pub struct Console {
     slide: f32,
     blink: f32,
     pub input: String,
+    /// where in it one types, in letters from the start
+    pub cursor: usize,
     pub lines: Vec<(Ink, String)>,
     history: Vec<String>,
     /// which of them is being looked at; their number for none
@@ -72,14 +74,22 @@ impl Console {
             }
         }
         self.at = self.history.len();
+        self.cursor = 0;
         let extra = self.lines.len().saturating_sub(MAX_LINES);
         self.lines.drain(..extra);
+    }
+
+    /// Where the letter at the cursor, or "before" letters earlier, starts
+    fn byte(&self, before: usize) -> usize {
+        let letter = self.input.char_indices().nth(self.cursor - before);
+        letter.map_or(self.input.len(), |(i, _)| i)
     }
 
     /// Bring back the command before or after the one shown
     fn recall(&mut self, back: bool) {
         self.at = if back { self.at.saturating_sub(1) } else { (self.at + 1).min(self.history.len()) };
         self.input = self.history.get(self.at).cloned().unwrap_or_default();
+        self.cursor = self.input.chars().count();
     }
 
     fn key(&mut self, event: &KeyboardInput, ctrl: bool, game: &mut Game) {
@@ -97,15 +107,26 @@ impl Console {
         match &event.logical_key {
             Key::Escape => self.open = false,
             Key::Enter => self.submit(game),
-            Key::Backspace => {
-                self.input.pop();
+            Key::Backspace if self.cursor > 0 => {
+                self.input.remove(self.byte(1));
+                self.cursor -= 1;
             }
+            Key::Delete if self.cursor < self.input.chars().count() => {
+                self.input.remove(self.byte(0));
+            }
+            Key::ArrowLeft => self.cursor = self.cursor.saturating_sub(1),
+            Key::ArrowRight => self.cursor = (self.cursor + 1).min(self.input.chars().count()),
+            Key::Home => self.cursor = 0,
+            Key::End => self.cursor = self.input.chars().count(),
             Key::ArrowUp => self.recall(true),
             Key::ArrowDown => self.recall(false),
             _ if !ctrl => {
                 let text = event.text.as_deref().unwrap_or_default();
                 let room = MAX_INPUT.saturating_sub(self.input.chars().count());
-                self.input.extend(text.chars().filter(|&c| can_draw(c)).take(room));
+                for c in text.chars().filter(|&c| can_draw(c)).take(room) {
+                    self.input.insert(self.byte(0), c);
+                    self.cursor += 1;
+                }
             }
             _ => {}
         }
@@ -198,9 +219,12 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             Ok(format!("noclip {} for {label}", if on { "ON" } else { "OFF" }))
         }
         "spawn" => {
-            // "spawn car 1" or "spawn renault"
+            // "spawn car 1", "spawn car renault" or "spawn renault"
             let known = |name: &str| CAR_NAMES.iter().position(|car| car.eq_ignore_ascii_case(name));
             let kind = match args {
+                [car, name] if car.eq_ignore_ascii_case("car") && known(name).is_some() => {
+                    known(name).unwrap_or_default()
+                }
                 [car, number] if car.eq_ignore_ascii_case("car") => {
                     let number: Option<usize> = number.parse().ok();
                     number
@@ -293,11 +317,12 @@ mod tests {
         run(&mut g, 0, "sv_cheats 1").unwrap();
         run(&mut g, 0, "spawn car 1").unwrap();
         run(&mut g, 0, "spawn Renault").unwrap();
-        assert_eq!(g.cars.len(), 2);
-        for line in ["spawn", "spawn car", "spawn car 0", "spawn car 2", "spawn bike"] {
+        run(&mut g, 0, "spawn car renault").unwrap();
+        assert_eq!(g.cars.len(), 3);
+        for line in ["spawn", "spawn car bike", "spawn car", "spawn car 0", "spawn car 2", "spawn bike"] {
             assert!(run(&mut g, 0, line).is_err(), "{line}");
         }
-        assert_eq!(g.cars.len(), 2);
+        assert_eq!(g.cars.len(), 3);
     }
 
     #[test]
@@ -356,6 +381,23 @@ mod tests {
         assert!(app.world().resource::<Running>().0.sv_cheats);
         tap(&mut app, KeyCode::ArrowUp, Key::ArrowUp, None);
         assert_eq!(app.world().resource::<Console>().input, "sv_cheats 1");
+
+        // typing in the middle
+        let left = |app: &mut App| tap(app, KeyCode::ArrowLeft, Key::ArrowLeft, None);
+        left(&mut app);
+        left(&mut app);
+        type_in(&mut app, "xy");
+        assert_eq!(app.world().resource::<Console>().input, "sv_cheatsxy 1");
+        tap(&mut app, KeyCode::Backspace, Key::Backspace, None);
+        tap(&mut app, KeyCode::Delete, Key::Delete, None);
+        assert_eq!(app.world().resource::<Console>().input, "sv_cheatsx1");
+        for _ in 0..20 {
+            left(&mut app);
+        }
+        tap(&mut app, KeyCode::Backspace, Key::Backspace, None); // (nothing there)
+        tap(&mut app, KeyCode::ArrowRight, Key::ArrowRight, None);
+        type_in(&mut app, "-");
+        assert_eq!(app.world().resource::<Console>().input, "s-v_cheatsx1");
 
         // the Esc that closes it does not reach the game until pressed again
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);

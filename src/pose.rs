@@ -183,6 +183,25 @@ fn die_pose(verts: &mut [V3], t: i32, dir: i32) {
 }
 
 impl Pose {
+    /// Put the feet on a floor that rises by "slope" (256ths) to the left, right,
+    /// back and front: the legs give way or stretch, and the body stays upright.
+    /// Somebody "dead" for some ticks goes down onto it with all of their body
+    pub fn stand_on(&mut self, slope: [i32; 4], dead: Option<i32>) {
+        if slope == [0; 4] {
+            return;
+        }
+        let down = dead.map_or(0, |t| ramp(t, 16, 54));
+        for (v, gun) in self.body.iter_mut().map(|v| (v, false)).chain(self.gun.iter_mut().map(|v| (v, true)))
+        {
+            let [x, y, z] = *v;
+            let side = if x > 0 { slope[0] * x } else { slope[1] * -x };
+            let along = if z > 0 { slope[2] * z } else { slope[3] * -z };
+            // all of a foot, and none of the hips
+            let leg = if gun { 0 } else { ((185 + y) * 256 / 150).clamp(0, 256) };
+            v[1] -= ((side + along) / 256 * leg.max(down)) / 256;
+        }
+    }
+
     /// Go only half of the way here from an earlier pose, to soften a change
     pub fn ease_from(&mut self, old: &Pose) {
         if old.body.len() != self.body.len() {

@@ -49,6 +49,8 @@ struct Clock {
     frames: u32,
     second: f32,
     fps: u32,
+    /// what each gamepad's stick was last doing
+    sticks: std::collections::HashMap<Entity, u32>,
     /// whether player 1 last pressed something on a gamepad rather than the
     /// keyboard or mouse: the button names on screen follow it
     pad_last: Option<bool>,
@@ -110,7 +112,7 @@ fn main() {
                 run_game,
                 save_settings,
                 (scene::update_views, scene::update_world, scene::update_stage, draw_overlay),
-                (carview::update_cars, carview::update_fire, carview::update_engines),
+                (carview::update_cars, carview::update_fire, carview::update_jets, carview::update_engines),
                 fullscreen,
             )
                 .chain(),
@@ -159,6 +161,7 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, conso
         (&[ShiftLeft, ShiftRight], RUN),
         (&[Tab], ITEMS),
         (&[KeyF], DOOR),
+        (&[KeyV], NOCLIP),
         (&[KeyE], USE),
         (&[ControlLeft, ControlRight], R2),
         (&[KeyQ], L1),
@@ -243,6 +246,25 @@ fn save_settings(game: Res<Running>, mut pads: ResMut<Pads>, mut saved: ResMut<S
     }
 }
 
+/// The left stick as the D-pad, diagonals too
+fn stick(pad: &Gamepad) -> u32 {
+    let at = pad.left_stick();
+    if at.length() < 0.5 {
+        return 0;
+    }
+    // (an eighth of a turn for each direction)
+    let way = at.normalize();
+    let mut held = 0;
+    for (along, more, less) in [(way.x, RIGHT, LEFT), (way.y, UP, DOWN)] {
+        if along > 0.38 {
+            held |= more;
+        } else if along < -0.38 {
+            held |= less;
+        }
+    }
+    held
+}
+
 fn run_game(
     mut commands: Commands,
     time: Res<Time>,
@@ -258,6 +280,14 @@ fn run_game(
     // The keyboard is player 1's, and the gamepads whose "pads" says
     let mut now: Vec<_> = gamepads.iter().map(|(id, pad, _)| (id, gamepad(pad))).collect();
     now.sort_by_key(|n| n.0);
+    let mut sticks = std::collections::HashMap::new();
+    for (id, (held, tapped)) in &mut now {
+        let way = gamepads.get(*id).map_or(0, |(_, pad, _)| stick(pad));
+        *held |= way;
+        *tapped |= way & !clock.sticks.get(id).unwrap_or(&0);
+        sticks.insert(*id, way);
+    }
+    clock.sticks = sticks;
     pads.connect(&now, |id| gamepads.get(id).map_or_else(|_| default(), |(_, pad, name)| kind_of(pad, name)));
     let buttons = pads.update(time.delta_secs(), &now, keyboard(&keys, &mouse, &console));
     let mut held = [0u32; 2];
@@ -273,7 +303,8 @@ fn run_game(
         clock.pad_last = Some(false);
     }
     let first = pads.of_player(0).and_then(|id| gamepads.get(id).ok());
-    if first.is_some_and(|(_, pad, _)| pad.get_just_pressed().next().is_some()) {
+    let moved = first.is_some_and(|(id, _, _)| now.iter().any(|n| n.0 == id && n.1 .1 != 0));
+    if moved || first.is_some_and(|(_, pad, _)| pad.get_just_pressed().next().is_some()) {
         clock.pad_last = Some(true);
     }
 
@@ -402,6 +433,20 @@ mod tests {
         let window = Vec2::new(1920.0, 1080.0);
         let shown = upscale(window, UVec2::new(427, 240)) * Vec2::new(427.0, 240.0);
         assert!((shown - window).abs().max_element() < 0.01);
+    }
+
+    #[test]
+    fn the_stick_is_a_d_pad() {
+        let tilt = |x: f32, y: f32| {
+            let mut pad = Gamepad::default();
+            pad.analog_mut().set(GamepadAxis::LeftStickX, x);
+            pad.analog_mut().set(GamepadAxis::LeftStickY, y);
+            stick(&pad)
+        };
+        assert_eq!(tilt(0.2, -0.3), 0);
+        assert_eq!(tilt(0.1, 0.9), UP);
+        assert_eq!(tilt(-0.8, 0.2), LEFT);
+        assert_eq!(tilt(0.7, -0.7), RIGHT | DOWN);
     }
 
     #[test]

@@ -14,9 +14,12 @@ use crate::game::*;
 pub const CAR_NAMES: [&str; 1] = ["renault"];
 pub const MAX_CARS: usize = 6;
 pub const SEATS: usize = 4;
+/// Seconds a full tank of nitro lasts, and that it takes to fill again
+const NITRO_TIME: f32 = 6.0;
+const NITRO_FILL: f32 = 12.0;
 /// Seconds upside down until it explodes
 pub const FUSE: f32 = 3.0;
-const STEPS: usize = 4; // of the physics in a tick
+const STEPS: usize = 6; // of the physics in a tick
 const TICK: f32 = DT as f32 / 60.0;
 const STEP: f32 = TICK / STEPS as f32;
 
@@ -40,6 +43,8 @@ struct Handling {
     loss: f32,
     /// of the rear wheels' grip with the handbrake on
     handbrake: f32,
+    /// how hard nitro pushes, and up to what speed
+    nitro: (f32, f32),
     steering_lock: f32,
     wheel_radius: f32,
     /// how far springs are pressed at rest, and how much further they can go
@@ -49,7 +54,7 @@ struct Handling {
 }
 
 const RENAULT: Handling = Handling {
-    gears: [(11.0, 6.8), (20.0, 5.0), (31.0, 3.5), (44.0, 2.6)],
+    gears: [(11.0, 6.9), (20.0, 5.7), (31.0, 4.1), (44.0, 3.0)],
     reverse: (9.0, 5.0),
     drag: 0.0013,
     brake: 11.0,
@@ -57,6 +62,7 @@ const RENAULT: Handling = Handling {
     grip: 0.85,
     loss: 0.86,
     handbrake: 0.14,
+    nitro: (6.0, 52.0),
     steering_lock: 0.61,
     wheel_radius: 0.313,
     sag: 0.12,
@@ -87,6 +93,7 @@ pub struct Controls {
     /// 1 = right
     pub steer: f32,
     pub handbrake: bool,
+    pub nitro: bool,
     /// in the air: 1 = nose down
     pub lean: f32,
 }
@@ -122,6 +129,9 @@ pub struct Car {
     pub age: f32,
     /// how fast the engine turns, 0 to 1
     pub revs: f32,
+    /// how full the nitro tank is, 0 to 1, and whether it is burning now
+    pub tank: f32,
+    pub burning: bool,
     gear: usize,
     throttle: f32,
     steer: f32,
@@ -153,6 +163,8 @@ impl Car {
             fuse: None,
             age: 0.0,
             revs: 0.0,
+            tank: 1.0,
+            burning: false,
             gear: 0,
             throttle: 0.0,
             steer: 0.0,
@@ -235,6 +247,11 @@ fn body_points() -> impl Iterator<Item = Vec3> {
     sides.chain(ends).chain(corners).chain(roof)
 }
 
+/// Whether there is nitro to burn
+fn ready(car: &Car) -> bool {
+    car.tank > if car.burning { 0.0 } else { 0.1 }
+}
+
 /// Towards "target" by at most "step"
 fn approach(value: f32, target: f32, step: f32) -> f32 {
     value + (target - value).clamp(-step, step)
@@ -265,33 +282,22 @@ impl Game {
             return None;
         }
         let level = self.data.map.height_unit as f32 / UNITS;
-        let floors = self.levels(self.column_at(x, z)?);
-        floors
-            .filter(|&(floor, top)| {
-                floor as f32 * level <= highest && (top == 127 || top as f32 * level > p.y)
-            })
-            .map(|(floor, _)| floor as f32 * level)
+        self.levels(self.column_at(x, z)?)
+            .filter(|&(_, top)| top == 127 || top as f32 * level > p.y)
+            .map(|(floor, _)| self.surface(x, z, floor) as f32 / UNITS)
+            .filter(|&floor| floor <= highest)
             .last()
     }
 
-    /// The same, without the steps between the squares of the grid
+    /// The same, with kerbs and steps rounded off a little, as tyres are
     fn smooth_floor(&self, p: Vec3) -> Option<f32> {
         let highest = p.y + 0.35;
         let here = self.car_floor(p, highest)?;
-        let map = &self.data.map;
-        let cell = map.grid_cell_mm as f32 / 16.0 / UNITS;
-        let corner = in_metres(map.grid_x0, 0, map.grid_z0);
-        let (gx, gz) = ((p.x - corner.x) / cell - 0.5, (corner.z - p.z) / cell - 0.5);
-        let (tx, tz) = (gx - gx.floor(), gz - gz.floor());
-        let at = |dx: f32, dz: f32| {
-            let x = corner.x + (gx.floor() + dx + 0.5) * cell;
-            let z = corner.z - (gz.floor() + dz + 0.5) * cell;
-            let floor = self.car_floor(Vec3::new(x, p.y, z), highest);
+        let around = [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z].map(|way| {
+            let floor = self.car_floor(p + way * 0.15, highest);
             floor.filter(|f| (f - here).abs() < 0.35).unwrap_or(here)
-        };
-        let near = at(0.0, 0.0) * (1.0 - tx) + at(1.0, 0.0) * tx;
-        let far = at(0.0, 1.0) * (1.0 - tx) + at(1.0, 1.0) * tx;
-        Some(near * (1.0 - tz) + far * tz)
+        });
+        Some((here + around.iter().sum::<f32>()) / 5.0)
     }
 
     /// Which way the floor there faces
@@ -352,6 +358,11 @@ impl Game {
         }
         let (top, pull) = if pedal < 0.0 { h.reverse } else { h.gears[car.gear] };
         let drive = if braking || speed.abs() > top { 0.0 } else { pedal * pull };
+        // Nitro: once empty, it has to fill up a little before it lights again
+        let ready = self::ready(car);
+        car.burning = c.nitro && c.pedal > 0.0 && !braking && !car.wreck && ready;
+        let used = if car.burning { -STEP / NITRO_TIME } else { STEP / NITRO_FILL };
+        car.tank = (car.tank + used).clamp(0.0, 1.0);
         let revs = if car.driver().is_none() { 0.0 } else { 0.15 + 0.85 * (speed.abs() / top).min(1.0) };
         car.revs = approach(car.revs, revs, STEP * 3.0);
         let mut brake = if braking { h.brake * pedal.abs() } else { 0.0 };
@@ -416,9 +427,7 @@ impl Game {
                 // (the brakes are stronger in front)
                 let most = brake * STEP * if front { 0.3 } else { 0.2 };
                 long = stopping.clamp(-most, most);
-                if front {
-                    long += drive * STEP / 2.0;
-                }
+                long += drive * STEP / 4.0;
             }
             let wanted = side.hypot(long);
             if wanted > limit {
@@ -432,6 +441,9 @@ impl Game {
             }
         }
 
+        if car.burning && grounded >= 2 && speed < h.nitro.1 {
+            car.vel += forward * h.nitro.0 * STEP;
+        }
         car.vel -= car.vel * car.vel.length() * h.drag * STEP;
         car.spin *= 1.0 - 0.4 * STEP;
 
@@ -604,6 +616,7 @@ impl Game {
         car.age = 0.0;
         car.flipped = 0.0;
         car.revs = 0.0;
+        car.burning = false;
         car.vel += Vec3::Y * 6.5;
         car.spin += car.rot * Vec3::new(1.2, 0.5, 2.0);
         for (i, other) in self.cars.iter_mut().enumerate() {
@@ -876,6 +889,7 @@ mod tests {
     use crate::data::GameData;
 
     const LANE_X: i32 = -18000;
+    const SLOPE: (i32, i32) = (-9488, 4220);
 
     fn hold(g: &mut Game, ticks: i32, held: [u32; 2]) {
         for _ in 0..ticks {
@@ -964,7 +978,7 @@ mod tests {
             speeds.push(g.cars[0].speed());
         }
         println!("speeds each second {speeds:?}");
-        assert!((4.0..8.0).contains(&speeds[0]) && (18.0..30.0).contains(&speeds[5]), "{speeds:?}");
+        assert!((4.0..8.0).contains(&speeds[0]) && (24.0..36.0).contains(&speeds[5]), "{speeds:?}");
         assert!(speeds.windows(2).all(|s| s[1] > s[0]) && g.cars[0].gear >= 2);
         let (before, mut ticks) = (g.cars[0].speed(), 0);
         while g.cars[0].speed() > 0.5 && ticks < 200 {
@@ -1182,7 +1196,7 @@ mod tests {
             if tick % 20 == 0 {
                 buttons = [UP, UP, UP, DOWN][next() as usize % 4]
                     | [0, LEFT, RIGHT][next() as usize % 3]
-                    | [0, 0, 0, JUMP][next() as usize % 4];
+                    | [0, RUN, 0, JUMP][next() as usize % 4];
             }
             g.players[0].hearts = MAX_HEARTS;
             g.tick([buttons, 0]);
@@ -1192,7 +1206,7 @@ mod tests {
                 assert!(car.pos.is_finite() && car.rot.is_finite(), "tick {tick}");
                 assert!((-1.5..6.0).contains(&car.pos.y), "tick {tick}: at {}", car.pos);
                 assert!(x > m.grid_x0 - 100 && z > m.grid_z0 - 100, "tick {tick}: left the map");
-                assert!(car.vel.length() < 50.0, "tick {tick}: {}", car.vel);
+                assert!(car.vel.length() < 60.0, "tick {tick}: {}", car.vel);
             }
             if g.cars.is_empty() || g.cars[0].wreck {
                 break;
@@ -1200,5 +1214,52 @@ mod tests {
             farthest = farthest.max(g.cars[0].pos.distance(start));
         }
         assert!(farthest > 30.0, "{farthest}");
+    }
+
+    #[test]
+    fn nitro_pushes_until_it_runs_out() {
+        let speed = |buttons: u32| {
+            let mut g = driving();
+            hold(&mut g, 75, [buttons, 0]);
+            (g.cars[0].speed(), g.cars[0].tank)
+        };
+        let ((plain, full), (fast, used)) = (speed(UP), speed(UP | RUN));
+        println!("{plain} without nitro, {fast} with");
+        assert!(fast > plain * 1.5 && full == 1.0 && used < 0.7);
+        // Cross is both the pedal and the nitro
+        assert_eq!(speed(CROSS), (fast, used));
+        let mut g = driving();
+        g.cars[0].tank = 0.05;
+        g.cars[0].burning = true;
+        hold(&mut g, 20, [CROSS, 0]);
+        assert!(!g.cars[0].burning);
+        hold(&mut g, 380, [0; 2]);
+        assert_eq!(g.cars[0].tank, 1.0);
+    }
+
+    #[test]
+    fn wheels_follow_slopes() {
+        // down into the ditch along the south, and up the other side
+        let mut g = driving();
+        let at = in_metres(SLOPE.0, 0, SLOPE.1 - 700);
+        let car = &mut g.cars[0];
+        car.pos = at.with_y(0.5);
+        car.rot = Quat::from_rotation_y(std::f32::consts::PI);
+        car.vel = Vec3::ZERO;
+        let (mut lowest, mut worst) = (0.0f32, 0.0f32);
+        for _ in 0..110 {
+            let gas = if g.cars[0].speed() < 5.0 { UP } else { 0 };
+            g.tick([gas, 0]);
+            let car = &g.cars[0];
+            lowest = lowest.min(car.pos.y);
+            for (wheel, hub) in car.wheels.iter().zip(&g.data.cars[0].hubs) {
+                let p = car.point(*hub + Vec3::Y * wheel.offset);
+                if let Some(floor) = g.smooth_floor(p) {
+                    worst = worst.max(floor - (p.y - RENAULT.wheel_radius * car.up().y));
+                }
+            }
+        }
+        println!("down to {lowest}, wheels at most {worst} into the ground");
+        assert!(lowest < -1.0 && worst < 0.16, "{lowest} {worst}");
     }
 }

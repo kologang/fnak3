@@ -7,7 +7,7 @@ use bevy::math::{DVec2, DVec3};
 use image::RgbaImage;
 
 use super::{fifteen_bit, resize, Glb, Prim};
-use crate::data::{Map, MapTri, Texture};
+use crate::data::{Map, MapTri, Texture, GROUND_CELL};
 
 const S: f64 = 229.0; // PS1 units per metre
                       // playable area in map metres
@@ -20,6 +20,7 @@ const SPAWN: (f64, f64) = (105.0, 16.0);
 const CELL: f64 = 0.4; // of the collision grid
 const BODY_HEIGHT: f64 = 1.5;
 const OPEN: f64 = 1e9;
+const FLOOR: f64 = 0.7; // how level a floor is at least: about 45 degrees
 const TREES: [&str; 5] = ["BarkDecidious", "Trees_04", "Trees_05", "Trees", "Trees_01"];
 /// Only for show: one walks through these
 const SCENERY: [&str; 7] = [
@@ -157,7 +158,7 @@ fn collision(solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
         }
         let longest = v[0].distance(v[1]).max(v[0].distance(v[2])).max(v[1].distance(v[2]));
         let steps = (longest / (CELL / 2.0)) as i32 + 1;
-        let list = if normal.y.abs() / length > 0.7 { &mut floors } else { &mut walls };
+        let list = if normal.y.abs() / length > FLOOR { &mut floors } else { &mut walls };
         for j in 0..=steps {
             for i in 0..=steps - j {
                 let (a, b) = (i as f64 / steps as f64, j as f64 / steps as f64);
@@ -350,6 +351,32 @@ pub fn load(glb: &Glb) -> Map {
     let grid = collision(&solid, &trunks);
     let ps = |v: DVec3| DVec3::new(v.x * S, -(v.y - grid.start) * S, -v.z * S);
 
+    // The floors themselves, for standing exactly on them
+    let mut ground = Vec::new();
+    let mut ground_cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+    for v in &solid {
+        let normal = (v[1] - v[0]).cross(v[2] - v[0]);
+        let (lo, hi) = bounds(v.iter());
+        if normal.length() < 1e-9
+            || normal.y.abs() <= FLOOR * normal.length()
+            || !(hi.x > X0 && lo.x < X1 && hi.z > Z0 && lo.z < Z1)
+        {
+            continue;
+        }
+        let v = v.map(|p| (ps(p) * DVec3::new(1.0, -1.0, 1.0)).as_vec3());
+        let cells = |k: usize| {
+            let low = v.iter().map(|p| p[k]).fold(f32::MAX, f32::min);
+            let high = v.iter().map(|p| p[k]).fold(f32::MIN, f32::max);
+            (low as i32 - 1).div_euclid(GROUND_CELL)..=(high as i32 + 1).div_euclid(GROUND_CELL)
+        };
+        for x in cells(0) {
+            for z in cells(2) {
+                ground_cells.entry((x, z)).or_default().push(ground.len() as u32);
+            }
+        }
+        ground.push(v);
+    }
+
     let finish = |t: &Tri, ground: bool| {
         let tex = used.binary_search(&t.material).unwrap();
         let v = t.v.map(ps);
@@ -392,6 +419,8 @@ pub fn load(glb: &Glb) -> Map {
         span_runs: grid.span_runs,
         span_start: grid.span_start,
         spans: grid.spans,
+        ground,
+        ground_cells,
         grid_w: grid.width,
         grid_h: grid.height,
         grid_x0: (X0 * S).round() as i32,

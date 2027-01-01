@@ -27,6 +27,7 @@ Ubuntu, Bevy needs these to build:
 | Open the gate       | Cross / A    | E                      |
 | Inventory           | Triangle / Y | Tab                    |
 | Get in or out of a car | Triangle / Y | F                   |
+| Noclip, if allowed  | Select       | V                      |
 | Aim                 | R2 / RT      | Ctrl (or right click)  |
 | Quick camera        | L1 / LB      | Q                      |
 | Coordinates and FPS | Select       | H                      |
@@ -38,6 +39,8 @@ Ubuntu, Bevy needs these to build:
 | Console             | -            | F12 or ` (backtick)    |
 
 Near the closed gate there is no jumping: Cross opens it instead.
+
+The left stick does the same as the D-pad.
 
 The first gamepad is player 1's and the second is player 2's. To change that, hold
 Select on any gamepad: up and down choose a gamepad, and left and right give it to
@@ -54,7 +57,8 @@ mouse, or gamepad.
 
 F12 or the backtick key slides a Yakuake style console down from the top, and back
 up (so does Esc). Only player 1 has it, as the keyboard is theirs; the game goes
-on underneath. The up and down arrows go through earlier commands.
+on underneath. The up and down arrows go through earlier commands, and left and
+right move the cursor.
 
 | Command          | What it does                                                |
 |------------------|-------------------------------------------------------------|
@@ -62,11 +66,11 @@ on underneath. The up and down arrows go through earlier commands.
 | `host_cheats 1`  | Lets only the host, player 1, cheat (`0`: no longer)        |
 | `noclip`         | Fly through everything, or stop. Needs one of the above     |
 | `noclip p2`      | The same for player 2. Only the host can do it for others   |
-| `spawn car 1`    | Puts a car in front of you; `spawn renault` is the same one |
+| `spawn car 1`    | Puts a car in front of you. Or `spawn car renault`, or `spawn renault` |
 
 Without a number, the first two say what they are set to. On a gamepad,
 Select is `noclip` for oneself, for whoever may use it: both players under
-`sv_cheats 1`, and only player 1 under `host_cheats 1`. Player 1's Select shows the
+`sv_cheats 1`, and only player 1 under `host_cheats 1`. So is V on the keyboard. Player 1's Select shows the
 coordinates again once cheats are off; H on the keyboard always does.
 
 Flying: Cross / Space goes up, Circle, R2 / Ctrl down, and Square / Shift is faster.
@@ -77,7 +81,8 @@ both cheats off stops everybody's noclip.
 
 | Action                       | Gamepad               | Keyboard         |
 |------------------------------|-----------------------|------------------|
-| Accelerate                   | Cross / A or up       | Up or W          |
+| Accelerate                   | R2 / RT or up         | Up or W          |
+| Nitro (and accelerate)       | Cross / A             | Shift            |
 | Brake, then reverse          | Square / X or down    | Down or S        |
 | Steer                        | D-pad left and right  | Left/right, A/D  |
 | Handbrake                    | R1 / RB               | Space            |
@@ -88,6 +93,9 @@ both cheats off stops everybody's noclip.
 
 The first to get in drives, and others are passengers. Next to a car or in one,
 Triangle is for its doors and does not open the inventory; Tab still does.
+
+Nitro burns blue from the exhausts. A full tank, the bar over the hearts, lasts six
+seconds and fills up again in twelve.
 
 They drive as in GTA San Andreas: gears, tyres that grip up to a limit, steering
 that closes with speed and a handbrake that lets the rear slide. After three

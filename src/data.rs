@@ -76,6 +76,9 @@ pub struct CarModel {
     pub textures: Vec<Texture>,
 }
 
+/// The size of the squares that floors are sorted into
+pub const GROUND_CELL: i32 = 400;
+
 pub struct Map {
     pub tris: Vec<MapTri>,
     pub gate: Vec<MapTri>,
@@ -85,6 +88,10 @@ pub struct Map {
     pub span_runs: Vec<[i32; 2]>,
     pub span_start: Vec<i32>,
     pub spans: Vec<i32>,
+    /// every floor one can stand on, as it is drawn (with y up), and which of them
+    /// are over each square of GROUND_CELL units
+    pub ground: Vec<[Vec3; 3]>,
+    pub ground_cells: std::collections::HashMap<(i32, i32), Vec<u32>>,
     pub grid_w: i32,
     pub grid_h: i32,
     pub grid_x0: i32,

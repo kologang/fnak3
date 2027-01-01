@@ -16,6 +16,8 @@ use crate::game::{Game, State};
 use crate::scene::{glow, image, material, WORLD};
 use crate::Running;
 
+/// Where the exhausts end, between the two
+const EXHAUST: Vec3 = Vec3::new(0.0, -0.06, -2.1);
 const PUFFS: usize = 60;
 const BLAST_PUFFS: usize = 16;
 
@@ -32,6 +34,8 @@ pub struct CarAssets {
     looks: Vec<Look>,
     fire: Handle<PsxMaterial>,
     smoke: Handle<PsxMaterial>,
+    /// the outside of nitro's flame and its middle
+    jets: [(Handle<Mesh>, Handle<PsxMaterial>); 2],
     engine: Handle<AudioSource>,
 }
 
@@ -45,6 +49,13 @@ pub struct CarWheel(u32, usize);
 /// Which texture a part has
 #[derive(Component)]
 pub struct Painted(usize);
+
+/// Nitro's blue fire behind an exhaust, and how long it is
+#[derive(Component)]
+pub struct Jet(u32, f32);
+
+#[derive(Component)]
+pub struct JetLight(u32);
 
 /// A ball of fire or smoke
 #[derive(Component)]
@@ -107,6 +118,17 @@ pub fn setup(
     let fire = plain(&[[255, 225, 120, 255], [240, 120, 15, 255], [150, 35, 0, 255]]);
     let smoke = plain(&[[34, 32, 32, 255], [24, 22, 22, 255], [14, 13, 13, 255]]);
 
+    let blue = plain(&[[120, 190, 255, 255], [30, 90, 255, 255], [20, 40, 210, 255]]);
+    let white = plain(&[[235, 250, 255, 255], [190, 230, 255, 255], [140, 205, 255, 255]]);
+    // (pointing backwards, from the exhaust)
+    let mut cone = |radius: f32| {
+        let cone = Cone { radius, height: 1.0 }.mesh().resolution(7).build();
+        meshes.add(
+            cone.translated_by(Vec3::Y * 0.5).rotated_by(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+        )
+    };
+    let jets = [(cone(0.1), blue), (cone(0.065), white)];
+
     let ball = meshes.add(Sphere::new(1.0).mesh().ico(1).expect("a small sphere"));
     for i in 0..PUFFS {
         commands.spawn((
@@ -133,6 +155,7 @@ pub fn setup(
         looks,
         fire,
         smoke,
+        jets,
         engine: asset_server.load("sounds/engine.wav"),
     });
 }
@@ -182,6 +205,31 @@ pub fn update_cars(
             for body in &look.body {
                 parent.spawn(part(body));
             }
+            for x in [-0.45, 0.45] {
+                for ((mesh, material), (length, back)) in assets.jets.iter().zip([(0.75, 0.0), (0.35, 0.02)])
+                {
+                    parent.spawn((
+                        Jet(car.id, length),
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_translation(EXHAUST + Vec3::new(x, 0.0, -back)),
+                        Visibility::Hidden,
+                        RenderLayers::layer(WORLD),
+                    ));
+                }
+            }
+            parent.spawn((
+                JetLight(car.id),
+                PointLight {
+                    color: Color::srgb(0.3, 0.55, 1.0),
+                    intensity: 0.0,
+                    range: 6.0,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::from_translation(EXHAUST - Vec3::Z * 0.5),
+                RenderLayers::layer(WORLD),
+            ));
             for (i, wheel) in look.wheels.iter().enumerate() {
                 parent.spawn((part(wheel), CarWheel(car.id, i), wheel_place(game, car, i)));
             }
@@ -194,6 +242,28 @@ fn wheel_place(game: &Game, car: &Car, i: usize) -> Transform {
     let hub = game.data.cars[car.kind].hubs[i];
     Transform::from_translation(hub + Vec3::Y * wheel.offset)
         .with_rotation(Quat::from_rotation_y(wheel.turn) * Quat::from_rotation_x(wheel.roll))
+}
+
+/// The blue flames flicker while nitro burns
+pub fn update_jets(
+    game: Res<Running>,
+    time: Res<Time>,
+    mut jets: Query<(&Jet, &mut Transform, &mut Visibility)>,
+    mut lights: Query<(&JetLight, &mut PointLight)>,
+) {
+    let burning = |id: u32| game.0.cars.iter().any(|car| car.id == id && car.burning);
+    let t = time.elapsed_secs();
+    for (jet, mut transform, mut visibility) in &mut jets {
+        let on = burning(jet.0);
+        visibility.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+        if on {
+            let flicker = 0.85 + 0.25 * (t * 71.0 + transform.translation.x * 9.0).sin() * (t * 43.0).cos();
+            transform.scale = Vec3::new(flicker, flicker, jet.1 * flicker);
+        }
+    }
+    for (light, mut lamp) in &mut lights {
+        lamp.intensity = if burning(light.0) { 60_000.0 } else { 0.0 };
+    }
 }
 
 /// A number from 0 to 1 that looks random, the same each time
@@ -276,7 +346,9 @@ pub fn update_engines(
             None => commands.entity(entity).despawn(),
             Some(car) => {
                 if let Some(mut sink) = sink {
-                    sink.set_speed(0.6 + 1.5 * car.revs);
+                    // (nitro makes it scream)
+                    let boost = if car.burning { 1.25 } else { 1.0 };
+                    sink.set_speed((0.6 + 1.5 * car.revs) * boost);
                     sink.set_volume(Volume::Linear(0.22 + 0.25 * car.revs));
                 }
             }
