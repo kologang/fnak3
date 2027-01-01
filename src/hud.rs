@@ -681,6 +681,11 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
             if names.pad {
                 centred(c, 214, "HOLD SELECT: GAMEPADS");
             }
+            // in the window's own corner, however wide it is
+            let middle = (c.left, c.top);
+            (c.left, c.top) = (0, c.height - 240);
+            c.text_in(8, 226, concat!("v", env!("CARGO_PKG_VERSION")), [150; 3]);
+            (c.left, c.top) = middle;
         }
         State::Multiplayer => {
             centred(c, 50, "MULTIPLAYER");

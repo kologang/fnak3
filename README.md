@@ -369,7 +369,7 @@ by Riyan, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
 The RPG is [PSX Rocket Launcer - RPG](https://sketchfab.com/3d-models/psx-rocket-launcer-rpg-e2b0915570c04bdfb79cf1e76e05ca20)
 by dohnjoe/raydev, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
 
-The skibidi virus is by medusa. Its file does not name a licence.
+The skibidi virus is by medusa, who allowed this game to use it for free.
 
 The gun truck is [Twisted Metal Harbor City: Old Pickup PSX style](https://sketchfab.com/3d-models/twisted-metal-harbor-city-old-pickup-psx-style-8f4fb37275794e4d9b18c14f1148dbd8)
 by mrroblinx1, under [CC BY-NC 4.0](http://creativecommons.org/licenses/by-nc/4.0/): it may not
