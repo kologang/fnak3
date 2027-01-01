@@ -1,7 +1,7 @@
 //! Posing the characters and the pistol: the same integer maths as the PS1
 //! version, which works on vertex positions.
 
-use crate::data::{GameData, Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RUN_FRAMES, V3};
+use crate::data::{GameData, Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RUN_FRAMES, NUM_SIT_FRAMES, V3};
 use crate::math::{icos, isin, ramp};
 
 pub const COCK_TIME: i32 = 80; // ticks the whole drawing and cocking takes
@@ -30,6 +30,8 @@ pub struct PoseInput {
     pub anim: i32,
     /// whether this is a leap, and how far into the jump it is, in 256ths of a frame
     pub jump: Option<(bool, i32)>,
+    /// getting into a car: how far they sit, out of 256
+    pub sit: Option<i32>,
     pub equipped: bool,
     pub cock: i32,
     pub aim: i32,
@@ -223,7 +225,12 @@ pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
     let model = data.look(p.model, p.shirt);
     let walk_length = (NUM_FRAMES - 1) * 18;
     let mut out = Pose {
-        body: if let Some((leap, at)) = p.jump {
+        body: if let Some(sit) = p.sit.filter(|&sit| sit > 0) {
+            let first = NUM_FRAMES + NUM_RUN_FRAMES + 2 * NUM_JUMP_FRAMES;
+            let at = sit * (NUM_SIT_FRAMES - 1);
+            let frame = (at >> 8).min(NUM_SIT_FRAMES - 2);
+            blend_frames(model, first + frame, first + frame + 1, at - frame * 256)
+        } else if let Some((leap, at)) = p.jump {
             let first = NUM_FRAMES + NUM_RUN_FRAMES + leap as i32 * NUM_JUMP_FRAMES;
             let frame = (at >> 8).clamp(0, NUM_JUMP_FRAMES - 2);
             let mix = (at - frame * 256).clamp(0, 256);

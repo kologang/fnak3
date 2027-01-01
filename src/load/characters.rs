@@ -7,7 +7,9 @@ use std::sync::OnceLock;
 use bevy::math::{DMat3, DVec3};
 
 use super::{resize, shirts::Shirt, solid_texture, units, Glb};
-use crate::data::{Model, Texture, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RUN_FRAMES};
+use crate::data::{
+    Model, Texture, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RISE_FRAMES, NUM_RUN_FRAMES, NUM_SIT_FRAMES,
+};
 
 const UPPER: f64 = 56.0; // length of an upper arm
 /// The PS1's axes: y down, z away
@@ -160,6 +162,22 @@ const LEAP: [Key; 6] = [
     Key { at: 16.0, hip: [36.0, -12.0], knee: [12.0, 62.0], toe: [-8.0, 60.0], arm: [-15.0, 35.0], elbow: 55.0, lower: 60.0, lean: 10.0, ground: 1.0 },
     Key { at: 20.0, hip: [44.0, 15.0], knee: [66.0, 85.0], toe: [0.0, 55.0], arm: [15.0, -5.0], elbow: 70.0, lower: 68.0, lean: 28.0, ground: 1.0 },
     Key { at: 24.0, hip: [-8.0, 40.0], knee: [18.0, 65.0], toe: [10.0, 15.0], arm: [35.0, -25.0], elbow: 80.0, lower: 76.0, lean: 14.0, ground: 1.0 },
+];
+
+#[rustfmt::skip]
+const SIT: [Key; 2] = [
+    Key { at: 0.0, hip: [0.0; 2], knee: [0.0; 2], toe: [0.0; 2], arm: [0.0; 2], elbow: 0.0, lower: 78.0, lean: 0.0, ground: 0.0 },
+    Key { at: 8.0, hip: [84.0; 2], knee: [66.0; 2], toe: [10.0; 2], arm: [52.0; 2], elbow: 30.0, lower: 76.0, lean: 0.0, ground: 0.0 },
+];
+
+/// From lying flat (pose.rs turns the body upright meanwhile)
+#[rustfmt::skip]
+const RISE: [Key; 5] = [
+    Key { at: 0.0, hip: [0.0; 2], knee: [0.0; 2], toe: [20.0; 2], arm: [0.0; 2], elbow: 0.0, lower: 60.0, lean: 0.0, ground: 0.0 },
+    Key { at: 7.0, hip: [50.0, 20.0], knee: [85.0, 40.0], toe: [10.0; 2], arm: [20.0, 45.0], elbow: 60.0, lower: 62.0, lean: 30.0, ground: 0.0 },
+    Key { at: 13.0, hip: [95.0, 55.0], knee: [125.0, 110.0], toe: [0.0, 40.0], arm: [45.0, 30.0], elbow: 40.0, lower: 66.0, lean: 50.0, ground: 1.0 },
+    Key { at: 18.0, hip: [60.0, 30.0], knee: [85.0, 60.0], toe: [0.0, 20.0], arm: [25.0, 10.0], elbow: 30.0, lower: 72.0, lean: 34.0, ground: 1.0 },
+    Key { at: 24.0, hip: [0.0; 2], knee: [0.0; 2], toe: [0.0; 2], arm: [0.0; 2], elbow: 0.0, lower: 78.0, lean: 0.0, ground: 1.0 },
 ];
 
 fn jump_pose(rest: &[DVec3], keys: &[Key], at: f64) -> Vec<DVec3> {
@@ -356,6 +374,8 @@ fn character(person: &Plain, shirt: Option<&Shirt>) -> Model {
     for keys in [&JUMP[..], &LEAP[..]] {
         frames.extend((0..NUM_JUMP_FRAMES).map(|k| jump_pose(&rest, keys, k as f64)));
     }
+    frames.extend((0..NUM_SIT_FRAMES).map(|k| jump_pose(&rest, &SIT, k as f64)));
+    frames.extend((0..NUM_RISE_FRAMES).map(|k| jump_pose(&rest, &RISE, k as f64)));
 
     // holding the pistol (the character's right hand is at -x)
     let right: Vec<usize> =

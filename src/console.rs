@@ -331,7 +331,7 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             Ok("Flipped your car".into())
         }
         "spawn" => {
-            // "spawn car 1", "spawn car renault" or "spawn renault"
+            // "spawn car 2", "spawn car lambo" or "spawn lambo"
             let known = |name: &str| CAR_NAMES.iter().position(|car| car.eq_ignore_ascii_case(name));
             let kind = match args {
                 [car, name] if car.eq_ignore_ascii_case("car") && known(name).is_some() => {
@@ -347,7 +347,7 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
                 [car] if !car.eq_ignore_ascii_case("car") => {
                     known(car).ok_or_else(|| format!("Nothing called {car} to spawn"))?
                 }
-                _ => return Err("Usage: spawn car 1 or spawn renault".into()),
+                _ => return Err("Usage: spawn car 1 to 3, or spawn renault, lambo or bmw".into()),
             };
             if !game.may_cheat(who, who) {
                 return Err("Can't use cheat command spawn unless sv_cheats is 1".into());
@@ -431,10 +431,16 @@ mod tests {
         run(&mut g, 0, "spawn Renault").unwrap();
         run(&mut g, 0, "spawn car renault").unwrap();
         assert_eq!(g.cars.len(), 3);
-        for line in ["spawn", "spawn car bike", "spawn car", "spawn car 0", "spawn car 2", "spawn bike"] {
+        for line in ["spawn", "spawn car bike", "spawn car", "spawn car 0", "spawn car 4", "spawn bike"] {
             assert!(run(&mut g, 0, line).is_err(), "{line}");
         }
         assert_eq!(g.cars.len(), 3);
+        for (line, kind) in [("spawn lambo", 1), ("spawn car 2", 1), ("spawn car bmw", 2), ("spawn car 3", 2)]
+        {
+            g.cars.clear();
+            run(&mut g, 0, line).unwrap();
+            assert_eq!(g.cars[0].kind, kind);
+        }
     }
 
     #[test]

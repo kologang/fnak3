@@ -36,7 +36,9 @@ pub fn game_data() -> GameData {
         models: wardrobe.plain(),
         wardrobe,
         gun: gun::load(&Glb::open(&models.join("usp.glb"))),
-        cars: crate::car::CAR_NAMES.map(|n| car::load(&Glb::open(&models.join(format!("{n}.glb"))))).into(),
+        cars: crate::car::CAR_NAMES
+            .map(|n| car::load(&Glb::open(&models.join(format!("{n}.glb"))), n))
+            .into(),
     }
 }
 
@@ -48,6 +50,8 @@ struct Glb {
 /// One primitive of a mesh, where its node puts it
 struct Prim {
     node: String,
+    /// what the node hangs from
+    parent: String,
     material: usize,
     pos: Vec<DVec3>,
     uv: Vec<DVec2>,
@@ -74,6 +78,10 @@ impl Glb {
     }
 
     fn walk(&self, node: gltf::Node, parent: DMat4, out: &mut Vec<Prim>) {
+        self.walk_in(node, parent, "", out);
+    }
+
+    fn walk_in(&self, node: gltf::Node, parent: DMat4, within: &str, out: &mut Vec<Prim>) {
         let local = node.transform().matrix().map(|column| column.map(f64::from));
         let matrix = parent * DMat4::from_cols_array_2d(&local);
         if let Some(mesh) = node.mesh() {
@@ -96,6 +104,7 @@ impl Glb {
                 };
                 out.push(Prim {
                     node: node.name().unwrap_or("").to_string(),
+                    parent: within.to_string(),
                     material: primitive.material().index().expect("a material"),
                     pos,
                     uv,
@@ -104,7 +113,7 @@ impl Glb {
             }
         }
         for child in node.children() {
-            self.walk(child, matrix, out);
+            self.walk_in(child, matrix, node.name().unwrap_or(""), out);
         }
     }
 

@@ -611,6 +611,9 @@ pub fn update_world(
 
     let place = |i: usize| {
         let p = &game.players[i];
+        if let Some(entry) = game.entry_place(i) {
+            return Transform::from_translation(entry.at).with_rotation(turn(entry.yaw));
+        }
         Transform::from_translation(world(p.px, p.py, p.pz)).with_rotation(turn(p.yaw))
     };
     for (body, cloth, gun, flash, mut transform, mut visibility) in &mut parts {
@@ -626,7 +629,8 @@ pub fn update_world(
             continue;
         };
         let p = &game.players[i];
-        let visible = visible && game.state == State::Play && p.is_playing() && p.car.is_none();
+        let visible =
+            visible && game.state == State::Play && p.is_playing() && (p.car.is_none() || p.entry.is_some());
         *visibility = if visible { Visibility::Inherited } else { Visibility::Hidden };
         *transform = place(i);
     }

@@ -17,14 +17,13 @@ use crate::scene::{glow, image, material, WORLD};
 use crate::sound::heard;
 use crate::Running;
 
-/// Where the exhausts end, between the two
-const EXHAUST: Vec3 = Vec3::new(0.0, -0.06, -2.1);
 const PUFFS: usize = 60;
 const BLAST_PUFFS: usize = 16;
 
 /// What is drawn of each kind of car
 struct Look {
     body: Vec<(Handle<Mesh>, usize)>,
+    flaps: Vec<(Handle<Mesh>, usize)>,
     wheels: Vec<(Handle<Mesh>, usize)>,
     /// one for each texture, and the same burnt black
     paint: [Vec<Handle<PsxMaterial>>; 2],
@@ -46,6 +45,11 @@ pub struct CarBody(u32);
 
 #[derive(Component)]
 pub struct CarWheel(u32, usize);
+
+/// A part of a car's body that dents: one of the body's, or after those one of its
+/// flaps, and the dents it is shown with
+#[derive(Component)]
+pub struct Panel(u32, usize, [f32; 8]);
 
 /// Which texture a part has
 #[derive(Component)]
@@ -69,9 +73,37 @@ pub struct FireLight;
 pub struct Engine(u32);
 
 fn mesh(part: &CarPart) -> Mesh {
+    mesh_at(part, part.pos.clone())
+}
+
+/// A part pushed in where the car is dented. "hinge" is where it is on the car
+fn dented(part: &CarPart, hinge: Vec3, dents: &[f32; 8], (lo, hi): (Vec3, Vec3)) -> Mesh {
+    let middle = (lo + hi) / 2.0;
+    let half = (hi - lo) / 2.0;
+    let pos = part.pos.iter().map(|&p| {
+        let at = p + hinge - middle;
+        let mut moved = Vec3::ZERO;
+        for (k, &dent) in dents.iter().enumerate().filter(|d| *d.1 > 0.0) {
+            let (s, c) = (k as f32 * std::f32::consts::TAU / 8.0).sin_cos();
+            // (the corners are further out than a circle has them)
+            let out = 1.0 / s.abs().max(c.abs());
+            let spot = Vec3::new(s * out * half.x, 0.0, c * out * half.z);
+            let near = (1.0 - (at - spot).with_y(0.0).length() / 1.35).max(0.0);
+            // the same for vertices in the same place, or it would come apart
+            let cell = (at * 9.0).round();
+            let rough = (cell.dot(Vec3::new(12.9, 78.2, 37.7)).sin() * 43758.5).rem_euclid(1.0);
+            let deep = dent * near * (0.35 + 0.65 * rough);
+            moved -= Vec3::new(s * 0.34, 0.1 * (rough - 0.3), c * 0.5) * deep;
+        }
+        p + moved
+    });
+    mesh_at(part, pos.collect())
+}
+
+fn mesh_at(part: &CarPart, pos: Vec<Vec3>) -> Mesh {
     let indices = part.tris.iter().flatten().map(|&i| i as u32).collect();
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, part.pos.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, part.uv.clone())
         .with_inserted_indices(Indices::U32(indices));
     mesh.compute_smooth_normals();
@@ -99,15 +131,18 @@ pub fn setup(
                 .map(|t| images.add(image(t, ImageSamplerDescriptor::nearest())))
                 .collect();
             let paint = [128.0, 42.0].map(|light| {
-                let painted = textures.iter().map(|t| {
-                    let mut m = material(&settings, t.clone(), false, true);
+                let painted = textures.iter().zip(&car.textures).map(|(t, from)| {
+                    let masked = from.rgba.chunks_exact(4).any(|p| p[3] == 0);
+                    let mut m = material(&settings, t.clone(), masked, true);
                     m.base.emissive = glow(light);
                     materials.add(m)
                 });
                 painted.collect()
             });
             let mut all = |parts: &[CarPart]| parts.iter().map(|p| (meshes.add(mesh(p)), p.tex)).collect();
-            Look { body: all(&car.body), wheels: all(&car.wheels), paint }
+            let (body, wheels) = (all(&car.body), all(&car.wheels));
+            let flaps = car.flaps.iter().map(|f| (meshes.add(mesh(&f.part)), f.part.tex)).collect();
+            Look { body, flaps, wheels, paint }
         })
         .collect();
 
@@ -166,8 +201,10 @@ pub fn update_cars(
     mut commands: Commands,
     game: Res<Running>,
     assets: Res<CarAssets>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut bodies: Query<(Entity, &CarBody, &mut Transform, &Children), Without<CarWheel>>,
     mut wheels: Query<(&CarWheel, &mut Transform), Without<CarBody>>,
+    mut panels: Query<(&mut Panel, &mut Transform, &mut Mesh3d), (Without<CarBody>, Without<CarWheel>)>,
     mut parts: Query<(&Painted, &mut MeshMaterial3d<PsxMaterial>)>,
 ) {
     let game = &game.0;
@@ -192,6 +229,22 @@ pub fn update_cars(
             *transform = wheel_place(game, car, wheel.1);
         }
     }
+    for (mut panel, mut transform, mut shown) in &mut panels {
+        let Some(car) = find(panel.0) else { continue };
+        let model = &game.data.cars[car.kind];
+        let flap = panel.1.checked_sub(model.body.len()).map(|i| &model.flaps[i]);
+        if let Some(flap) = flap {
+            transform.rotation = Quat::from_scaled_axis(flap.turn * car.open[flap.which]);
+        }
+        if panel.2 != car.dents {
+            panel.2 = car.dents;
+            let all = || model.body.iter().flat_map(|part| part.pos.iter().copied());
+            let bounds = (all().fold(Vec3::MAX, Vec3::min), all().fold(Vec3::MIN, Vec3::max));
+            let (part, hinge) = flap
+                .map_or((&model.body[panel.1.min(model.body.len() - 1)], Vec3::ZERO), |f| (&f.part, f.hinge));
+            shown.0 = meshes.add(dented(part, hinge, &car.dents, bounds));
+        }
+    }
     for car in &game.cars {
         if bodies.iter().any(|b| b.1 .0 == car.id) {
             continue;
@@ -203,17 +256,23 @@ pub fn update_cars(
         };
         let place = Transform::from_translation(car.origin()).with_rotation(car.rot);
         commands.spawn((CarBody(car.id), place, Visibility::default())).with_children(|parent| {
-            for body in &look.body {
-                parent.spawn(part(body));
+            for (i, body) in look.body.iter().enumerate() {
+                parent.spawn((part(body), Panel(car.id, i, [0.0; 8]), Transform::default()));
             }
-            for x in [-0.45, 0.45] {
+            for (i, flap) in look.flaps.iter().enumerate() {
+                let hinge = game.data.cars[car.kind].flaps[i].hinge;
+                let panel = Panel(car.id, look.body.len() + i, [0.0; 8]);
+                parent.spawn((part(flap), panel, Transform::from_translation(hinge)));
+            }
+            let exhaust = car.handling().exhaust;
+            for x in [-exhaust.x, exhaust.x] {
                 for ((mesh, material), (length, back)) in assets.jets.iter().zip([(0.75, 0.0), (0.35, 0.02)])
                 {
                     parent.spawn((
                         Jet(car.id, length),
                         Mesh3d(mesh.clone()),
                         MeshMaterial3d(material.clone()),
-                        Transform::from_translation(EXHAUST + Vec3::new(x, 0.0, -back)),
+                        Transform::from_translation(Vec3::new(x, exhaust.y, exhaust.z - back)),
                         Visibility::Hidden,
                         RenderLayers::layer(WORLD),
                     ));
@@ -228,7 +287,7 @@ pub fn update_cars(
                     shadow_maps_enabled: false,
                     ..default()
                 },
-                Transform::from_translation(EXHAUST - Vec3::Z * 0.5),
+                Transform::from_translation(exhaust.with_x(0.0) - Vec3::Z * 0.5),
                 RenderLayers::layer(WORLD),
             ));
             for (i, wheel) in look.wheels.iter().enumerate() {
@@ -285,6 +344,15 @@ fn puffs(game: &Game) -> Vec<(Vec3, f32, bool)> {
             let place = at + way * burst * (1.0 + 2.2 * scatter(i, 3)) + Vec3::Y * t * (0.6 + rise);
             let size = (0.4 + burst * (0.6 + 0.7 * scatter(i, 4))) * (1.0 - t / BLAST_TIME).max(0.0).sqrt();
             out.push((place, size, t > 0.35 + 0.6 * scatter(i, 5)));
+        }
+    }
+    // Smoke from a battered one
+    for car in game.cars.iter().filter(|car| !car.wreck && car.damage() > 0.45) {
+        for i in 0..4 {
+            let t = (car.age * 0.9 + i as f32 / 4.0).fract();
+            let at = car.point(Vec3::new(scatter(i, 8) * 0.8 - 0.4, 0.4, 1.6));
+            let strength = (car.damage() - 0.35).min(0.6);
+            out.push((at + Vec3::Y * t * 1.5, strength * (0.15 + 0.35 * t) * (1.0 - t * t), true));
         }
     }
     // Flames from the bonnet: more and more before it blows, and on the wreck
@@ -352,7 +420,7 @@ pub fn update_engines(
                 if let Some(mut sink) = sink {
                     // (nitro makes it scream)
                     let boost = if car.burning { 1.25 } else { 1.0 };
-                    sink.set_speed((0.6 + 1.5 * car.revs) * boost);
+                    sink.set_speed((0.6 + 1.5 * car.revs) * boost * car.handling().pitch);
                     sink.set_volume(Volume::Linear((0.22 + 0.25 * car.revs) * near));
                 }
             }

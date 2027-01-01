@@ -146,6 +146,16 @@ impl Jump {
     }
 }
 
+/// Getting into a car, or out
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub leaving: bool,
+    pub time: i32,
+    /// where they stood, and which way they faced
+    pub from: V3,
+    pub yaw: i32,
+}
+
 #[derive(Clone, Default)]
 pub struct Player {
     held: u32,
@@ -192,6 +202,8 @@ pub struct Player {
     pub safe: (i32, i32, i32),
     /// the car this player is in
     pub car: Option<u32>,
+    /// on the way into it or out of it
+    pub entry: Option<Entry>,
     /// ticks before a car can hurt them again
     pub safe_time: i32,
     /// which way the camera turns to, in a car
@@ -236,6 +248,9 @@ impl Player {
             && [self.cock, self.aim, self.fire_time, self.look, self.ease, self.safe_time]
                 .iter()
                 .all(|v| (0..1000).contains(v))
+            && self
+                .entry
+                .is_none_or(|e| (0..1000).contains(&e.time) && e.from.into_iter().all(small) && small(e.yaw))
             && self.jump.is_none_or(|j| {
                 (0..1000).contains(&j.time) && (1..1000).contains(&j.up) && (0..1000).contains(&j.speed)
             })
@@ -269,6 +284,7 @@ impl Player {
     /// Get into a car
     pub fn sit(&mut self, car: u32) {
         self.car = Some(car);
+        self.entry = None;
         self.safe = (self.px, self.pz, self.height);
         self.cam_goal = self.cam_yaw;
         self.frame = 0;
@@ -289,6 +305,7 @@ impl Player {
 wire_enum!(Gate { Closed, Opening, Open, Closing });
 wire_enum!(JumpStage { TakeOff, Air, Landing });
 wire!(Jump { leap, stage, time, up, speed });
+wire!(Entry { leaving, time, from, yaw });
 wire!(Player {
     held,
     hit,
@@ -327,6 +344,7 @@ wire!(Player {
     noclip,
     safe,
     car,
+    entry,
     safe_time,
     cam_goal,
     cam_yaw,
@@ -1416,6 +1434,7 @@ impl Game {
 
     fn pose_player(&mut self, index: usize) {
         self.feel_slope(index);
+        let entry = self.entry_place(index);
         let p = &self.players[index];
         let death = (p.hearts <= 0).then(|| (self.round_time.unwrap_or(0), p.fall_dir));
         let jump = p.jump.filter(|_| p.hearts > 0).map(|j| (j.leap, j.progress(p.fall_speed)));
@@ -1424,11 +1443,13 @@ impl Game {
             &PoseInput {
                 model: p.model,
                 shirt: p.shirt,
-                frame: p.frame,
+                // (they walk up to the door)
+                frame: entry.map_or(p.frame, |e| if e.walking { 1 + self.round_ticks(index) } else { 0 }),
                 sprint: p.sprint,
+                sit: entry.map(|e| e.sit),
                 anim: p.anim,
                 jump,
-                equipped: p.equipped,
+                equipped: p.equipped && entry.is_none(),
                 cock: p.cock,
                 aim: p.aim,
                 pitch: p.pitch,
@@ -1436,12 +1457,19 @@ impl Game {
                 death,
             },
         );
-        posed.stand_on(p.slope, death.map(|d| d.0));
+        if entry.is_none() {
+            posed.stand_on(p.slope, death.map(|d| d.0));
+        }
         if p.ease > 0 {
             posed.ease_from(&self.poses[index]);
             self.players[index].ease -= 1;
         }
         self.poses[index] = posed;
+    }
+
+    /// A frame of walking that goes with getting into a car
+    fn round_ticks(&self, index: usize) -> i32 {
+        self.players[index].entry.map_or(0, |e| e.time / 3 % (NUM_FRAMES - 1))
     }
 
     /// How solid the "won" or "lost" title is, 0-255

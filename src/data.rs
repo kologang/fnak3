@@ -6,6 +6,10 @@ pub const NUM_FRAMES: i32 = 17; // standing + 16 of walking
 pub const NUM_RUN_FRAMES: i32 = 8;
 /// Of each jump: 8 steps of taking off, 8 in the air and 8 of landing
 pub const NUM_JUMP_FRAMES: i32 = 25;
+/// From standing to sitting in a car
+pub const NUM_SIT_FRAMES: i32 = 9;
+/// Getting up, from straight to standing, by way of a crouch
+pub const NUM_RISE_FRAMES: i32 = 25;
 
 use bevy::math::{Vec2, Vec3};
 
@@ -34,7 +38,8 @@ pub struct Model {
     pub shirt_uvs: Vec<Vec2>,
     pub shirt_tris: Vec<[usize; 3]>,
     /// NUM_FRAMES of standing and walking, then NUM_RUN_FRAMES of running,
-    /// then NUM_JUMP_FRAMES of jumping on the spot and as many of leaping forwards
+    /// then NUM_JUMP_FRAMES of jumping on the spot and as many of leaping forwards,
+    /// then NUM_SIT_FRAMES and NUM_RISE_FRAMES
     pub verts: Vec<V3>,
     pub uvs: Vec<[i32; 2]>,
     pub tris: Vec<[usize; 3]>,
@@ -73,8 +78,20 @@ pub struct CarPart {
     pub tex: usize,
 }
 
+/// A door or lid
+pub struct Flap {
+    /// 0 = left door, 1 = right door, 2 = boot, 3 = bonnet
+    pub which: usize,
+    /// what it turns about, which the part's vertices are around
+    pub hinge: Vec3,
+    /// the axis, as long as how far it opens
+    pub turn: Vec3,
+    pub part: CarPart,
+}
+
 pub struct CarModel {
     pub body: Vec<CarPart>,
+    pub flaps: Vec<Flap>,
     /// front left, front right, rear left and rear right, each around its middle
     pub wheels: Vec<CarPart>,
     /// where those middles are

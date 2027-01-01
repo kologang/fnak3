@@ -72,6 +72,8 @@ right move the cursor.
 | `noclip p2`      | The same for player 2. Only the host can do it for others   |
 | `flip`           | Turns the car you are in upside down. Needs cheats too      |
 | `spawn car 1`    | Puts a car in front of you. Or `spawn car renault`, or `spawn renault` |
+| `spawn car 2`    | The same with a Lambo: also `spawn car lambo`, `spawn lambo` |
+| `spawn car 3`    | The same with a BMW: also `spawn car bmw`, `spawn bmw`      |
 
 Without a number, the first two say what they are set to. On a gamepad,
 Select is `noclip` for oneself, for whoever may use it: both players under
@@ -111,6 +113,10 @@ can reach the port can take the free place.
 | Nose up or down, in the air  | D-pad up and down     | Up/down, W/S     |
 | Look behind                  | L1 / LB               | Q                |
 | Get in or out                | Triangle / Y          | F                |
+
+The Lambo is the fastest and has two seats, the others have four. Crashes dent a
+car where it was hit. The BMW's doors open for whoever gets in, and those, its
+bonnet and its boot spring open when battered. A badly damaged car smokes.
 
 The first to get in drives, and others are passengers. Next to a car or in one,
 Triangle is for its doors and does not open the inventory; Tab still does.
@@ -164,6 +170,8 @@ loader (`src/load`) still expects things about them:
   are set at the top of `map.rs`.
 - `psx_characters_pack.glb`: one mesh for each character, standing in a T-pose.
   The skin menu shows five.
+- `lambo.glb`, `bmw.glb`: `src/load/car.rs` says which way round they are, and
+  what their wheels and doors are called.
 - `renault.glb`: the body and wheels hang from a node called `Car`, and the wheels'
   names start with `Tire`. How it drives is set in `src/car.rs`.
 - `drip.glb`: the T-shirts are the objects called `t_shirt`, each around its own
