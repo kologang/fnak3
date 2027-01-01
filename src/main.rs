@@ -139,6 +139,7 @@ fn main() {
     game.volume = settings.volume;
     game.crosshair = settings.crosshair;
     game.controls = settings.controls.clone();
+    game.legend = settings.legend;
     game.name = settings.name.clone();
     // (the file may have been changed by hand)
     let (models, shirts) = (game.data.models.len(), game.data.wardrobe.shirts() + 1);
@@ -364,6 +365,7 @@ fn save_settings(
         volume: g.volume,
         crosshair: g.crosshair,
         controls: g.controls.clone(),
+        legend: g.legend,
         pads: chosen,
         skin: g.skin,
         name: g.name.clone(),

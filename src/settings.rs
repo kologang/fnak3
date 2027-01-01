@@ -20,6 +20,8 @@ pub struct Settings {
     pub volume: usize,
     pub crosshair: Crosshair,
     pub controls: Controls,
+    /// whether the screen names the buttons
+    pub legend: bool,
     /// the gamepad each player was given in the menu (see pads.rs for its name)
     pub pads: [Option<String>; 2],
     /// the character and shirt, from 0
@@ -37,6 +39,7 @@ impl Default for Settings {
             volume: 10,
             crosshair: Crosshair::default(),
             controls: Controls::default(),
+            legend: false,
             pads: [None, None],
             skin: (0, 0),
             name: String::new(),
@@ -69,6 +72,8 @@ impl Settings {
                 out.crosshair = numbers.try_into().map(Crosshair::from_numbers).unwrap_or_default();
             } else if let Some(action) = key.strip_prefix("key ") {
                 out.controls.load(action, value);
+            } else if key == "legend" {
+                out.legend = value == "on";
             } else if key == "character" {
                 out.skin.0 = value.parse().unwrap_or(0);
             } else if key == "shirt" {
@@ -97,6 +102,9 @@ impl Settings {
         text += &format!("character={}\nshirt={}\n", self.skin.0, self.skin.1);
         let cross = self.crosshair.numbers().map(|n| n.to_string()).join(",");
         text += &format!("volume={}\ncrosshair={cross}\n", self.volume);
+        if self.legend {
+            text += "legend=on\n";
+        }
         text += &self.controls.save();
         if !self.name.is_empty() {
             text += &format!("nickname={}\n", self.name);
@@ -121,6 +129,7 @@ mod tests {
         controls.set(4, 1, Some(crate::controls::Input::Key(bevy::prelude::KeyCode::KeyJ)));
         let set = Settings {
             controls,
+            legend: true,
             color: 1,
             volume: 3,
             crosshair: Crosshair::from_numbers([9, 0, 2, 4, 0, 1]),

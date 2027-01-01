@@ -56,6 +56,7 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | Aim                 | R2 / RT      | Right mouse button (or Ctrl) |
 | Look straight ahead again | L1 / LB | Q                     |
 | Coordinates and FPS | Select       | H                      |
+| Names of the keys   |              | L                      |
 | Pause menu          | Start        | Esc or Backspace       |
 | Back, close items   | Circle / B   | Esc or Backspace       |
 | Join or leave (P2)  | Start        | -                      |
@@ -68,6 +69,9 @@ mouse buttons. Choose one, press Enter and then the new key; Delete leaves it em
 key that did something else before no longer does. RESET ALL goes back to those above. In the menus
 the arrows, Space, Enter and Esc always work too, and Esc always opens the pause menu. The
 gamepad's buttons stay as they are.
+
+In the world the screen only says what can be done right there, such as opening the gate or getting
+into a car. L shows what all the other buttons do in the bottom right corner, and hides it again.
 
 CREDITS scrolls slowly by itself. Down, on the keyboard or the D-pad, or the mouse wheel makes it
 faster, and up goes back.

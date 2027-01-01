@@ -458,7 +458,7 @@ const KEY_WIDTH: i32 = 66;
 
 /// Where a key is in the controls' menu
 fn key_at(row: usize, slot: usize) -> [i32; 2] {
-    [110 + slot as i32 * 69, 24 + row as i32 * 9]
+    [110 + slot as i32 * 69, 20 + row as i32 * 9]
 }
 
 fn controls_menu(c: &mut Canvas, game: &Game, names: &Names) {
@@ -886,6 +886,65 @@ fn nametag(game: &Game, me: &Player, them: &Player, split: bool) -> Option<(i32,
     game.trace_clear(eye, head - Vec3::Y * 0.3).then_some(at)
 }
 
+/// What the buttons do, bottom right, with the whole screen for one player
+fn legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
+    let p = &game.players[index];
+    let driving = p.car.is_some();
+    let key = |what: Do| names.controls.key(what);
+    let armed = game.car_of(p).is_some_and(|car| !car.handling().guns.is_empty() && !car.wreck);
+    if armed {
+        right_to(c, 188, &format!("{}:GUNS", names.key("O", Do::Fire)));
+    }
+    if driving && names.pad {
+        c.text(64, 200, "UP/R2:GAS X:NITRO SQUARE:BRAKE");
+        c.text(72, 212, "R1:HANDBRAKE TRI:OUT L1:BEHIND");
+    } else if driving {
+        right_to(c, 200, &format!("{}:DRIVE {}:HANDBRAKE", names.controls.walk(), key(Do::Jump)));
+        let [run, door, behind] = [Do::Run, Do::Door, Do::Behind].map(key);
+        right_to(c, 212, &format!("{run}:NITRO {door}:OUT {behind}:BEHIND"));
+    }
+    if names.pad {
+        if driving {
+        } else if p.noclip {
+            c.text(144, 200, "X:UP O:DOWN TRI:ITEMS");
+        } else {
+            c.text(176, 200, "X:JUMP TRI:ITEMS");
+        }
+        if p.equipped && !driving {
+            c.text(184, 188, "R2:AIM  R1:FIRE");
+        }
+        if !driving {
+            c.text(80, 212, "L.STICK:MOVE R:LOOK SQUARE:RUN");
+        }
+        if game.may_cheat(index, index) {
+            c.text(80, 224, "L3+R3:VIEW SEL:NOCLIP ST:MENU");
+        } else {
+            c.text(104, 224, "L3+R3:VIEW SEL:HUD ST:MENU");
+        }
+    } else {
+        if driving {
+        } else if p.noclip {
+            let [up, down, items] = [Do::Jump, Do::Down, Do::Items].map(key);
+            right_to(c, 200, &format!("{up}:UP {down}:DOWN  {items}:ITEMS"));
+        } else {
+            right_to(c, 200, &format!("{}:JUMP {}:ITEMS", key(Do::Jump), key(Do::Items)));
+        }
+        if p.equipped && !driving {
+            right_to(c, 188, &format!("{}:AIM {}:FIRE", key(Do::Aim), key(Do::Fire)));
+        }
+        if !driving {
+            right_to(c, 212, &format!("{}:MOVE {}:RUN", names.controls.walk(), key(Do::Run)));
+        }
+        if game.may_cheat(index, index) {
+            right_to(c, 176, &format!("{}:NOCLIP", key(Do::Noclip)));
+        }
+        let text = format!("{}:VIEW {}:HUD ESC:MENU", key(Do::View), key(Do::Hud));
+        let full = format!("{text} {}:FULL", key(Do::Full));
+        // (as much as there is room for next to the hearts)
+        right_to(c, 224, if full.len() > 30 { &text } else { &full });
+    }
+}
+
 /// Over one player's view of the world
 fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names: &Names) {
     // where this view starts and how high it is, and what to add to stay in the
@@ -1010,10 +1069,10 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     let (x, y, z) = (p.px - map.spawn_x, -p.py, p.pz - map.spawn_z);
     if split {
         c.left = right;
-        if (index == 1 || names.pad) && game.may_cheat(index, index) {
+        if game.legend && (index == 1 || names.pad) && game.may_cheat(index, index) {
             c.text(200, 76, "SELECT: NOCLIP");
         }
-        if p.noclip {
+        if game.legend && p.noclip {
             if index == 1 || names.pad {
                 c.text(216, 88, "X:UP  O:DOWN");
             } else {
@@ -1037,64 +1096,13 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         return;
     }
 
-    // Button legend, bottom right (out of the way of the aim)
+    // (out of the way of the aim)
     if p.sighting() && !p.show_info {
         return;
     }
-    c.left = right;
-    let driving = p.car.is_some();
-    let key = |what: Do| names.controls.key(what);
-    let armed = game.car_of(p).is_some_and(|car| !car.handling().guns.is_empty() && !car.wreck);
-    if armed {
-        right_to(c, 188, &format!("{}:GUNS", names.key("O", Do::Fire)));
-    }
-    if driving && names.pad {
-        c.text(64, 200, "UP/R2:GAS X:NITRO SQUARE:BRAKE");
-        c.text(72, 212, "R1:HANDBRAKE TRI:OUT L1:BEHIND");
-    } else if driving {
-        right_to(c, 200, &format!("{}:DRIVE {}:HANDBRAKE", names.controls.walk(), key(Do::Jump)));
-        let [run, door, behind] = [Do::Run, Do::Door, Do::Behind].map(key);
-        right_to(c, 212, &format!("{run}:NITRO {door}:OUT {behind}:BEHIND"));
-    }
-    if names.pad {
-        if driving {
-        } else if p.noclip {
-            c.text(144, 200, "X:UP O:DOWN TRI:ITEMS");
-        } else {
-            c.text(176, 200, "X:JUMP TRI:ITEMS");
-        }
-        if p.equipped && !driving {
-            c.text(184, 188, "R2:AIM  R1:FIRE");
-        }
-        if !driving {
-            c.text(80, 212, "L.STICK:MOVE R:LOOK SQUARE:RUN");
-        }
-        if game.may_cheat(index, index) {
-            c.text(80, 224, "L3+R3:VIEW SEL:NOCLIP ST:MENU");
-        } else {
-            c.text(104, 224, "L3+R3:VIEW SEL:HUD ST:MENU");
-        }
-    } else {
-        if driving {
-        } else if p.noclip {
-            let [up, down, items] = [Do::Jump, Do::Down, Do::Items].map(key);
-            right_to(c, 200, &format!("{up}:UP {down}:DOWN  {items}:ITEMS"));
-        } else {
-            right_to(c, 200, &format!("{}:JUMP {}:ITEMS", key(Do::Jump), key(Do::Items)));
-        }
-        if p.equipped && !driving {
-            right_to(c, 188, &format!("{}:AIM {}:FIRE", key(Do::Aim), key(Do::Fire)));
-        }
-        if !driving {
-            right_to(c, 212, &format!("{}:MOVE {}:RUN", names.controls.walk(), key(Do::Run)));
-        }
-        if game.may_cheat(index, index) {
-            right_to(c, 176, &format!("{}:NOCLIP", key(Do::Noclip)));
-        }
-        let text = format!("{}:VIEW {}:HUD ESC:MENU", key(Do::View), key(Do::Hud));
-        let full = format!("{text} {}:FULL", key(Do::Full));
-        // (as much as there is room for next to the hearts)
-        right_to(c, 224, if full.len() > 30 { &text } else { &full });
+    if game.legend {
+        c.left = right;
+        legend(c, game, index, names);
     }
     if at_gate {
         c.left = middle;

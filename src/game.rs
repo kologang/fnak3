@@ -44,6 +44,7 @@ pub const R1: u32 = 1 << 20; // the handbrake in a car, and fires on foot
 pub const NOCLIP: u32 = 1 << 21; // V, for those who may
 pub const DUCK: u32 = 1 << 22; // Ctrl: flies down in noclip, and aims otherwise
 pub const VIEW: u32 = 1 << 23; // C, or both sticks pressed: first person or not
+pub const LEGEND: u32 = 1 << 24; // L: whether the screen names the buttons
 pub const INFO: u32 = 1 << 16; // H on the keyboard: as SELECT, but never noclip
 
 /// Pixels a second that the credits go by themselves, and with a button
@@ -623,6 +624,8 @@ pub struct Game {
     /// for one to be pressed
     pub slot: usize,
     pub binding: Option<(usize, usize)>,
+    /// whether what the buttons do is shown in the corner
+    pub legend: bool,
     /// how far the credits have gone up, in the screen's pixels
     pub credits: f32,
     /// the character and shirt of whoever plays at this computer
@@ -695,6 +698,7 @@ impl Game {
             slot: 0,
             binding: None,
             credits: 0.0,
+            legend: false,
             skin: (0, 0),
             name: String::new(),
             name_box: Line::default(),
@@ -2160,6 +2164,7 @@ impl Game {
             self.use_menu(Self::in_menus(hit), DT);
         } else {
             let p = &self.players[self.viewer(0)];
+            self.legend ^= hit & LEGEND != 0 && !p.using;
             // (at the PC they only leave that)
             if hit & (BACK | START) != 0 && !p.inventory && !p.choosing && !p.using {
                 self.go(State::Paused, 0);
@@ -3281,6 +3286,21 @@ mod tests {
         assert_eq!(g.credits, 0.0);
         press(&mut g, 0, CIRCLE);
         assert!(g.state == State::Menu && g.menu_item == 4);
+    }
+
+    #[test]
+    fn the_legend_is_shown_when_asked_for() {
+        let mut g = playing();
+        assert!(!g.legend);
+        g.tick([LEGEND, 0]);
+        g.tick([LEGEND, 0]);
+        assert!(g.legend, "once for each press");
+        press(&mut g, 0, START);
+        press(&mut g, 0, LEGEND);
+        assert!(g.legend, "not in a menu");
+        press(&mut g, 0, START);
+        press(&mut g, 0, LEGEND);
+        assert!(!g.legend);
     }
 
     /// Two players with a pistol in the first one's hand, who faces the second
