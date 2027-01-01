@@ -19,14 +19,29 @@ use image::{imageops::FilterType, RgbaImage};
 
 use crate::data::{GameData, Texture, V3};
 
-/// The assets folder, found the way Bevy finds it
+/// The assets folder: where cargo says the project is, next to the program or in a
+/// folder that is in (as `target/release` is in the project), or where it was started
 pub fn asset_dir() -> PathBuf {
-    std::env::var_os("BEVY_ASSET_ROOT")
-        .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok()?.parent().map(Path::to_path_buf))
-        .unwrap_or_default()
-        .join("assets")
+    let told = ["BEVY_ASSET_ROOT", "CARGO_MANIFEST_DIR"].into_iter().find_map(std::env::var_os);
+    if let Some(told) = told {
+        return PathBuf::from(told).join("assets");
+    }
+    let program = std::env::current_exe().unwrap_or_default();
+    // (a link to the program may be somewhere else. On Windows that would give the
+    // path its long form, which not everything can read)
+    let program = if cfg!(windows) { program } else { program.canonicalize().unwrap_or(program) };
+    find_assets(&program).or_else(|| find_assets(&std::env::current_dir().ok()?.join("here"))).unwrap_or_else(
+        || {
+            eprintln!("fnak3 needs its \"assets\" folder next to it, in {}", program.display());
+            std::process::exit(1)
+        },
+    )
+}
+
+/// The nearest folder of the game's assets, from a file's own folder up
+fn find_assets(file: &Path) -> Option<PathBuf> {
+    let all = file.ancestors().skip(1).map(|folder| folder.join("assets"));
+    all.into_iter().find(|assets| assets.join("models/deathmatch.glb").is_file())
 }
 
 pub fn game_data() -> GameData {
@@ -43,6 +58,21 @@ pub fn game_data() -> GameData {
         cars: crate::car::CAR_NAMES
             .map(|n| car::load(&Glb::open(&models.join(format!("{n}.glb"))), n))
             .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assets_are_found_from_the_program() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let assets = Some(project.join("assets"));
+        for program in ["fnak3", "fnak3.exe", "target/release/fnak3", "target/x/release/fnak3.exe"] {
+            assert_eq!(find_assets(&project.join(program)), assets, "{program}");
+        }
+        assert_eq!(find_assets(Path::new("/fnak3")), None);
     }
 }
 

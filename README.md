@@ -15,6 +15,28 @@ Ubuntu, Bevy needs these to build:
 
     sudo apt install pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
 
+On Windows, install Rust from [rustup.rs](https://rustup.rs), with the Visual Studio C++ build
+tools that its installer offers, and then `cargo run` works there too.
+
+### Without cargo
+
+To start the game by itself, build it and put the program next to the `assets` folder.
+On Linux:
+
+    cargo build --release
+    cp target/release/fnak3 .
+    ./fnak3
+
+On Windows:
+
+    cargo build --release
+    copy target\release\fnak3.exe .
+    fnak3.exe
+
+The program looks for `assets` in its own folder and those that one is in, and then from where
+it was started, so `target/release/fnak3` works as well. To give the game to
+somebody, the program and the `assets` folder (without `assets/models/originals`) are all it takes.
+
 ## Controls
 
 | Action              | Gamepad      | Keyboard (player 1)    |
@@ -208,7 +230,7 @@ Esc or player 1's Start opens the pause menu over the world: resume, options, sk
 and quit to the main menu. The world waits behind it, except online.
 
 All of that, the gamepads' players and the address last joined are saved in
-`~/.config/fnak3/settings.txt`.
+`~/.config/fnak3/settings.txt`, and on Windows in `%APPDATA%\fnak3\settings.txt`.
 
 ## Layout
 

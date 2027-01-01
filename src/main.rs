@@ -133,15 +133,23 @@ fn main() {
     let (models, shirts) = (game.data.models.len(), game.data.wardrobe.shirts() + 1);
     game.skin = (settings.skin.0 % models, settings.skin.1 % shirts);
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "fnak3".into(),
-                mode: WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
-                resolution: WindowResolution::new(WINDOW.x, WINDOW.y),
-                ..default()
-            }),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "fnak3".into(),
+                        mode: WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
+                        resolution: WindowResolution::new(WINDOW.x, WINDOW.y),
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(AssetPlugin {
+                    // (the same folder as the models come from, however the game was started)
+                    file_path: load::asset_dir().to_string_lossy().into_owned(),
+                    ..default()
+                }),
+        )
         // set before the plugin, which keeps what is already there
         .insert_resource(PsxRenderSettings {
             render_resolution: UVec2::new(320, 240),
