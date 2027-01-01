@@ -411,7 +411,7 @@ impl Game {
         let noises: Vec<V3> = self
             .sounds
             .iter()
-            .filter(|s| matches!(s.0, Sound::Shot | Sound::Boom | Sound::Crash))
+            .filter(|s| matches!(s.0, Sound::Shot | Sound::Launch | Sound::Boom | Sound::Crash))
             .map(|s| s.1)
             .collect();
         let mut enemies = std::mem::take(&mut self.enemies);

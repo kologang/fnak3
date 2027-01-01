@@ -73,6 +73,12 @@ while of driving.
 In first person the pistol is always up, and fires without aiming first. In a car
 it is the view from the bonnet.
 
+The inventory has a handgun and an RPG: left and right go from one to the other, and the
+select button takes it in hand or puts it away. A rocket flies to what is under the
+crosshair, and its explosion kills within 3 metres, whoever fired it too, and hurts and
+throws people over within 7. It blows up a vehicle that it hits, and those near it lose
+health. The next one goes in by itself, in two seconds.
+
 While aiming, the shot goes where the crosshair is. All menus can be used with the
 mouse too.
 
@@ -109,6 +115,7 @@ right move the cursor.
 | `spawn car 3`    | The same with a BMW: also `spawn car bmw`, `spawn bmw`      |
 | `spawn car 4`    | The same with the gun truck: also `spawn truck`             |
 | `spawn motor 1`  | The same with the motocross bike: also `spawn cross`, `spawn motor cross` |
+| `spawn pc`       | Puts a PC on a table in front of you, which works like the one in the ruin |
 | `spawn enemy`    | Puts an armed enemy in front of you. Needs cheats too        |
 
 Without a number, the first two say what they are set to. On a gamepad,
@@ -206,6 +213,9 @@ sits down at it. The first time it shows Windows XD starting, and then a real we
 browser, which begins at YouTube. Esc, Start or the red cross leaves it, and what it
 plays goes on, heard from where it stands and no further than 90 metres away.
 
+A marker shows which way that PC is and how far, also through walls. `spawn pc` puts more of
+them anywhere, up to seven. They all show the same pages, and one hears the nearest.
+
 | At the PC            | Gamepad        | Keyboard and mouse    |
 |----------------------|----------------|-----------------------|
 | Point                | Left stick     | Mouse                 |
@@ -241,6 +251,8 @@ All of that, the gamepads' players and the address last joined are saved in
 - `src/fence.rs`: the wire mesh fence, and how it falls over
 - `src/car.rs`: cars: driving, crashes, explosions, getting in and out
 - `src/guns.rs`: the gun truck's guns, and what bullets do to cars
+- `src/rocket.rs`: the RPG's rockets
+- `src/desk.rs`: where the PCs are
 - `src/paint.rs`: the colours of `respray`
 - `src/carview.rs`: draws them and their fire, and plays their engines
 - `src/pc.rs`: the PC: its screen, mouse, keyboard and sound
@@ -282,6 +294,7 @@ loader (`src/load`) still expects things about them:
   where the glass of the monitor is.
 - `drip.glb`: the T-shirts are the objects called `t_shirt`, each around its own
   middle. `src/load/shirts.rs` fits them on the characters.
+- `rpg.glb`: `src/load/rpg.rs` says where its grip is, and puts the rocket in its mouth.
 - `usp.glb`: the slide is found by how many triangles its pieces have.
 
 Detailed models can be made as coarse as those of the PS1 first:
@@ -313,6 +326,9 @@ by Tomitos, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
 The motocross bike is [2026 Yamaha YZ450F](https://sketchfab.com/3d-models/2026-yamaha-yz450f-e11e3f32763247b4a1d66aea8e6ce71a)
 by Res1n, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Changed: `examples/lowpoly.rs`
 made it coarser, from 29,661 triangles to 2,599.
+
+The RPG is [PSX Rocket Launcer - RPG](https://sketchfab.com/3d-models/psx-rocket-launcer-rpg-e2b0915570c04bdfb79cf1e76e05ca20)
+by dohnjoe/raydev, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
 
 The gun truck is [Twisted Metal Harbor City: Old Pickup PSX style](https://sketchfab.com/3d-models/twisted-metal-harbor-city-old-pickup-psx-style-8f4fb37275794e4d9b18c14f1148dbd8)
 by mrroblinx1, under [CC BY-NC 4.0](http://creativecommons.org/licenses/by-nc/4.0/): it may not

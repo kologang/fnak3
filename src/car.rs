@@ -38,7 +38,7 @@ const NITRO_FILL: f32 = 12.0;
 /// Seconds upside down until it explodes
 pub const FUSE: f32 = 3.0;
 const STEPS: usize = 6; // of the physics in a tick
-const TICK: f32 = DT as f32 / 60.0;
+pub const TICK: f32 = DT as f32 / 60.0;
 pub const STEP: f32 = TICK / STEPS as f32;
 
 const GRAVITY: f32 = 15.0; // heavier than life, like San Andreas
@@ -672,6 +672,9 @@ impl Game {
     }
 
     fn probe(&self, p: Vec3, middle: Vec3) -> Probe {
+        if self.in_desk(p) {
+            return Probe::Wall;
+        }
         // (even for a part that has sunk in a little)
         match self.car_floor(p, (p.y + 0.35).max(middle.y - 0.5)) {
             None => Probe::Wall,
@@ -1021,6 +1024,7 @@ impl Game {
             self.throw_off(player, hit);
         }
         self.fire_guns();
+        self.fly_rockets();
         for id in exploding {
             self.explode(id);
         }
@@ -1045,7 +1049,7 @@ impl Game {
     }
 
     /// Blow a car up, with everybody in it and around it
-    fn explode(&mut self, id: u32) {
+    pub fn explode(&mut self, id: u32) {
         let Some(at) = self.car_index(id) else { return };
         let middle = self.cars[at].pos;
         let riders = self.cars[at].seats;

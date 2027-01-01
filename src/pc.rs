@@ -20,7 +20,8 @@ use bevy_psx::prelude::*;
 
 use crate::browser::{self, address_of, Browser, Page, Shape, PAGE};
 use crate::console::{Console, Line};
-use crate::data::{CarPart, GameData};
+use crate::data::{CarPart, GameData, Texture};
+use crate::desk::{MAX_DESKS, TABLE};
 use crate::game::{Game, State, ZOOM};
 use crate::hud::Canvas;
 use crate::pads::Pads;
@@ -137,10 +138,11 @@ fn close_up(data: &GameData, view: Vec2, focal: f32) -> (f32, Vec2) {
 }
 
 /// Where the camera goes for that
-pub fn in_front(data: &GameData, view: Vec2, focal: f32) -> Transform {
-    let pc = &data.pc;
-    let middle = (pc.screen[0] + pc.screen[2]) / 2.0;
-    let out = pc.faces();
+pub fn in_front(game: &Game, desk: usize, view: Vec2, focal: f32) -> Transform {
+    let data = &game.data;
+    let Some((middle, out)) = game.desks.get(desk).map(|desk| desk.screen(&data.pc)) else {
+        return default();
+    };
     let (away, _) = close_up(data, view, focal);
     Transform::from_translation(middle + out * away).looking_to(-out, Vec3::Y)
 }
@@ -166,6 +168,60 @@ fn blank(width: i32, height: i32) -> Image {
     );
     image.sampler = ImageSampler::linear();
     image
+}
+
+/// One of the PCs, and the table that comes with those that were put there
+#[derive(Component)]
+pub struct DeskView(usize);
+#[derive(Component)]
+pub struct DeskTable(usize);
+
+/// Put every PC where it is
+pub fn place(
+    game: Res<Running>,
+    mut desks: Query<(&DeskView, &mut Transform, &mut Visibility), Without<DeskTable>>,
+    mut tables: Query<(&DeskTable, &mut Visibility)>,
+) {
+    let game = &game.0;
+    for (view, mut transform, mut visibility) in &mut desks {
+        let desk = game.desks.get(view.0).filter(|_| game.state == State::Play);
+        visibility.set_if_neq(if desk.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        if let Some(desk) = desk {
+            transform.set_if_neq(desk.moved(&game.data.pc));
+        }
+    }
+    for (view, mut visibility) in &mut tables {
+        let own = game.desks.get(view.0).is_some_and(|desk| desk.own);
+        visibility.set_if_neq(if own { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+/// Planks
+fn wood() -> Texture {
+    let mut rgba = Vec::new();
+    for y in 0..32u32 {
+        for x in 0..32u32 {
+            let grain = (x * 7 + y * 131 + (x / 5) * (y * 3 + 11)) % 13;
+            let gap = if y % 8 == 0 { 0.55 } else { 1.0 };
+            let light = gap * (0.8 + grain as f32 * 0.02 + ((y / 8) * 5 % 3) as f32 * 0.06);
+            rgba.extend([104.0, 70.0, 42.0].map(|c: f32| (c * light) as u8 & 0xf8));
+            rgba.push(255);
+        }
+    }
+    Texture { size: 32, rgba }
+}
+
+/// A table around the middle of its top
+fn table_mesh() -> Mesh {
+    let board =
+        Cuboid::new(TABLE.x * 2.0, 0.045, TABLE.z * 2.0).mesh().build().translated_by(Vec3::Y * -0.0225);
+    let mut mesh = board;
+    for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let at = Vec3::new(x * (TABLE.x - 0.05), -TABLE.y / 2.0 - 0.02, z * (TABLE.z - 0.05));
+        let leg = Cuboid::new(0.055, TABLE.y - 0.04, 0.055).mesh().build().translated_by(at);
+        mesh.merge(&leg).expect("the same kind of mesh");
+    }
+    mesh
 }
 
 fn part_mesh(part: &CarPart) -> Mesh {
@@ -196,13 +252,6 @@ pub fn setup(
             materials.add(material(&settings, texture, false, true))
         })
         .collect();
-    for part in &model.parts {
-        commands.spawn((
-            Mesh3d(meshes.add(part_mesh(part))),
-            MeshMaterial3d(looks[part.tex].clone()),
-            RenderLayers::layer(WORLD),
-        ));
-    }
     let glass = CarPart {
         pos: model.screen.to_vec(),
         uv: vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y],
@@ -214,11 +263,28 @@ pub fn setup(
     pc.glass = materials.add(material(&settings, pc.small.clone(), false, true));
     pc.pixels = [6, 7, 9, 255].repeat((WIDE * HIGH) as usize);
     pc.cursor = Vec2::new(WIDE as f32, HIGH as f32) / 2.0;
-    commands.spawn((
-        Mesh3d(meshes.add(part_mesh(&glass))),
-        MeshMaterial3d(pc.glass.clone()),
-        RenderLayers::layer(WORLD),
-    ));
+    let mut pieces: Vec<_> =
+        model.parts.iter().map(|part| (meshes.add(part_mesh(part)), looks[part.tex].clone())).collect();
+    pieces.push((meshes.add(part_mesh(&glass)), pc.glass.clone()));
+    let wood = images.add(scene::image(&wood(), bevy::image::ImageSamplerDescriptor::nearest()));
+    let wood = materials.add(material(&settings, wood, false, true));
+    let table = meshes.add(table_mesh());
+    let stands = Transform::from_translation(model.table).with_rotation(Quat::from_rotation_y(model.turn));
+    for i in 0..MAX_DESKS {
+        commands.spawn((DeskView(i), Transform::default(), Visibility::Hidden)).with_children(|desk| {
+            for (mesh, look) in &pieces {
+                desk.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(look.clone()), RenderLayers::layer(WORLD)));
+            }
+            desk.spawn((
+                DeskTable(i),
+                Mesh3d(table.clone()),
+                MeshMaterial3d(wood.clone()),
+                stands,
+                Visibility::Hidden,
+                RenderLayers::layer(WORLD),
+            ));
+        });
+    }
     // between the world and what is written over it
     commands.spawn((
         Sprite::from_image(pc.large.clone()),
@@ -665,12 +731,18 @@ pub fn show(
         sprite.custom_size = Some(size);
     }
 
-    let middle = (game.data.pc.screen[0] + game.data.pc.screen[2]) / 2.0;
-    let eyes = (0..if is_split(game) { 2 } else { 1 }).map(|view| {
+    // (all of them show the same, and the nearest is heard)
+    let (mut away, mut middle) = (f32::MAX, Vec3::ZERO);
+    for view in 0..if is_split(game) { 2 } else { 1 } {
         let p = &game.players[game.viewer(view)];
-        crate::car::in_metres(p.cam_x, p.cam_y, p.cam_z)
-    });
-    let away = eyes.map(|eye| eye.distance(middle)).fold(f32::MAX, f32::min);
+        let eye = crate::car::in_metres(p.cam_x, p.cam_y, p.cam_z);
+        for desk in &game.desks {
+            let screen = desk.screen(&game.data.pc).0;
+            if eye.distance(screen) < away {
+                (away, middle) = (eye.distance(screen), screen);
+            }
+        }
+    }
     let in_world = game.state == State::Play;
     let running = pc.running();
     if let Some(browser) = &pc.browser {

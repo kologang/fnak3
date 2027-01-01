@@ -1,6 +1,6 @@
 [package]
 name = "fnak3"
-version = "0.0.23"
+version = "0.0.24"
 edition = "2021"
 
 [dependencies]

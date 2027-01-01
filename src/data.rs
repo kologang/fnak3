@@ -89,6 +89,8 @@ pub struct Gun {
     pub tex: Texture,
     pub muzzle_y: i32,
     pub muzzle_z: i32,
+    /// the triangles from here on are the rocket in it
+    pub rocket_from: usize,
 }
 
 /// A piece of a car, in metres
@@ -129,6 +131,10 @@ pub struct Pc {
     pub textures: Vec<Texture>,
     /// the corners of the screen: upper left, upper right, lower right, lower left
     pub screen: [Vec3; 4],
+    /// the middle of the top of the table it stands on, and which way it faces from
+    /// there: 0 is along z
+    pub table: Vec3,
+    pub turn: f32,
 }
 
 impl Pc {
@@ -201,6 +207,7 @@ pub struct GameData {
     pub models: Vec<Model>,
     pub wardrobe: Wardrobe,
     pub gun: Gun,
+    pub rpg: Gun,
     pub enemy: EnemyModel,
     pub pc: Pc,
     /// in the order of `car::CAR_NAMES`
@@ -210,6 +217,15 @@ pub struct GameData {
 impl GameData {
     pub fn load() -> Self {
         crate::load::game_data()
+    }
+
+    /// What somebody has in their hands
+    pub fn weapon(&self, weapon: usize) -> &Gun {
+        if weapon == crate::game::RPG {
+            &self.rpg
+        } else {
+            &self.gun
+        }
     }
 
     /// A character wearing a shirt: 0 is none

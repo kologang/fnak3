@@ -17,11 +17,11 @@ use crate::data::{CarPart, Texture};
 use crate::game::{Game, State};
 use crate::guns::TRACER_TIME;
 use crate::paint::repaint;
-use crate::scene::{glow, image, material, WORLD};
+use crate::scene::{self, glow, image, material, WORLD};
 use crate::sound::heard;
 use crate::Running;
 
-const PUFFS: usize = 110;
+const PUFFS: usize = 170;
 const TRACERS: usize = 12;
 /// The health below which a car smokes
 const SMOKES: f32 = 650.0;
@@ -75,6 +75,12 @@ pub struct JetLight(u32);
 /// A ball of fire or smoke
 #[derive(Component)]
 pub struct Puff(usize);
+
+/// One of the RPG's rockets, and the light of the last one
+#[derive(Component)]
+pub struct RocketMesh(usize);
+#[derive(Component)]
+pub struct RocketLight;
 
 #[derive(Component)]
 pub struct Tracer(usize);
@@ -185,6 +191,24 @@ pub fn setup(
             shadow_maps_enabled: false,
             ..default()
         },
+        Transform::default(),
+        RenderLayers::layer(WORLD),
+    ));
+    let rocket = meshes.add(scene::rocket_mesh(&game.0.data));
+    let look = images.add(scene::image(&game.0.data.rpg.tex, ImageSamplerDescriptor::nearest()));
+    let look = materials.add(material(&settings, look, false, true));
+    for i in 0..crate::rocket::MAX_ROCKETS {
+        commands.spawn((
+            RocketMesh(i),
+            Mesh3d(rocket.clone()),
+            MeshMaterial3d(look.clone()),
+            Visibility::Hidden,
+            RenderLayers::layer(WORLD),
+        ));
+    }
+    commands.spawn((
+        RocketLight,
+        PointLight { color: Color::srgb(1.0, 0.65, 0.3), intensity: 0.0, range: 14.0, ..default() },
         Transform::default(),
         RenderLayers::layer(WORLD),
     ));
@@ -406,6 +430,22 @@ fn puffs(game: &Game) -> Vec<(Vec3, f32, bool)> {
             out.push((place, size, t > 0.35 + 0.6 * scatter(i, 5)));
         }
     }
+    // A rocket's flame, and the smoke it leaves behind
+    for rocket in &game.rockets {
+        out.push((
+            rocket.pos - rocket.way * 0.55,
+            0.1 + 0.04 * scatter((rocket.age * 90.0) as usize, 1),
+            false,
+        ));
+        for i in 1..14 {
+            let back = i as f32 * 0.75 - rocket.gone % 0.75;
+            // (nor right in front of whoever fired it)
+            if back + 2.5 < rocket.gone {
+                let at = rocket.pos - rocket.way * (0.6 + back);
+                out.push((at + Vec3::Y * back * 0.02, 0.06 + back * 0.014, true));
+            }
+        }
+    }
     // Smoke from a battered one, thicker the less health it has
     let smoking = |car: &&Car| !car.wreck && car.health < SMOKES;
     for car in game.cars.iter().filter(smoking) {
@@ -446,6 +486,31 @@ fn engine(car: &Car, across: f32, along: f32) -> Vec3 {
         Vec3::new(across * 0.3, 0.3, along * 0.4)
     } else {
         Vec3::new(across, h.deck - 0.15, h.front * 0.72 + along * 0.5)
+    }
+}
+
+/// The RPG's rockets on their way
+pub fn update_rockets(
+    game: Res<Running>,
+    mut rockets: Query<(&RocketMesh, &mut Transform, &mut Visibility), Without<RocketLight>>,
+    mut lights: Query<(&mut Transform, &mut PointLight), With<RocketLight>>,
+) {
+    for (mesh, mut transform, mut visibility) in &mut rockets {
+        let Some(rocket) = game.0.rockets.get(mesh.0) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        visibility.set_if_neq(Visibility::Inherited);
+        let up = if rocket.way.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+        *transform = Transform::from_translation(rocket.pos).looking_to(-rocket.way, up);
+        transform.rotate_local_z(rocket.age * 9.0);
+    }
+    for (mut transform, mut light) in &mut lights {
+        let last = game.0.rockets.last();
+        light.intensity = last.map_or(0.0, |_| 90_000.0);
+        if let Some(rocket) = last {
+            transform.translation = rocket.pos - rocket.way * 0.8;
+        }
     }
 }
 

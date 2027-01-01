@@ -19,7 +19,7 @@ use bevy::{
 };
 use bevy_psx::prelude::*;
 
-use crate::data::{MapTri, Model, Texture, UNITS, V3};
+use crate::data::{GameData, MapTri, Model, Texture, UNITS, V3};
 use crate::game::{flash_shape, Game, State};
 use crate::pose::place_gun;
 
@@ -118,6 +118,9 @@ pub struct Assets3d {
     dressed: HashMap<(usize, usize), [Handle<Mesh>; 2]>,
     gun_meshes: [Handle<Mesh>; 2],
     flash_meshes: [Handle<Mesh>; 2],
+    /// each item as the inventory shows it, and what it is made of in the world
+    items: [(Handle<Mesh>, Handle<PsxMaterial>); 2],
+    held_materials: [Handle<PsxMaterial>; 2],
 }
 
 /// How far the picture is in front of the eye, in its pixels
@@ -192,6 +195,18 @@ fn posed_mesh(verts: &[V3], tris: &[[usize; 3]], uvs: &[[i32; 2]]) -> Mesh {
         .with_inserted_indices(Indices::U32(indices));
     mesh.compute_smooth_normals();
     mesh
+}
+
+/// The RPG's rocket by itself, around its middle, with its nose towards z
+pub fn rocket_mesh(data: &GameData) -> Mesh {
+    let gun = &data.rpg;
+    let tris = &gun.tris[gun.rocket_from..];
+    let along = || tris.iter().flatten().map(|&i| gun.verts[i]);
+    let middle: V3 = std::array::from_fn(|k| {
+        (along().map(|v| v[k]).min().unwrap_or(0) + along().map(|v| v[k]).max().unwrap_or(0)) / 2
+    });
+    let verts: Vec<V3> = gun.verts.iter().map(|v| std::array::from_fn(|k| (v[k] - middle[k]) / 4)).collect();
+    posed_mesh(&verts, tris, &gun.uvs)
 }
 
 /// Those of some triangles that belong to the arms, with "first" added to their
@@ -348,6 +363,9 @@ pub fn setup(
     };
     let gun_material = character(gun_texture.clone(), 128.0, false);
     let held_gun_material = character(gun_texture.clone(), 128.0, true);
+    let rpg_texture = images.add(image(&data.rpg.tex, nearest.clone()));
+    let held_materials = [held_gun_material.clone(), character(rpg_texture.clone(), 128.0, true)];
+    let rpg_material = character(rpg_texture, 128.0, false);
     let flame = Texture {
         size: 3,
         rgba: [[255, 240, 180, 255], [220, 110, 10, 255], [90, 20, 0, 255]].concat().repeat(3),
@@ -366,7 +384,7 @@ pub fn setup(
     let arm_meshes = [0, 1].map(|_| meshes.add(still(0)));
     let sleeve_meshes = [0, 1].map(|_| meshes.add(still(0)));
     let plain: Vec<Handle<Mesh>> = (0..MODELS).map(|model| meshes.add(still(model))).collect();
-    let gun_verts = place_gun(&data, [0, 0, 0], 2, 0, 0);
+    let gun_verts = place_gun(&data.gun, [0, 0, 0], 2, 0, 0);
     let gun_meshes = [0, 1].map(|_| meshes.add(posed_mesh(&gun_verts, &data.gun.tris, &data.gun.uvs)));
     let dummy = [[[0, 0, 0], [0, 0, 0], [0, 0, 0]]; 10];
     let flash_meshes = [0, 1].map(|_| meshes.add(flash_mesh(&dummy)));
@@ -434,8 +452,11 @@ pub fn setup(
     }
 
     // Each view's stage
-    let full_gun = place_gun(&data, [0, 24, 20], 0, 0, 0);
+    let full_gun = place_gun(&data.gun, [0, 24, 20], 0, 0, 0);
     let full_gun = meshes.add(posed_mesh(&full_gun, &data.gun.tris, &data.gun.uvs));
+    // (much longer, and turning around its middle)
+    let full_rpg = place_gun(&data.rpg, [0, 30, 50], 2, 0, 0);
+    let full_rpg = meshes.add(posed_mesh(&full_rpg, &data.rpg.tris, &data.rpg.uvs));
     let square = meshes.add(Rectangle::new(1.0, 1.0));
     let mut dim = StandardMaterial::from_color(Color::BLACK);
     dim.emissive = Color::srgb_u8(34, 34, 40).to_linear();
@@ -493,6 +514,7 @@ pub fn setup(
             PsxCamera,
         ));
     }
+    let items = [(full_gun.clone(), gun_material.clone()), (full_rpg, rpg_material)];
     commands.spawn((
         Stage::EquippedGun,
         Mesh3d(full_gun),
@@ -515,6 +537,8 @@ pub fn setup(
         dressed: default(),
         gun_meshes,
         flash_meshes,
+        items,
+        held_materials,
     });
 }
 
@@ -621,7 +645,7 @@ pub fn update_views(
                 Transform::from_translation(world(p.cam_x, p.cam_y, p.cam_z)).looking_to(forward, Vec3::Y);
             if p.zoom > 0 {
                 // on the way to the PC's screen
-                let to = crate::pc::in_front(&game.data, Vec2::new(size.x as f32, height as f32), focal);
+                let to = crate::pc::in_front(game, p.desk, Vec2::new(size.x as f32, height as f32), focal);
                 let t = p.zoom as f32 / crate::game::ZOOM as f32;
                 let t = t * t * (3.0 - 2.0 * t);
                 Transform::from_translation(eye.translation.lerp(to.translation, t))
@@ -653,6 +677,7 @@ pub fn update_world(
         ),
         (Without<MuzzleLight>, Without<GateMesh>),
     >,
+    mut looks: Query<(Option<&HeldGun>, Option<&Own>, &mut MeshMaterial3d<PsxMaterial>)>,
     mut lights: Query<(&MuzzleLight, &mut Transform, &mut PointLight)>,
     mut gates: Query<
         &mut Transform,
@@ -670,6 +695,15 @@ pub fn update_world(
     let data = &game.data;
     for mut gate in &mut gates {
         gate.translation = world(0, 0, game.gate_slide);
+    }
+
+    for (gun, own, mut look) in &mut looks {
+        let i = match (gun, own) {
+            (Some(gun), _) => gun.0,
+            (_, Some(&Own::Gun(i))) => i,
+            _ => continue,
+        };
+        look.set_if_neq(MeshMaterial3d(assets.held_materials[game.poses[i].weapon].clone()));
     }
 
     let mut muzzles = [None; 2];
@@ -725,7 +759,9 @@ pub fn update_world(
         }
         if !pose.gun.is_empty() {
             if let Some(mut mesh) = meshes.get_mut(&assets.gun_meshes[i]) {
-                *mesh = posed_mesh(&pose.gun, &data.gun.tris, &data.gun.uvs);
+                let gun = data.weapon(pose.weapon);
+                let tris = if pose.loaded { &gun.tris[..] } else { &gun.tris[..gun.rocket_from] };
+                *mesh = posed_mesh(&pose.gun, tris, &gun.uvs);
             }
         }
         if pose.firing {
@@ -848,8 +884,8 @@ pub fn update_stage(
     }
     const CHOSEN: (f32, f32) = (160.0, 97.0); // and 900 units away
 
-    for (part, mut transform, mut visibility, mut mesh, material) in &mut parts {
-        let mut placed = None;
+    for (part, mut transform, mut visibility, mut mesh, mut material) in &mut parts {
+        let (mut placed, mut shown) = (None, None::<usize>);
         match *part {
             Stage::Model(view, model) => {
                 let (chosen, shirt, spin) = dressing(game, view);
@@ -875,7 +911,7 @@ pub fn update_stage(
                         } else {
                             Quat::from_rotation_y(-(at.x / -at.z).atan())
                         };
-                        if let Some(mut material) = material {
+                        if let Some(material) = &mut material {
                             material.0 = assets.model_materials[model][light].clone();
                         }
                         placed = Some(Transform::from_translation(at).with_rotation(facing));
@@ -901,7 +937,9 @@ pub fn update_stage(
             }
             Stage::Gun(view) => {
                 if shows(game, view) == Shows::Inventory {
-                    let spin = turn(game.players[game.viewer(view)].spin);
+                    let p = &game.players[game.viewer(view)];
+                    let spin = turn(p.spin);
+                    shown = Some(p.item);
                     let at = if split {
                         let top = if view == 1 { 4.0 } else { 12.0 };
                         on_screen(160.0, top + 39.0, 900.0 * focal / 320.0)
@@ -913,6 +951,7 @@ pub fn update_stage(
             }
             Stage::EquippedGun => {
                 if !split && shows(game, 0) == Shows::Inventory && game.players[game.viewer(0)].equipped {
+                    shown = Some(game.players[game.viewer(0)].weapon);
                     let at = on_screen(264.0, 52.0, 1700.0);
                     placed = Some(Transform::from_translation(at).with_rotation(turn(3072)));
                 }
@@ -928,6 +967,11 @@ pub fn update_stage(
                     placed = Some(Transform::from_translation(at).with_scale(size.with_z(1.0)));
                 }
             }
+        }
+        if let (Some(item), Some(material)) = (shown, &mut material) {
+            let (look, paint) = &assets.items[item];
+            mesh.set_if_neq(Mesh3d(look.clone()));
+            material.set_if_neq(MeshMaterial3d(paint.clone()));
         }
         *visibility = if placed.is_some() { Visibility::Inherited } else { Visibility::Hidden };
         if let Some(t) = placed {

@@ -8,11 +8,13 @@ use bevy::math::Vec3;
 
 use crate::car::{Car, Controls};
 use crate::data::{GameData, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
+use crate::desk::Desk;
 use crate::enemy::{Enemy, MAX_ENEMIES};
 use crate::fence::Fence;
 use crate::hud::Crosshair;
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Lying, Pose, PoseInput, COCK_TIME};
+use crate::rocket::Rocket;
 use crate::wire::{wire, wire_enum, Wire};
 
 pub const UP: u32 = 1 << 0;
@@ -60,6 +62,13 @@ pub const SHOT_RANGE: f32 = 9000.0;
 const BODY: i32 = 30; // how far the player stays from walls
 pub const BLOCKED: i32 = -128;
 const FIRE_DELAY: i32 = 20;
+/// What can be held: the numbers of the items
+pub const PISTOL: usize = 0;
+pub const RPG: usize = 1;
+pub const ITEM_NAMES: [&str; 2] = ["HANDGUN", "RPG"];
+/// Ticks until the RPG has its next rocket, and when that is taken
+pub const RELOAD: i32 = 132;
+const RELOADS: i32 = 46;
 // Jumps: ticks until the feet leave the floor and ticks of landing, on the spot
 // and leaping; and upward speeds, in sixteenths of a unit per tick
 const TAKE_OFF: [i32; 2] = [6, 4];
@@ -87,9 +96,8 @@ pub const MAX_HEARTS: i32 = 5;
 const TITLE_START: i32 = 30; // the body gets a moment before the title
 const TITLE_FADE: i32 = 45;
 const TITLE_STAY: i32 = 180; // 3 seconds, from when it starts to appear
-/// 60ths of a second to lean in to the PC's screen, and from how far one can
+/// 60ths of a second to lean in to the PC's screen
 pub const ZOOM: i32 = 40;
-const PC_REACH: f32 = 380.0;
 const TITLE_END: i32 = TITLE_START + TITLE_STAY + TITLE_FADE;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,6 +136,9 @@ pub enum Sound {
     Hurt,
     Boom,
     Crash,
+    /// a rocket leaves, and the next one goes in
+    Launch,
+    Reload,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -271,6 +282,9 @@ pub struct Player {
     ease: i32, // ticks left of softening the change to another animation
     pub inventory: bool,
     pub equipped: bool,
+    /// which of the items is in their hands when one is, and which they look at
+    pub weapon: usize,
+    pub item: usize,
     pub cock: i32,
     pub aim: i32,
     /// how far up the aim is, in the game's angles
@@ -324,6 +338,8 @@ pub struct Player {
     /// sits at the PC, and how close to its screen the camera is, up to ZOOM
     pub using: bool,
     pub zoom: i32,
+    /// which of the PCs that is
+    pub desk: usize,
 }
 
 impl Player {
@@ -340,6 +356,8 @@ impl Player {
             [self.yaw, self.spin, self.cam_yaw, self.cam_goal, self.view, self.legs, self.vx, self.vz];
         self.model < models
             && self.shirt <= shirts
+            && self.weapon < ITEM_NAMES.len()
+            && self.item < ITEM_NAMES.len()
             && places.into_iter().chain(others).chain(angles).chain(self.slope).all(small)
             && [self.fx >> 12, self.fz >> 12].into_iter().all(small)
             && [self.safe.0, self.safe.1, self.tilt_c, self.tilt_s].into_iter().all(small)
@@ -515,6 +533,8 @@ wire!(Player {
     ease,
     inventory,
     equipped,
+    weapon,
+    item,
     cock,
     aim,
     pitch,
@@ -551,6 +571,7 @@ wire!(Player {
     tilt_c,
     tilt_s,
     using,
+    desk,
     zoom
 });
 
@@ -591,6 +612,9 @@ pub struct Game {
     pub blasts: Vec<(Vec3, f32)>,
     /// bullets of the truck: from where to where, and how many seconds ago
     pub tracers: Vec<(Vec3, Vec3, f32)>,
+    pub rockets: Vec<Rocket>,
+    /// every PC, with the one that was there from the start first
+    pub desks: Vec<Desk>,
     pub enemies: Vec<Enemy>,
     pub next_enemy: u32,
     /// for the enemies' chances
@@ -635,6 +659,8 @@ impl Game {
             fences: vec![Fence::default(); count],
             blasts: Vec::new(),
             tracers: Vec::new(),
+            rockets: Vec::new(),
+            desks: Vec::new(),
             enemies: Vec::new(),
             next_enemy: 0,
             dice: 20127,
@@ -674,6 +700,8 @@ impl Game {
         self.cars.put(&mut out);
         (self.blasts.clone(), self.next_car, self.previous).put(&mut out);
         self.tracers.put(&mut out);
+        self.rockets.put(&mut out);
+        self.desks.put(&mut out);
         // (only those that are not as they were built)
         let changed = self.fences.iter().enumerate().filter(|f| *f.1 != Fence::default());
         changed.map(|(i, f)| (i as u32, *f)).collect::<Vec<(u32, Fence)>>().put(&mut out);
@@ -689,6 +717,8 @@ impl Game {
         let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
         let Some(tracers) = Vec::<(Vec3, Vec3, f32)>::get(&mut from) else { return false };
+        let Some(rockets) = Vec::<Rocket>::get(&mut from) else { return false };
+        let Some(desks) = Vec::<Desk>::get(&mut from) else { return false };
         let Some(changed) = Vec::<(u32, Fence)>::get(&mut from) else { return false };
         let Some((enemies, next_enemy)) = <(Vec<Enemy>, u32)>::get(&mut from) else { return false };
         let mut fences = vec![Fence::default(); self.data.map.fences.len()];
@@ -702,6 +732,11 @@ impl Game {
             players.iter().all(|p| p.makes_sense(self.data.models.len(), self.data.wardrobe.shirts()))
                 && cars.iter().all(|car| car.makes_sense(self.data.cars.len()))
                 && cars.len() <= crate::car::MAX_CARS
+                && desks.len() <= crate::desk::MAX_DESKS
+                && desks.iter().all(Desk::makes_sense)
+                && players.iter().all(|p| !p.using && p.zoom == 0 || p.desk < desks.len())
+                && rockets.len() <= crate::rocket::MAX_ROCKETS
+                && rockets.iter().all(Rocket::makes_sense)
                 && enemies.len() <= MAX_ENEMIES
                 && enemies.iter().all(Enemy::makes_sense)
                 && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
@@ -721,7 +756,7 @@ impl Game {
         (self.sv_cheats, self.host_cheats) = rules;
         self.cars = cars;
         (self.blasts, self.next_car, self.previous) = (blasts, next_car, previous);
-        self.tracers = tracers;
+        (self.tracers, self.rockets, self.desks) = (tracers, rockets, desks);
         self.fences = fences;
         (self.enemies, self.next_enemy) = (enemies, next_enemy);
         true
@@ -881,28 +916,10 @@ impl Game {
         self.gate == Gate::Closed && !p.noclip && self.near_gate(p.px, p.pz)
     }
 
-    /// Whether it lets somebody use the PC, who stands in front of it and looks there
-    pub fn can_use_pc(&self, p: &Player) -> bool {
-        let pc = &self.data.pc;
-        let (x, y, z) = crate::car::in_units((pc.screen[0] + pc.screen[2]) / 2.0);
-        let out = pc.faces();
-        let (dx, dz) = ((x - p.px) as f32, (z - p.pz) as f32);
-        let away = dx.hypot(dz);
-        let ahead = -(isin(p.cam_yaw) as f32 * dx + icos(p.cam_yaw) as f32 * dz) / 4096.0;
-        // (game z goes the other way)
-        let in_front = -dx * out.x + dz * out.z;
-        away < PC_REACH
-            && ahead > away * 0.5
-            && in_front > away * 0.5
-            && (100..400).contains(&(p.py - y))
-            && !p.noclip
-            && p.jump.is_none()
-            && p.car.is_none()
-            && !self.players.iter().any(|other| other.using)
-    }
-
     pub fn can_step(&self, x: i32, z: i32, height: i32) -> bool {
-        !self.in_gate(x, z) && self.floor_from(x, z, height) != BLOCKED
+        !self.in_gate(x, z)
+            && self.floor_from(x, z, height) != BLOCKED
+            && !self.at_desk(x, z, height * self.data.map.height_unit)
     }
 
     /// The same from where somebody is, with nothing in between either
@@ -1112,7 +1129,7 @@ impl Game {
         p.aim = 0;
         p.pitch = REST_PITCH;
         p.cock = COCK_TIME;
-        p.fire_time = 100;
+        p.fire_time = RELOAD;
         p.look = 0;
         p.show_info = false;
         p.hearts = MAX_HEARTS;
@@ -1151,8 +1168,16 @@ impl Game {
         ((icos(yaw) * side) >> 12, -(isin(yaw) * side) >> 12)
     }
 
+    /// Where the mouth of what somebody holds is in the world
+    pub fn muzzle(&self, index: usize) -> V3 {
+        let p = &self.players[index];
+        let [x, y, z] = flash_shape(&self.data, &self.poses[index], 0)[0][0];
+        let (c, s) = (icos(p.yaw), isin(p.yaw));
+        [p.px + ((c * x + s * z) >> 12), p.py + y, p.pz + ((c * z - s * x) >> 12)]
+    }
+
     /// What is under the crosshair: from the camera through the middle of the view
-    fn sight_line(&self, p: &Player) -> (Vec3, Vec3) {
+    pub fn sight_line(&self, p: &Player) -> (Vec3, Vec3) {
         let orbit = (2048 - p.view) & 4095;
         let way = Vec3::new(
             (-isin(orbit) * p.tilt_c / 4096) as f32,
@@ -1295,10 +1320,15 @@ impl Game {
                 p.inventory = false;
             } else if hit & CROSS != 0 {
                 p.inventory = false;
-                p.equipped = !p.equipped;
+                p.equipped = !p.equipped || p.weapon != p.item;
                 if p.equipped {
-                    p.cock = 0;
+                    p.weapon = p.item;
+                    p.cock = if p.weapon == RPG { COCK_TIME / 2 } else { 0 };
+                    (p.aim, p.fire_time) = (0, RELOAD);
                 }
+            } else if hit & (LEFT | RIGHT) != 0 {
+                let step = if hit & RIGHT != 0 { 1 } else { ITEM_NAMES.len() - 1 };
+                p.item = (p.item + step) % ITEM_NAMES.len();
             }
             p.frame = 0;
             p.sprint = false;
@@ -1341,7 +1371,7 @@ impl Game {
         // Stand still while cocking the pistol
         let cocking = p.equipped && p.cock < COCK_TIME;
         if cocking {
-            p.cock += dt;
+            p.cock = (p.cock + dt).min(COCK_TIME);
             (walk, side) = (0, 0);
         }
         // (in first person the pistol is always up, as in Counter-Strike)
@@ -1371,7 +1401,7 @@ impl Game {
             && !aiming
             && !p.noclip
             && !self.can_open_gate(&p)
-            && !self.can_use_pc(&p)
+            && self.desk_at(&p).is_none()
         {
             let (now, most) = (p.speed(), JUMP_LIMIT * 4096);
             if now > most {
@@ -1445,16 +1475,25 @@ impl Game {
             p.aim = (p.aim - 16 * dt).max(0);
         }
 
-        if p.fire_time < 100 {
-            p.fire_time += dt;
+        if p.fire_time < RELOAD {
+            let reloads = p.equipped && p.weapon == RPG && !dead;
+            if reloads && (p.fire_time..p.fire_time + dt).contains(&RELOADS) {
+                self.sounds.push((Sound::Reload, [p.px, p.py - 300, p.pz]));
+            }
+            p.fire_time = (p.fire_time + dt).min(RELOAD);
         }
         let trigger = hit & (FIRE | R1) != 0 || aiming && hit & CROSS != 0;
-        let fired = (aiming || armed) && p.aim == 256 && trigger && p.fire_time >= FIRE_DELAY;
+        let delay = if p.weapon == RPG { RELOAD } else { FIRE_DELAY };
+        let fired = (aiming || armed) && p.aim == 256 && trigger && p.fire_time >= delay;
         if fired {
             p.fire_time = 0;
-            self.sounds.push((Sound::Shot, [p.px, p.py - 300, p.pz]));
             self.players[index] = p.clone();
-            self.shoot(index);
+            if p.weapon == RPG {
+                self.launch(index);
+            } else {
+                self.sounds.push((Sound::Shot, [p.px, p.py - 300, p.pz]));
+                self.shoot(index);
+            }
             // shooting closes inventories when it kills
         }
 
@@ -1513,8 +1552,8 @@ impl Game {
         if hit & (CROSS | USE) != 0 && self.can_open_gate(&p) && !busy {
             self.gate = Gate::Opening;
             self.gate_time = 0;
-        } else if hit & (CROSS | USE) != 0 && self.can_use_pc(&p) && !busy {
-            p.using = true;
+        } else if let Some(desk) = self.desk_at(&p).filter(|_| hit & (CROSS | USE) != 0 && !busy) {
+            (p.using, p.desk) = (true, desk);
             (p.vx, p.vz) = (0, 0);
         }
 
@@ -1556,7 +1595,7 @@ impl Game {
         // death from the side
         let swing_to = if dead {
             p.death_swing
-        } else if cocking && p.cock < 62 {
+        } else if cocking && p.cock < 62 && p.weapon == PISTOL {
             1450
         } else {
             0
@@ -1750,8 +1789,10 @@ impl Game {
         let air = p.jump.is_some_and(|j| j.stage == JumpStage::Air);
         let feet = -p.py;
         let from = (p.px, p.pz);
+        // (whoever got into a table can walk out of it)
+        let held_up = !self.at_desk(p.px, p.pz, feet);
         let floor = |x: i32, z: i32, height: i32| {
-            if self.fenced(from, (x, z), -feet) {
+            if self.fenced(from, (x, z), -feet) || held_up && self.at_desk(x, z, feet) {
                 BLOCKED
             } else if air {
                 self.floor_below(x, z, feet)
@@ -1884,6 +1925,7 @@ impl Game {
                 anim: p.anim,
                 jump,
                 equipped: p.equipped && entry.is_none() && !riding,
+                weapon: p.weapon,
                 cock: p.cock,
                 aim: p.aim,
                 pitch: p.pitch,
@@ -1919,6 +1961,9 @@ impl Game {
         self.cars.clear();
         self.blasts.clear();
         self.tracers.clear();
+        self.rockets.clear();
+        let pc = &self.data.pc;
+        self.desks = vec![Desk { at: pc.table, turn: pc.turn, own: false }];
         self.enemies.clear();
         self.fences = vec![Fence::default(); self.data.map.fences.len()];
     }
@@ -2323,8 +2368,9 @@ pub fn flash_shape(data: &GameData, pose: &Pose, turn: i32) -> Vec<[V3; 3]> {
         ]);
     }
 
-    let muzzle_y = data.gun.muzzle_y >> 2;
-    let muzzle_z = (data.gun.muzzle_z >> 2) - 2;
+    let gun = data.weapon(pose.weapon);
+    let muzzle_y = gun.muzzle_y >> 2;
+    let muzzle_z = (gun.muzzle_z >> 2) - 2;
     for corner in shape.iter_mut().flatten() {
         let (py, pz) = (corner[1] + muzzle_y, corner[2] + muzzle_z);
         *corner = [
@@ -2401,7 +2447,7 @@ mod tests {
     fn sits_down_at_the_pc_and_gets_up() {
         for (button, leave) in [(USE, BACK), (CROSS, START)] {
             let mut g = at_the_pc();
-            assert!(g.can_use_pc(&g.players[0]));
+            assert!(g.desk_at(&g.players[0]).is_some());
             press(&mut g, 0, button);
             assert!(g.players[0].using && g.players[0].jump.is_none());
             let at = (g.players[0].px, g.players[0].pz, g.players[0].cam_yaw);
@@ -2413,20 +2459,20 @@ mod tests {
             hold(&mut g, 3, [leave, 0]);
             assert!(!g.players[0].using && g.over.is_none());
             hold(&mut g, 30, [0, 0]);
-            assert!(g.players[0].zoom == 0 && g.can_use_pc(&g.players[0]));
+            assert!(g.players[0].zoom == 0 && g.desk_at(&g.players[0]).is_some());
             press(&mut g, 0, leave);
             assert!(g.over.is_some());
         }
         // not with one's back to it, from behind the wall, or from far away
         let mut g = at_the_pc();
         g.players[0].face(3072);
-        assert!(!g.can_use_pc(&g.players[0]));
+        assert!(g.desk_at(&g.players[0]).is_none());
         g.players[0].face(1024);
         g.players[0].px += 400;
-        assert!(!g.can_use_pc(&g.players[0]));
+        assert!(g.desk_at(&g.players[0]).is_none());
         g.players[0].px = 10100;
         g.players[0].face(3072);
-        assert!(!g.can_use_pc(&g.players[0]));
+        assert!(g.desk_at(&g.players[0]).is_none());
     }
 
     #[test]
@@ -2440,7 +2486,7 @@ mod tests {
         g.players[1].face(1024);
         hold(&mut g, 2, [0, 0]);
         press(&mut g, 0, USE);
-        assert!(g.players[0].using && !g.can_use_pc(&g.players[1]));
+        assert!(g.players[0].using && g.desk_at(&g.players[1]).is_none());
         g.hurt(0, MAX_HEARTS, (0, 0));
         hold(&mut g, 1, [0, 0]);
         assert!(!g.players[0].using);

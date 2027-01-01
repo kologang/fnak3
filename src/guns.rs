@@ -102,7 +102,7 @@ impl Game {
     /// Whether a bullet can be there
     pub fn is_open(&self, at: Vec3) -> bool {
         let (x, y, z) = in_units(at);
-        self.open_at(x, z, (-y).div_euclid(self.data.map.height_unit))
+        self.open_at(x, z, (-y).div_euclid(self.data.map.height_unit)) && !self.in_desk(at)
     }
 
     /// Take some of a car's health. Without much left it burns, and then explodes

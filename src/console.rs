@@ -275,7 +275,7 @@ const HELP: [(&str, &str); 9] = [
     ("sv_cheats 0/1", "host: cheats for everybody"),
     ("host_cheats 0/1", "host: cheats for the host only"),
     ("noclip [p1/p2]", "cheat: fly through walls"),
-    ("spawn <what>", "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross or enemy"),
+    ("spawn <what>", "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy or pc"),
     ("flip", "cheat: turn your car over"),
     ("respray <colour>", "paint your vehicle: a name, #ff8000 or default. \"respray\" lists them"),
     ("clear", "empty the console"),
@@ -419,10 +419,12 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
                 [what] | [what, "1"] => what.eq_ignore_ascii_case("enemy"),
                 _ => false,
             };
-            let usage = "spawn car 1-4, renault, lambo, bmw, truck, motor 1, cross or enemy";
+            let computer =
+                matches!(args, [what] if ["pc", "computer"].contains(&what.to_lowercase().as_str()));
+            let usage = "spawn car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy or pc";
             let kind = match args {
                 [] => return Err(format!("Usage: {usage}")),
-                _ if enemy => 0,
+                _ if enemy || computer => 0,
                 _ => vehicle(args)
                     .ok_or_else(|| format!("Nothing called {} to spawn. Usage: {usage}", args.join(" ")))?,
             };
@@ -438,6 +440,10 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             if enemy {
                 game.spawn_enemy(who)?;
                 return Ok("Spawned an enemy".into());
+            }
+            if computer {
+                game.spawn_desk(who)?;
+                return Ok("Spawned a PC".into());
             }
             game.spawn_car(who, kind)?;
             Ok(format!("Spawned {}", CAR_NAMES[kind]))

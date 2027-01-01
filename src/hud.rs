@@ -5,10 +5,11 @@
 
 use bevy::prelude::*;
 
+use crate::car::in_metres;
 use crate::console::{Console, Ink, Line, PROMPT_LENGTH};
-use crate::game::{Game, State, CIRCLE, CROSS, LEFT, MAX_HEARTS, RIGHT};
+use crate::game::{Game, Player, State, CIRCLE, CROSS, ITEM_NAMES, LEFT, MAX_HEARTS, RIGHT};
 use crate::pads::Pads;
-use crate::scene::is_split;
+use crate::scene::{focal, is_split};
 
 /// The PS1's screen, which positions are given in
 const W: i32 = 320;
@@ -430,7 +431,7 @@ fn centred(c: &mut Canvas, y: i32, text: &str) {
     c.text(160 - text.chars().count() as i32 * 4, y, text);
 }
 
-const CREDITS: [&str; 19] = [
+const CREDITS: [&str; 20] = [
     "MADE WITH BEVY",
     "",
     "AUTHOR - XAR",
@@ -440,6 +441,7 @@ const CREDITS: [&str; 19] = [
     "Player Models - Shazly",
     "DeathMatch Map - Elbolillo",
     "USP Gun - Iron Minecart2",
+    "RPG - dohnjoe/raydev",
     "Renault Car - korkskrew2000",
     "Lambo Car - Namahoi",
     "BMW Car - shinpansen",
@@ -546,9 +548,14 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
                 let top = (height / 2 - H / 2) / 2;
                 if p.inventory {
                     add(left, top, [116, 94, 88, 12], Touch::Press(CROSS));
+                    let y = if me == 1 { 76 } else { 84 };
+                    add(left, top, [100, y, 40, 11], Touch::Press(LEFT));
+                    add(left, top, [180, y, 40, 11], Touch::Press(RIGHT));
                 }
             } else if p.inventory {
                 here([116, 188, 88, 14], Touch::Press(CROSS));
+                here([40, 96, 56, 56], Touch::Press(LEFT));
+                here([222, 96, 56, 56], Touch::Press(RIGHT));
             }
         }
         _ => {}
@@ -642,7 +649,8 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
         }
         State::Credits => {
             for (i, line) in CREDITS.iter().enumerate() {
-                centred(c, 14 + i as i32 * 11, line);
+                let step = (206 / CREDITS.len() as i32).min(11);
+                centred(c, 12 + i as i32 * step, line);
             }
             centred(c, 222, names.pick("O: BACK", "ESC: BACK"));
         }
@@ -680,11 +688,12 @@ fn skin(c: &mut Canvas, game: &Game, names: &Names) {
 
 /// Silent Hill style: the items in a row across the middle, with the name of the
 /// chosen one and what you can do with it underneath
-fn inventory(c: &mut Canvas, equipped: bool, names: &Names) {
+fn inventory(c: &mut Canvas, p: &Player, names: &Names) {
+    let equipped = p.equipped && p.weapon == p.item;
     c.text(16, 12, "ITEMS");
     c.frame(216, 26, 96, 42, 70);
     c.text(232, 30, "EQUIPPED");
-    if !equipped {
+    if !p.equipped {
         c.text(248, 48, "NONE");
     }
     // Empty places on both sides of the chosen item
@@ -693,23 +702,59 @@ fn inventory(c: &mut Canvas, equipped: bool, names: &Names) {
         c.frame(if side { 286 } else { -6 }, 104, 28, 28, 25);
     }
     c.frame(100, 74, 120, 90, 120);
-    c.text(132, 172, "HANDGUN");
+    // (the other one is on both sides, as there are only two)
+    for x in [64, 256] {
+        let name = ITEM_NAMES[(p.item + 1) % ITEM_NAMES.len()];
+        c.text_in(x - name.len() as i32 * 4, 142, name, [110; 3]);
+    }
+    c.text(88, 115, "<");
+    c.text(226, 115, ">");
+    centred(c, 172, ITEM_NAMES[p.item]);
     c.solid(116, 188, 88, 14, [60, 0, 0]);
     c.text(if equipped { 132 } else { 140 }, 192, if equipped { "UNEQUIP" } else { "EQUIP" });
-    centred(c, 222, names.pick("X: SELECT   TRIANGLE: EXIT", "SPACE: SELECT   TAB: EXIT"));
+    centred(
+        c,
+        222,
+        names.pick("L/R: ITEM  X: SELECT  TRIANGLE: EXIT", "L/R: ITEM  SPACE: SELECT  TAB: EXIT"),
+    );
 }
 
 /// The inventory squeezed into half the screen
-fn small_inventory(c: &mut Canvas, equipped: bool, view: usize, names: &Names) {
+fn small_inventory(c: &mut Canvas, p: &Player, view: usize, names: &Names) {
+    let equipped = p.equipped && p.weapon == p.item;
     let top = if view == 1 { 4 } else { 12 };
     c.text(8, top, "ITEMS");
     if equipped {
         c.text(232, top, "EQUIPPED");
     }
-    c.text(132, top + 72, "HANDGUN");
+    centred(c, top + 72, &format!("< {} >", ITEM_NAMES[p.item]));
     c.solid(116, top + 82, 88, 12, [60, 0, 0]);
     c.text(if equipped { 132 } else { 140 }, top + 84, if equipped { "UNEQUIP" } else { "EQUIP" });
     c.text(8, top + 84, if view == 1 { "X: SELECT" } else { names.pick("X: SELECT", "SPACE") });
+}
+
+/// Where a place in the world is in a player's view, from the middle of it in the
+/// game's pixels, unless it is behind them
+fn seen_at(p: &Player, at: Vec3, focal: f32) -> Option<(i32, i32)> {
+    let orbit = (2048 - p.view) as f32 * std::f32::consts::TAU / 4096.0;
+    let (cos, sin) = (p.tilt_c as f32 / 4096.0, p.tilt_s as f32 / 4096.0);
+    let ahead = Vec3::new(-orbit.sin() * cos, -sin, orbit.cos() * cos).normalize_or(Vec3::Z);
+    let right = ahead.cross(Vec3::Y).normalize_or(Vec3::X);
+    let to = at - in_metres(p.cam_x, p.cam_y, p.cam_z);
+    let far = to.dot(ahead);
+    let (x, y) = (to.dot(right) * focal / far, -to.dot(right.cross(ahead)) * focal / far);
+    (far > 0.5 && x.abs() < 4000.0 && y.abs() < 4000.0).then_some((x as i32, y as i32))
+}
+
+/// A little monitor over an arrow that points down at where it is
+fn marker(c: &mut Canvas) {
+    let colour = [255, 214, 90];
+    c.solid(-7, -13, 15, 10, [20, 22, 30]);
+    c.solid(-6, -12, 13, 8, colour);
+    c.solid(-4, -10, 9, 4, [30, 60, 110]);
+    for (i, half) in [2, 1, 0].into_iter().enumerate() {
+        c.solid(-half, -2 + i as i32, half * 2 + 1, 1, colour);
+    }
 }
 
 /// Over one player's view of the world
@@ -747,11 +792,28 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         (c.left, c.top) = (c.width / 2, top + real_h / 2);
         game.crosshair.draw(c);
     }
+    // where the PC is that was there from the start, also behind walls
+    let first = game.desks.first().filter(|desk| !desk.own);
+    if let Some((at, x, y)) = first.and_then(|desk| {
+        let at = desk.at + Vec3::Y * 0.55;
+        let (x, y) = seen_at(p, at, focal(split))?;
+        Some((at, c.width / 2 + x, top + real_h / 2 + y))
+    }) {
+        let away = in_metres(p.px, p.py, p.pz).distance(at) as i32;
+        if away >= 4 {
+            // (at the edge when it is past that, clear of what is written there)
+            let low = top + real_h - if split { 30 } else { 84 };
+            (c.left, c.top) = (x.clamp(36, c.width - 36), y.clamp(top + 26, low));
+            marker(c);
+            let text = format!("PC {away}M");
+            c.text_in(-(text.len() as i32) * 4, -23, &text, [255, 214, 90]);
+        }
+    }
     (c.left, c.top) = (0, bottom);
     c.hearts(heart_y, p.hearts);
 
     let at_gate = game.can_open_gate(p);
-    if game.can_use_pc(p) {
+    if game.desk_at(p).is_some() {
         let pad = (index == 1 && split) || names.pad;
         (c.left, c.top) = (middle, bottom);
         centred(c, if split { 96 } else { 180 }, if pad { "X: USE PC" } else { "E: USE PC" });
@@ -1010,7 +1072,7 @@ pub fn draw(
             let me = game.viewer(0);
             let p = &game.players[me];
             if p.inventory {
-                inventory(c, p.equipped, &names);
+                inventory(c, p, &names);
             } else {
                 world(c, game, me, false, fps, &names);
                 // (while hosting: where the other player can come)
@@ -1033,7 +1095,7 @@ pub fn draw(
                     c.text(8, 88, keys);
                     c.text(8, 100, "START: LEAVE");
                 } else if p.inventory {
-                    small_inventory(c, p.equipped, view, &names);
+                    small_inventory(c, p, view, &names);
                 } else {
                     world(c, game, view, true, fps, &names);
                 }
@@ -1062,6 +1124,26 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pc_is_marked_where_it_is() {
+        let mut g = Game::new(crate::data::GameData::shared());
+        g.tick([CROSS, 0]);
+        g.tick([0, 0]);
+        let at = g.desks[0].at;
+        let to = at - in_metres(g.players[0].px, g.players[0].py, g.players[0].pz);
+        let yaw = ((-to.x).atan2(to.z) * 4096.0 / std::f32::consts::TAU) as i32;
+        for (turned, side) in [(0, 0), (300, -1), (-300, 1)] {
+            g.players[0].face(yaw + turned);
+            g.tick([0, 0]);
+            // (larger yaws are further to the right)
+            let (x, _) = seen_at(&g.players[0], at, 320.0).expect("in front of them");
+            assert!(if side == 0 { x.abs() < 12 } else { x * side > 60 }, "{turned}: {x}");
+        }
+        g.players[0].face(yaw + 2048);
+        g.tick([0, 0]);
+        assert_eq!(seen_at(&g.players[0], at, 320.0), None);
+    }
     use crate::data::GameData;
 
     #[test]

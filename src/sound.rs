@@ -16,6 +16,8 @@ pub struct Sounds {
     hurt: Handle<AudioSource>,
     boom: Handle<AudioSource>,
     crash: Handle<AudioSource>,
+    launch: Handle<AudioSource>,
+    reload: Handle<AudioSource>,
 }
 
 pub fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
@@ -24,6 +26,8 @@ pub fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
         hurt: asset_server.load("sounds/hurt.wav"),
         boom: asset_server.load("sounds/boom.wav"),
         crash: asset_server.load("sounds/crash.wav"),
+        launch: asset_server.load("sounds/launch.wav"),
+        reload: asset_server.load("sounds/reload.wav"),
     });
     // The ears stay here, and sounds are put around them: see "heard"
     commands.spawn((SpatialListener::new(0.6), Transform::default()));
@@ -71,6 +75,8 @@ pub fn play(commands: &mut Commands, sounds: &Sounds, game: &Game, (sound, at): 
         Sound::Hurt => (&sounds.hurt, 13.0),
         Sound::Boom => (&sounds.boom, 40.0),
         Sound::Crash => (&sounds.crash, 16.0),
+        Sound::Launch => (&sounds.launch, 26.0),
+        Sound::Reload => (&sounds.reload, 7.0),
     };
     let (place, volume) = heard(game, in_metres(at[0], at[1], at[2]), reach);
     if volume < 0.005 {

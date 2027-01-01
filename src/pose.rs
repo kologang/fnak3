@@ -2,8 +2,9 @@
 //! version, which works on vertex positions.
 
 use crate::data::{
-    GameData, Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RISE_FRAMES, NUM_RUN_FRAMES, NUM_SIT_FRAMES, V3,
+    GameData, Gun, Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RISE_FRAMES, NUM_RUN_FRAMES, NUM_SIT_FRAMES, V3,
 };
+use crate::game::{RELOAD, RPG};
 use crate::math::{icos, isin, ramp};
 
 pub const COCK_TIME: i32 = 80; // ticks the whole drawing and cocking takes
@@ -11,6 +12,15 @@ const LOW_PITCH: i32 = 820; // how far the arm hangs below aiming (72 degrees)
 const ARM_READY: usize = 0; // pistol drawn in close, other hand on the slide
 const ARM_PULLED: usize = 1; // slide pulled back
 const ARM_AIM: usize = 2; // arm straight out
+
+/// Where the hands hold the RPG: its grip, and under the barrel
+const RPG_RIGHT: V3 = [-60, -322, -84];
+const RPG_LEFT: V3 = [-44, -326, -92];
+const RPG_LOW: i32 = 110; // how far its mouth hangs below aiming
+/// The time after a shot when the next rocket starts to go in, and is in
+const LOADS: i32 = 60;
+const LOADED: i32 = 104;
+const WAY_IN: i32 = 380; // and how far it comes, in stored units
 
 /// What a player looks like this tick
 #[derive(Default, Clone)]
@@ -21,6 +31,9 @@ pub struct Pose {
     pub hand: V3,
     pub pitch: i32,
     pub firing: bool,
+    /// what is held, and whether there is a rocket in it
+    pub weapon: usize,
+    pub loaded: bool,
 }
 
 /// How somebody lies who was knocked over
@@ -67,6 +80,7 @@ pub struct PoseInput {
     /// knocked over
     pub down: Option<Lying>,
     pub equipped: bool,
+    pub weapon: usize,
     pub cock: i32,
     pub aim: i32,
     /// how far up it points
@@ -86,9 +100,8 @@ fn blend_frames(model: &Model, from: i32, to: i32, mix: i32) -> Vec<V3> {
 /// The pistol's vertices at a position, "scale" 0 = full stored size, 2 = hand
 /// sized. "back" is how far the slide is pulled, in stored units, and "pitch"
 /// how far the barrel points downwards.
-pub fn place_gun(data: &GameData, at: V3, scale: i32, back: i32, pitch: i32) -> Vec<V3> {
+pub fn place_gun(gun: &Gun, at: V3, scale: i32, back: i32, pitch: i32) -> Vec<V3> {
     let (c, s) = (icos(pitch), isin(pitch));
-    let gun = &data.gun;
     gun.verts
         .iter()
         .zip(&gun.slide)
@@ -236,6 +249,40 @@ fn turn_legs(model: &Model, verts: &mut [V3], legs: i32, lean: i32) {
     }
 }
 
+/// The RPG on the right shoulder, held with both hands, and all of that turned by
+/// "angle" about the shoulder. "drawn" is how far it is up already, out of 256.
+/// Gives the place of its grip
+fn hold_rpg(model: &Model, blended: &mut [V3], drawn: i32, angle: i32) -> V3 {
+    let still = model.frame(0);
+    let chest: V3 = std::array::from_fn(|k| blended[model.chest][k] - still[model.chest][k]);
+    let total = model.arm_verts.len();
+    let ready = &model.arm_poses[ARM_READY * total..][..total];
+    let (c, s) = (icos(angle), isin(angle));
+    let turned = |[x, y, z]: V3| {
+        let (y, z) = (y + 315, z);
+        [x + chest[0], ((y * c - z * s) >> 12) - 315 + chest[1], ((y * s + z * c) >> 12) + chest[2]]
+    };
+    for left in [false, true] {
+        let arm = if left { model.arm_right..total } else { 0..model.arm_right };
+        // the hand is what is furthest forward, and the rest follows it
+        let tip = ready[arm.clone()].iter().map(|v| v[2]).min().unwrap_or(-1).min(-1);
+        let hand: Vec<&V3> = ready[arm.clone()].iter().filter(|v| v[2] < tip + 26).collect();
+        let middle: V3 = std::array::from_fn(|k| hand.iter().map(|v| v[k]).sum::<i32>() / hand.len() as i32);
+        let to = if left { RPG_LEFT } else { RPG_RIGHT };
+        for i in arm {
+            let part = (ready[i][2] * 256 / middle[2].min(-1)).clamp(0, 256);
+            let at = turned(std::array::from_fn(|k| ready[i][k] + (((to[k] - middle[k]) * part) >> 8)));
+            let weight = (model.arm_weights[i] * drawn) >> 8;
+            let v = &mut blended[model.arm_verts[i]];
+            for k in 0..3 {
+                v[k] += (at[k] - v[k]) * weight / 255;
+            }
+        }
+    }
+    let [x, y, z] = RPG_RIGHT;
+    turned([x, y + (256 - drawn) / 3, z])
+}
+
 /// Both hands out in front, apart, as on handlebars
 fn hold_bars(model: &Model, blended: &mut [V3]) {
     let still = model.frame(0);
@@ -365,6 +412,24 @@ pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
     if p.fire_time < 16 {
         tilt -= (16 - p.fire_time) * 9;
     }
+    out.weapon = p.weapon;
+    out.loaded = true;
+    if p.weapon == RPG {
+        // (lowered a little to put the next one in)
+        let down = ramp(p.fire_time, 24, LOADS - 8) - ramp(p.fire_time, LOADED, RELOAD);
+        tilt += ((RPG_LOW * (256 - p.aim)) >> 8) + ((down * 170) >> 8);
+        out.hand = hold_rpg(model, &mut out.body, ramp(p.cock, COCK_TIME / 2, COCK_TIME), tilt);
+        out.pitch = tilt;
+        out.firing = p.fire_time < 6 && p.death.is_none();
+        out.loaded = p.fire_time >= LOADS;
+        let out_of_it = ((256 - ramp(p.fire_time, LOADS, LOADED)) * WAY_IN) >> 8;
+        out.gun = place_gun(&data.rpg, out.hand, 2, -out_of_it, tilt);
+        if let Some((t, dir)) = p.death {
+            die_pose(&mut out.body, t, dir);
+            die_pose(&mut out.gun, t, dir);
+        }
+        return out;
+    }
 
     let (hand, pitch, mut back) = hold_gun(model, &mut out.body, p.cock, p.aim, tilt);
     out.hand = hand;
@@ -373,7 +438,7 @@ pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
     if out.firing {
         back = 40; // the slide blows back
     }
-    out.gun = place_gun(data, hand, 2, back, pitch);
+    out.gun = place_gun(&data.gun, hand, 2, back, pitch);
     if let Some((t, dir)) = p.death {
         die_pose(&mut out.body, t, dir);
         die_pose(&mut out.gun, t, dir);

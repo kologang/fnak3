@@ -57,7 +57,7 @@ pub fn load(glb: &Glb) -> Pc {
     let textures = (0..glb.doc.materials().count())
         .map(|i| solid_texture(&glb.image(i), |c| (c as f32 * 0.8) as u8))
         .collect();
-    Pc { parts, textures, screen }
+    Pc { parts, textures, screen, table, turn: TURN + std::f32::consts::FRAC_PI_2 }
 }
 
 fn bounds(prim: &Prim) -> (DVec3, DVec3) {

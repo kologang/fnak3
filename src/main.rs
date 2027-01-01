@@ -5,6 +5,7 @@ mod car;
 mod carview;
 mod console;
 mod data;
+mod desk;
 mod enemy;
 mod enemyview;
 mod fence;
@@ -18,6 +19,7 @@ mod pads;
 mod paint;
 mod pc;
 mod pose;
+mod rocket;
 mod scene;
 mod settings;
 mod sound;
@@ -200,10 +202,11 @@ fn main() {
                     carview::update_cars,
                     carview::update_fire,
                     carview::update_tracers,
+                    carview::update_rockets,
                     carview::update_jets,
                     carview::update_engines,
                 ),
-                pc::show,
+                (pc::show, pc::place),
                 fullscreen,
             )
                 .chain(),

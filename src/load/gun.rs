@@ -113,6 +113,7 @@ pub fn load(glb: &Glb) -> Gun {
         }),
         muzzle_y: (mouth.iter().sum::<i32>() as f64 / mouth.len() as f64).round_ties_even() as i32,
         muzzle_z: tip,
+        rocket_from: prim.tris.len(),
         tris: prim.tris.iter().map(|t| [t[0], t[2], t[1]]).collect(),
         verts,
         slide,
