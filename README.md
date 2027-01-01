@@ -21,7 +21,7 @@ Ubuntu, Bevy needs these to build:
 |---------------------|--------------|------------------------|
 | Walk and turn       | D-pad        | Arrows or WASD         |
 | Run                 | Square / X   | Shift                  |
-| Jump or leap        | Circle / B   | Space                  |
+| Jump or leap        | Cross / A    | Space                  |
 | Select in menus     | Cross / A    | Space or Enter         |
 | Fire while aiming   | Cross / A    | Left click or Enter    |
 | Open the gate       | Cross / A    | E                      |
@@ -33,6 +33,8 @@ Ubuntu, Bevy needs these to build:
 | Back, close items   | Circle / B   | Esc or Backspace       |
 | Join or leave (P2)  | Start        | -                      |
 | Full screen or not  | -            | F11                    |
+
+Near the closed gate there is no jumping: Cross opens it instead.
 
 The first gamepad is player 1 and the second is player 2, so split screen needs
 two gamepads. The game starts in full screen. The keyboard always controls player 1.

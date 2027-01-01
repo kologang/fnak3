@@ -315,7 +315,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     (c.left, c.top) = (0, bottom);
     c.hearts(heart_y, p.hearts);
 
-    let at_gate = game.gate == crate::game::Gate::Closed && game.near_gate(p.px, p.pz);
+    let at_gate = game.can_open_gate(p);
     // position in game units; Y is the height, upwards
     let (x, y, z) = (p.px, -p.py, p.pz);
     if split {
@@ -341,7 +341,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     // Button legend, bottom right
     c.left = right;
     if names.pad {
-        c.text(176, 200, "O:JUMP TRI:ITEMS");
+        c.text(176, 200, "X:JUMP TRI:ITEMS");
         if p.equipped {
             c.text(168, 188, "R2:AIM  R2+X:FIRE");
         }

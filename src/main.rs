@@ -147,7 +147,7 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> (u
         (&[ControlLeft, ControlRight], R2),
         (&[KeyQ], L1),
         (&[KeyH], SELECT),
-        (&[Enter], CROSS),
+        (&[Enter], FIRE),
     ];
     let mut held = 0;
     let mut tapped = 0;
@@ -164,8 +164,8 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> (u
         held |= R2;
     }
     if mouse.just_pressed(MouseButton::Left) {
-        held |= CROSS;
-        tapped |= CROSS;
+        held |= FIRE;
+        tapped |= FIRE;
     }
     (held, tapped)
 }

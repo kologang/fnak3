@@ -23,6 +23,7 @@ pub const START: u16 = 1 << 11;
 pub const USE: u16 = 1 << 12; // E on the keyboard: only opens the gate
 pub const JUMP: u16 = 1 << 13; // Space: jumps in the world, and selects elsewhere
 pub const BACK: u16 = 1 << 14; // Esc: to the main menu from the world, and back elsewhere
+pub const FIRE: u16 = 1 << 15; // click or Enter: as CROSS, but without its jumping
 
 pub const DT: i32 = 2; // 60ths of a second per tick
 const RATE: i32 = 60;
@@ -244,9 +245,15 @@ impl Game {
     }
 
     /// Close enough to the doorway, on either side, to use it
-    pub fn near_gate(&self, x: i32, z: i32) -> bool {
+    fn near_gate(&self, x: i32, z: i32) -> bool {
         let m = &self.data.map;
         x > m.gate_x0 - 350 && x < m.gate_x1 + 350 && z > m.gate_z0 && z < m.gate_z1
+    }
+
+    /// Whether the action button opens the gate, which the screen then says, rather
+    /// than jumping
+    pub fn can_open_gate(&self, p: &Player) -> bool {
+        self.gate == Gate::Closed && self.near_gate(p.px, p.pz)
     }
 
     fn can_step(&self, x: i32, z: i32, height: i32) -> bool {
@@ -455,7 +462,13 @@ impl Game {
         }
 
         // Jump on the spot, or leap when moving forwards
-        if hit & JUMP != 0 && p.jump.is_none() && p.fall_speed == 0 && !cocking && !aiming {
+        if hit & JUMP != 0
+            && p.jump.is_none()
+            && p.fall_speed == 0
+            && !cocking
+            && !aiming
+            && !self.can_open_gate(&p)
+        {
             let (up, speed) = match (walk > 0, p.sprint) {
                 (false, _) => (JUMP_SPEED, 0),
                 (true, false) => WALK_LEAP,
@@ -591,12 +604,7 @@ impl Game {
         }
 
         // The action button opens the gate
-        if self.gate == Gate::Closed
-            && hit & (CROSS | USE) != 0
-            && self.near_gate(p.px, p.pz)
-            && !cocking
-            && !aiming
-        {
+        if hit & (CROSS | USE) != 0 && self.can_open_gate(&p) && !cocking && !aiming {
             self.gate = Gate::Opening;
             self.gate_time = 0;
         }
@@ -861,13 +869,16 @@ impl Game {
             let swap = |hit: u16, from: u16, to: u16| if hit & from != 0 { hit & !from | to } else { hit };
             let mut hit = self.players[i].hit;
             if world {
-                hit = swap(hit, CIRCLE, JUMP);
+                if hit & CROSS != 0 {
+                    hit |= JUMP; // (unless there is something else for it to do)
+                }
                 if i == 0 {
                     hit = swap(hit, START, BACK); // (the second player's joins and leaves)
                 }
             } else {
                 hit = swap(swap(hit, JUMP, CROSS), BACK, CIRCLE);
             }
+            hit = swap(hit, FIRE, CROSS);
             self.players[i].hit = hit;
         }
         let hit = self.players[0].hit;
@@ -1112,8 +1123,7 @@ mod tests {
     fn start_goes_to_the_menu_and_circle_does_not() {
         let mut g = playing();
         press(&mut g, 0, CIRCLE);
-        assert!(g.state == State::Play);
-        hold(&mut g, 60, [0, 0]);
+        assert!(g.state == State::Play && g.players[0].jump.is_none());
         press(&mut g, 0, TRIANGLE);
         assert!(g.players[0].inventory);
         press(&mut g, 0, START);
@@ -1133,7 +1143,7 @@ mod tests {
     /// Jump with "held" down: how high and how far it goes
     fn jump(g: &mut Game, held: u16) -> (i32, i32) {
         let (x, z) = (g.players[0].px, g.players[0].pz);
-        g.tick([held | CIRCLE, 0]);
+        g.tick([held | CROSS, 0]);
         let mut top = 0;
         for _ in 0..100 {
             if g.players[0].jump.is_none() {
@@ -1163,11 +1173,46 @@ mod tests {
     }
 
     #[test]
+    fn opens_the_gate_rather_than_jump() {
+        for button in [CROSS, JUMP] {
+            let mut g = playing();
+            assert!(g.players[0].jump.is_none());
+            hold(&mut g, 300, [UP, 0]);
+            assert!(g.can_open_gate(&g.players[0]));
+            press(&mut g, 0, button);
+            assert!(g.players[0].jump.is_none());
+            // Space does not open it: that is E on the keyboard
+            assert!((g.gate == Gate::Opening) == (button == CROSS));
+            if button == CROSS {
+                // and once it is moving one can jump there
+                press(&mut g, 0, CROSS);
+                assert!(g.players[0].jump.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn firing_does_not_jump() {
+        let mut g = playing();
+        press(&mut g, 0, FIRE);
+        assert!(g.players[0].jump.is_none());
+        press(&mut g, 0, TRIANGLE);
+        press(&mut g, 0, CROSS);
+        assert!(g.players[0].equipped && g.players[0].jump.is_none());
+        hold(&mut g, 60, [R2, 0]);
+        for button in [CROSS, FIRE] {
+            g.tick([R2 | button, 0]);
+            assert!(g.sounds.contains(&Sound::Shot) && g.players[0].jump.is_none());
+            hold(&mut g, 30, [R2, 0]);
+        }
+    }
+
+    #[test]
     fn cannot_leap_through_the_closed_gate() {
         let mut g = playing();
         for _ in 0..12 {
             g.tick([UP | SQUARE, 0]);
-            g.tick([UP | SQUARE | CIRCLE, 0]);
+            g.tick([UP | SQUARE | JUMP, 0]);
             hold(&mut g, 45, [UP | SQUARE, 0]);
         }
         assert!(g.players[0].px > g.data.map.gate_x1, "jumped through the gate");
