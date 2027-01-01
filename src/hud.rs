@@ -297,15 +297,18 @@ impl Canvas<'_> {
         }
     }
 
-    /// "YOU LOST" in big letters, "alpha" from 0 to 255
+    /// What whoever dies gets to read, as large as fits, "alpha" from 0 to 255
     fn title(&mut self, mid: i32, alpha: u8) {
-        let (text, colour) = ("YOU LOST", [235, 30, 30]);
-        let start = 160 - (text.len() as i32 * 6 - 1) * 5 / 2;
+        let (text, colour) = ("Masz zero helfa :(", [235, 30, 30]);
+        let long = text.len() as i32 * 6 - 1;
+        let scale = ((self.width - 8) / long).clamp(1, 5);
+        let start = 160 - long * scale / 2;
         // the shadow first, then the letters
-        for (offset, colour) in [(3, [0, 0, 0]), (0, colour)] {
+        for (offset, colour) in [(scale.min(3), [0, 0, 0]), (0, colour)] {
             for (i, letter) in text.chars().enumerate() {
                 let rows = glyph(letter).map(u16::from);
-                self.bits(start + i as i32 * 30 + offset, mid - 17 + offset, &rows, 5, 5, colour, alpha);
+                let (x, y) = (start + i as i32 * 6 * scale, mid - 7 * scale / 2);
+                self.bits(x + offset, y + offset, &rows, 5, scale, colour, alpha);
             }
         }
     }
@@ -431,7 +434,7 @@ fn centred(c: &mut Canvas, y: i32, text: &str) {
     c.text(160 - text.chars().count() as i32 * 4, y, text);
 }
 
-const CREDITS: [&str; 22] = [
+const CREDITS: [&str; 23] = [
     "MADE WITH BEVY",
     "",
     "AUTHOR - XAR",
@@ -452,6 +455,7 @@ const CREDITS: [&str; 22] = [
     "T-Shirt - OldTÜRK34",
     "Enemy 1 - Jellypack",
     "PC - Tomitos",
+    "Skibidi Virus - medusa",
     "",
     "THANKS FOR PLAYING!",
 ];
@@ -652,11 +656,11 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
         State::Credits => {
             // (the gaps are lower than the lines, so that all of it fits)
             let gaps = CREDITS.iter().filter(|line| line.is_empty()).count() as i32;
-            let step = ((206 - gaps * 5) / (CREDITS.len() as i32 - gaps)).min(11);
+            let step = ((206 - gaps * 4) / (CREDITS.len() as i32 - gaps)).min(11);
             let mut y = 12;
             for line in CREDITS {
                 centred(c, y, line);
-                y += if line.is_empty() { 5 } else { step };
+                y += if line.is_empty() { 4 } else { step };
             }
             centred(c, 222, names.pick("O: BACK", "ESC: BACK"));
         }
@@ -777,6 +781,13 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     if alpha > 0 {
         (c.left, c.top) = (middle, top);
         c.title(real_h / 3 + 2, alpha as u8);
+    }
+    // the flash of a virus
+    for nuke in &game.nukes {
+        let near = (1.0 - in_metres(p.px, p.py, p.pz).distance(nuke.pos) / 300.0).max(0.0);
+        let alpha = 255.0 * near.sqrt() * (1.0 - (nuke.age - 0.15) / 1.1).clamp(0.0, 1.0);
+        (c.left, c.top) = (0, top);
+        c.rect(0, 0, c.width, real_h, [255, 252, 235], alpha as u8);
     }
     let heart_y = if !split {
         222

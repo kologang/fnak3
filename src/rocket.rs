@@ -50,6 +50,15 @@ impl Rocket {
     }
 }
 
+/// What an explosion does: how far away it kills, hurts, and destroys vehicles, and
+/// how hard it throws things about
+pub struct Shock {
+    pub deadly: f32,
+    pub harmful: f32,
+    pub crushing: f32,
+    pub push: f32,
+}
+
 impl Game {
     /// Fire a player's rocket at what is under their crosshair
     pub fn launch(&mut self, index: usize) {
@@ -110,25 +119,33 @@ impl Game {
         let from = in_units(at);
         self.sounds.push((Sound::Boom, [from.0, from.1, from.2]));
         self.blasts.push((at, 0.0));
+        self.shock(at, target, Shock { deadly: DEADLY, harmful: HARMFUL, crushing: 0.5, push: 1.0 });
+    }
+
+    /// What an explosion does to everything around it. What it has hit, if anything,
+    /// does not survive it
+    pub fn shock(&mut self, at: Vec3, target: Option<Target>, shock: Shock) {
+        let Shock { deadly, harmful, crushing, push } = shock;
+        let from = in_units(at);
         let map = self.map.clone();
-        fence::blow_down(&mut self.fences, &map.fences, at, DEADLY + 1.0);
-        self.blast_enemies(at, DEADLY, HARMFUL);
+        fence::blow_down(&mut self.fences, &map.fences, at, deadly + 1.0);
+        self.blast_enemies(at, deadly, harmful);
 
         let mut destroyed = Vec::new();
         for i in 0..self.cars.len() {
             let away = self.cars[i].distance(at);
-            if away >= HARMFUL {
+            if away >= harmful {
                 continue;
             }
-            let force = 1.0 - away / HARMFUL;
-            if (target == Some(Target::Car(i)) || away < 0.5) && !self.cars[i].wreck {
+            let force = 1.0 - away / harmful;
+            if (target == Some(Target::Car(i)) || away < crushing) && !self.cars[i].wreck {
                 destroyed.push(self.cars[i].id);
                 continue;
             }
             self.wound_car(i, HARM * force);
             let car = &mut self.cars[i];
             let way = (car.pos - at).normalize_or(Vec3::Y);
-            car.vel += (way * 5.0 + Vec3::Y * 2.5) * force;
+            car.vel += (way * 5.0 + Vec3::Y * 2.5) * force * push;
             car.scratch(at, 0.5 * force);
         }
 
@@ -142,17 +159,17 @@ impl Game {
             let (feet, yaw) = (in_metres(p.px, p.py, p.pz), p.yaw);
             let middle = at.clamp(feet, feet + Vec3::Y * 1.7);
             let away = middle.with_x(feet.x).with_z(feet.z).distance(at);
-            if away >= HARMFUL {
+            if away >= harmful {
                 continue;
             }
-            let force = 1.0 - away / HARMFUL;
-            let deadly = away < DEADLY || target == Some(Target::Player(i));
+            let force = 1.0 - away / harmful;
+            let deadly = away < deadly || target == Some(Target::Player(i));
             self.hurt(i, if deadly { MAX_HEARTS } else { 2 }, (from.0, from.2));
             if self.players[i].hearts > 0 {
                 self.leave_car(i, true);
                 let way = (feet - at).with_y(0.0).normalize_or(Vec3::X);
-                let (down, yaw) =
-                    Self::thrown(way * (2.0 + 7.0 * force) + Vec3::Y * (2.0 + 4.0 * force), yaw);
+                let speed = way * (2.0 + 7.0 * force * push) + Vec3::Y * (2.0 + 4.0 * force);
+                let (down, yaw) = Self::thrown(speed, yaw);
                 self.knock_over(i, down, yaw);
             }
         }

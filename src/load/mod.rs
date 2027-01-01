@@ -10,6 +10,7 @@ mod map;
 mod pc;
 mod rpg;
 mod shirts;
+mod virus;
 
 pub use characters::Wardrobe;
 
@@ -67,6 +68,7 @@ pub fn game_data() -> GameData {
         pc: pc::load(&Glb::open(&models.join("pc.glb"))),
         gun: gun::load(&Glb::open(&models.join("usp.glb"))),
         rpg: rpg::load(&Glb::open(&models.join("rpg.glb"))),
+        virus: virus::load(&Glb::open(&models.join("skibidi-virus.glb"))),
         cars: crate::car::CAR_NAMES
             .map(|n| car::load(&Glb::open(&models.join(format!("{n}.glb"))), n))
             .into(),

@@ -117,6 +117,7 @@ right move the cursor.
 | `spawn car 4`    | The same with the gun truck: also `spawn truck`             |
 | `spawn motor 1`  | The same with the motocross bike: also `spawn cross`, `spawn motor cross` |
 | `spawn pc`       | Puts a PC on a table in front of you, which works like the one in the ruin |
+| `spawn skibidi-virus` | Puts a skibidi virus in the air in front of you. Also `spawn skibidi` |
 | `spawn enemy`    | Puts an armed enemy in front of you. Needs cheats too        |
 
 Changing the map starts everybody again at its beginning, without the cars, enemies and PCs
@@ -148,6 +149,14 @@ keyboard or a gamepad. They have a console too, with player 2's rights: under
 host does. Both go to the new map. The server closes when the host goes
 back to the main menu. There is no password, and nothing is encrypted: anybody who
 can reach the port can take the free place.
+
+## The skibidi virus
+
+`spawn skibidi-virus` leaves one hanging in the air, at the height of one's belly. It grows
+by a third of a metre every second. As soon as a player or a vehicle touches it, it goes off
+like a nuclear bomb: that kills everybody and destroys every vehicle within about 22 metres,
+and hurts up to 55. The larger it has become, the further that reaches. There can be eight at a
+time, and an explosion takes those close by with it.
 
 ## Enemies
 
@@ -260,6 +269,7 @@ All of that, the gamepads' players and the address last joined are saved in
 - `src/maps.rs`: changing the map
 - `src/rocket.rs`: the RPG's rockets
 - `src/desk.rs`: where the PCs are
+- `src/virus.rs`, `src/virusview.rs`: the skibidi virus and its explosion
 - `src/paint.rs`: the colours of `respray`
 - `src/carview.rs`: draws them and their fire, and plays their engines
 - `src/pc.rs`: the PC: its screen, mouse, keyboard and sound
@@ -345,6 +355,8 @@ by Riyan, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
 
 The RPG is [PSX Rocket Launcer - RPG](https://sketchfab.com/3d-models/psx-rocket-launcer-rpg-e2b0915570c04bdfb79cf1e76e05ca20)
 by dohnjoe/raydev, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
+
+The skibidi virus is by medusa. Its file does not name a licence.
 
 The gun truck is [Twisted Metal Harbor City: Old Pickup PSX style](https://sketchfab.com/3d-models/twisted-metal-harbor-city-old-pickup-psx-style-8f4fb37275794e4d9b18c14f1148dbd8)
 by mrroblinx1, under [CC BY-NC 4.0](http://creativecommons.org/licenses/by-nc/4.0/): it may not

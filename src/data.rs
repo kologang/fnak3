@@ -218,6 +218,8 @@ pub struct GameData {
     pub enemy: EnemyModel,
     pub pc: Pc,
     /// in the order of `car::CAR_NAMES`
+    /// the skibidi virus's triangles, a metre from its middle to its tips
+    pub virus: Vec<[Vec3; 3]>,
     pub cars: Vec<CarModel>,
 }
 

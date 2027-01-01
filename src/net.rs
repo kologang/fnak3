@@ -54,7 +54,7 @@ enum Message {
     Skin((usize, usize)),
 }
 
-wire_enum!(Sound { Shot, Hurt, Boom, Crash });
+wire_enum!(Sound { Shot, Hurt, Boom, Crash, Launch, Reload, Nuke });
 
 impl Wire for Message {
     fn put(&self, out: &mut Vec<u8>) {
@@ -618,6 +618,21 @@ mod tests {
         run(&mut host, &mut next, [0, 0], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
         run_for(&mut host, &mut next, [0, 0], 10);
         assert!(at(&host) == at(&next) && next.game.state == State::Play);
+    }
+
+    #[test]
+    fn the_guest_hears_everything() {
+        let (mut host, mut guest) = playing();
+        for sound in [Sound::Launch, Sound::Reload, Sound::Nuke] {
+            let Side::Host { guest: Some(them), .. } = &mut host.net.side else { panic!("nobody there") };
+            them.sounds.push((sound, [0; 3]));
+            let heard = (0..200).any(|_| {
+                host.frame(0);
+                thread::sleep(Duration::from_millis(3));
+                guest.frame(0).iter().any(|s| s.0 == sound)
+            });
+            assert!(heard && guest.game.state == State::Play, "{sound:?}: {}", guest.game.notice);
+        }
     }
 
     #[test]

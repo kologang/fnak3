@@ -585,6 +585,16 @@ impl Car {
         self.spin += self.ease((point - self.pos).cross(impulse));
     }
 
+    /// How far a point is from its body or cabin, all round
+    pub fn gap(&self, point: Vec3) -> f32 {
+        let p = self.local(point);
+        self.handling()
+            .boxes()
+            .map(|(lo, hi)| p.distance(p.clamp(lo, hi)))
+            .into_iter()
+            .fold(f32::MAX, f32::min)
+    }
+
     /// How far a point is outside the body, looking from above
     pub fn distance(&self, point: Vec3) -> f32 {
         let (p, h) = (self.local(point), self.handling());
@@ -1025,6 +1035,7 @@ impl Game {
         }
         self.fire_guns();
         self.fly_rockets();
+        self.grow_viruses();
         for id in exploding {
             self.explode(id);
         }

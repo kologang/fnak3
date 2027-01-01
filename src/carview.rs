@@ -411,7 +411,7 @@ pub fn update_jets(
 }
 
 /// A number from 0 to 1 that looks random, the same each time
-fn scatter(i: usize, salt: usize) -> f32 {
+pub fn scatter(i: usize, salt: usize) -> f32 {
     let n = (i * 127 + salt * 311 + 17) as f32;
     (n.sin() * 43758.547).rem_euclid(1.0)
 }

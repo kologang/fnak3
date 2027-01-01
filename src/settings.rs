@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use crate::hud::Crosshair;
 
 const COLORS: [&str; 3] = ["blue", "red", "green"]; // in the order of the menu
+/// What the background is at first
+pub const GREEN: usize = 2;
 const PLAYERS: [&str; 2] = ["gamepad1", "gamepad2"];
 
 #[derive(Clone, PartialEq, Debug)]
@@ -26,7 +28,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
-            color: 0,
+            color: GREEN,
             volume: 10,
             crosshair: Crosshair::default(),
             pads: [None, None],
@@ -52,7 +54,7 @@ impl Settings {
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             let (key, value) = (key.trim(), value.trim());
             if key == "background" {
-                out.color = COLORS.iter().position(|&c| c == value).unwrap_or(0);
+                out.color = COLORS.iter().position(|&c| c == value).unwrap_or(GREEN);
             } else if key == "volume" {
                 out.volume = value.parse().map_or(10, |v: usize| v.min(10));
             } else if key == "crosshair" {
@@ -101,7 +103,7 @@ mod tests {
         let file = folder.join("new").join("settings.txt");
         assert_eq!(Settings::load(&file), Settings::default());
         let set = Settings {
-            color: 2,
+            color: 1,
             volume: 3,
             crosshair: Crosshair::from_numbers([9, 0, 2, 4, 0, 1]),
             pads: [None, Some("054c:09cc#1".into())],

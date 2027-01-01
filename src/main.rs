@@ -24,6 +24,8 @@ mod rocket;
 mod scene;
 mod settings;
 mod sound;
+mod virus;
+mod virusview;
 mod wire;
 
 use std::sync::Arc;
@@ -181,7 +183,15 @@ fn main() {
         .insert_resource(Saved(settings))
         .add_systems(
             Startup,
-            (scene::setup, carview::setup, enemyview::setup, pc::setup, sound::setup, setup_overlay),
+            (
+                scene::setup,
+                carview::setup,
+                virusview::setup,
+                enemyview::setup,
+                pc::setup,
+                sound::setup,
+                setup_overlay,
+            ),
         )
         .add_systems(PreUpdate, fit_resolution)
         .add_systems(
@@ -206,6 +216,8 @@ fn main() {
                     carview::update_rockets,
                     carview::update_jets,
                     carview::update_engines,
+                    virusview::update_viruses,
+                    virusview::update_nukes,
                 ),
                 (pc::show, pc::place),
                 fullscreen,
@@ -619,7 +631,7 @@ mod tests {
 
     #[test]
     fn sounds_decode() {
-        for name in ["shot.wav", "hurt.wav", "boom.wav", "crash.wav", "engine.wav"] {
+        for name in ["shot.wav", "hurt.wav", "boom.wav", "crash.wav", "engine.wav", "nuke.wav"] {
             let bytes = std::fs::read(crate::load::asset_dir().join("sounds").join(name)).unwrap();
             let source = AudioSource { bytes: bytes.into() };
             assert!(source.decoder().count() > 2000, "{name}");

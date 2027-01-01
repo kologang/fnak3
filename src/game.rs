@@ -15,6 +15,7 @@ use crate::hud::Crosshair;
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Lying, Pose, PoseInput, COCK_TIME};
 use crate::rocket::Rocket;
+use crate::virus::{Nuke, Virus};
 use crate::wire::{wire, wire_enum, Wire};
 
 pub const UP: u32 = 1 << 0;
@@ -139,6 +140,7 @@ pub enum Sound {
     /// a rocket leaves, and the next one goes in
     Launch,
     Reload,
+    Nuke,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -618,6 +620,8 @@ pub struct Game {
     /// bullets of the truck: from where to where, and how many seconds ago
     pub tracers: Vec<(Vec3, Vec3, f32)>,
     pub rockets: Vec<Rocket>,
+    pub viruses: Vec<Virus>,
+    pub nukes: Vec<Nuke>,
     /// every PC, with the one that was there from the start first
     pub desks: Vec<Desk>,
     pub enemies: Vec<Enemy>,
@@ -648,7 +652,7 @@ impl Game {
             state: State::Menu,
             menu_item: 0,
             over: None,
-            color: 0,
+            color: crate::settings::GREEN,
             volume: 10,
             sample: false,
             crosshair: Crosshair::default(),
@@ -668,6 +672,8 @@ impl Game {
             blasts: Vec::new(),
             tracers: Vec::new(),
             rockets: Vec::new(),
+            viruses: Vec::new(),
+            nukes: Vec::new(),
             desks: Vec::new(),
             enemies: Vec::new(),
             next_enemy: 0,
@@ -710,6 +716,7 @@ impl Game {
         (self.blasts.clone(), self.next_car, self.previous).put(&mut out);
         self.tracers.put(&mut out);
         self.rockets.put(&mut out);
+        (self.viruses.clone(), self.nukes.clone()).put(&mut out);
         self.desks.put(&mut out);
         // (only those that are not as they were built)
         let changed = self.fences.iter().enumerate().filter(|f| *f.1 != Fence::default());
@@ -736,6 +743,7 @@ impl Game {
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
         let Some(tracers) = Vec::<(Vec3, Vec3, f32)>::get(&mut from) else { return false };
         let Some(rockets) = Vec::<Rocket>::get(&mut from) else { return false };
+        let Some((viruses, nukes)) = <(Vec<Virus>, Vec<Nuke>)>::get(&mut from) else { return false };
         let Some(desks) = Vec::<Desk>::get(&mut from) else { return false };
         let Some(changed) = Vec::<(u32, Fence)>::get(&mut from) else { return false };
         let Some((enemies, next_enemy)) = <(Vec<Enemy>, u32)>::get(&mut from) else { return false };
@@ -755,6 +763,9 @@ impl Game {
                 && players.iter().all(|p| !p.using && p.zoom == 0 || p.desk < desks.len())
                 && rockets.len() <= crate::rocket::MAX_ROCKETS
                 && rockets.iter().all(Rocket::makes_sense)
+                && viruses.len() <= crate::virus::MAX_VIRUSES
+                && viruses.iter().all(Virus::makes_sense)
+                && nukes.iter().all(Nuke::makes_sense)
                 && enemies.len() <= MAX_ENEMIES
                 && enemies.iter().all(Enemy::makes_sense)
                 && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
@@ -775,6 +786,7 @@ impl Game {
         self.cars = cars;
         (self.blasts, self.next_car, self.previous) = (blasts, next_car, previous);
         (self.tracers, self.rockets, self.desks) = (tracers, rockets, desks);
+        (self.viruses, self.nukes) = (viruses, nukes);
         self.fences = fences;
         (self.enemies, self.next_enemy) = (enemies, next_enemy);
         true
@@ -2010,6 +2022,8 @@ impl Game {
         self.blasts.clear();
         self.tracers.clear();
         self.rockets.clear();
+        self.viruses.clear();
+        self.nukes.clear();
         let pc = &self.data.pc;
         self.desks.clear();
         if self.place == 0 {

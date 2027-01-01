@@ -48,6 +48,10 @@ macro_rules! wire_enum {
     ($name:ident { $($case:ident),* $(,)? }) => {
         impl $crate::wire::Wire for $name {
             fn put(&self, out: &mut Vec<u8>) {
+                // (one that is left out does not compile: the other side would hang up)
+                match self {
+                    $($name::$case => {})*
+                }
                 out.push(*self as u8);
             }
             fn get(from: &mut &[u8]) -> Option<Self> {

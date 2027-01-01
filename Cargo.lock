@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "fnak3"
-version = "0.0.25"
+version = "0.0.26"
 dependencies = [
  "base64",
  "bevy",

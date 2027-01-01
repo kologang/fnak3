@@ -673,8 +673,14 @@ pub fn update_views(
             let orbit = (2048 - p.view) as f32 * TAU / 4096.0;
             let (cos, sin) = (p.tilt_c as f32 / 4096.0, p.tilt_s as f32 / 4096.0);
             let forward = Vec3::new(-orbit.sin() * cos, -sin, orbit.cos() * cos);
-            let eye =
+            let mut eye =
                 Transform::from_translation(world(p.cam_x, p.cam_y, p.cam_z)).looking_to(forward, Vec3::Y);
+            // (the ground shakes)
+            for nuke in &game.nukes {
+                let (much, t) = (nuke.shake(eye.translation) * 0.035, nuke.age);
+                eye.rotate_local_x(much * (t * 47.0).sin());
+                eye.rotate_local_z(much * (t * 38.0 + 1.0).sin());
+            }
             if p.zoom > 0 {
                 // on the way to the PC's screen
                 let to = crate::pc::in_front(game, p.desk, Vec2::new(size.x as f32, height as f32), focal);

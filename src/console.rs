@@ -275,7 +275,10 @@ const HELP: [(&str, &str); 10] = [
     ("sv_cheats 0/1", "host: cheats for everybody"),
     ("host_cheats 0/1", "host: cheats for the host only"),
     ("noclip [p1/p2]", "cheat: fly through walls"),
-    ("spawn <what>", "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy or pc"),
+    (
+        "spawn <what>",
+        "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy, pc or skibidi-virus",
+    ),
     ("map <name>", "change the map: deathmatch (or dm), city or city2"),
     ("flip", "cheat: turn your car over"),
     ("respray <colour>", "paint your vehicle: a name, #ff8000 or default. \"respray\" lists them"),
@@ -440,10 +443,13 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             };
             let computer =
                 matches!(args, [what] if ["pc", "computer"].contains(&what.to_lowercase().as_str()));
-            let usage = "spawn car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy or pc";
+            let virus = ["skibidi-virus", "skibidi virus", "skibidivirus", "skibidi", "virus"]
+                .contains(&args.join(" ").to_lowercase().as_str());
+            let usage =
+                "spawn car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy, pc or skibidi-virus";
             let kind = match args {
                 [] => return Err(format!("Usage: {usage}")),
-                _ if enemy || computer => 0,
+                _ if enemy || computer || virus => 0,
                 _ => vehicle(args)
                     .ok_or_else(|| format!("Nothing called {} to spawn. Usage: {usage}", args.join(" ")))?,
             };
@@ -459,6 +465,10 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             if enemy {
                 game.spawn_enemy(who)?;
                 return Ok("Spawned an enemy".into());
+            }
+            if virus {
+                game.spawn_virus(who)?;
+                return Ok("Spawned a skibidi virus. Don't touch it".into());
             }
             if computer {
                 game.spawn_desk(who)?;
