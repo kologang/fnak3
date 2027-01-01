@@ -347,12 +347,12 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     let (x, y, z) = (p.px, -p.py, p.pz);
     if split {
         c.left = right;
-        if index == 1 && game.may_cheat(1, 1) {
+        if (index == 1 || names.pad) && game.may_cheat(index, index) {
             c.text(200, 76, "SELECT: NOCLIP");
         }
         if p.noclip {
             if index == 1 || names.pad {
-                c.text(208, 88, "X:UP  R2:DOWN");
+                c.text(216, 88, "X:UP  O:DOWN");
             } else {
                 c.text(168, 88, "SPACE:UP CTRL:DOWN");
             }
@@ -380,7 +380,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     c.left = right;
     if names.pad {
         if p.noclip {
-            c.text(136, 200, "X:UP R2:DOWN TRI:ITEMS");
+            c.text(144, 200, "X:UP O:DOWN TRI:ITEMS");
         } else {
             c.text(176, 200, "X:JUMP TRI:ITEMS");
         }
@@ -388,7 +388,11 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
             c.text(168, 188, "R2:AIM  R2+X:FIRE");
         }
         c.text(104, 212, "D-PAD:WALK/TURN SQUARE:RUN");
-        c.text(112, 224, "L1:CAM SEL:HUD START:MENU");
+        if game.may_cheat(index, index) {
+            c.text(88, 224, "L1:CAM SEL:NOCLIP START:MENU");
+        } else {
+            c.text(112, 224, "L1:CAM SEL:HUD START:MENU");
+        }
     } else {
         if p.noclip {
             c.text(80, 200, "SPACE:UP CTRL:DOWN  TAB:ITEMS");

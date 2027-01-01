@@ -56,10 +56,12 @@ on underneath. The up and down arrows go through earlier commands.
 | `noclip`         | Fly through everything, or stop. Needs one of the above     |
 | `noclip p2`      | The same for player 2. Only the host can do it for others   |
 
-Without a number, the first two say what they are set to. Player 2 has no console,
-so under `sv_cheats 1` their Select button is `noclip`, for themselves only.
+Without a number, the first two say what they are set to. On a gamepad,
+Select is `noclip` for oneself, for whoever may use it: both players under
+`sv_cheats 1`, and only player 1 under `host_cheats 1`. Player 1's Select shows the
+coordinates again once cheats are off; H on the keyboard always does.
 
-Flying: Cross / Space goes up, R2 / Ctrl down, and Square / Shift is faster.
+Flying: Cross / Space goes up, Circle, R2 / Ctrl down, and Square / Shift is faster.
 Stopping inside a wall puts one back at the last place with room to stand. Turning
 both cheats off stops everybody's noclip.
 

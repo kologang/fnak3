@@ -36,7 +36,7 @@ pub struct Running(pub Game);
 struct Clock {
     owed: f32,
     /// buttons pressed since the last tick, so that a quick tap is not lost
-    tapped: [u16; 2],
+    tapped: [u32; 2],
     frames: u32,
     second: f32,
     fps: u32,
@@ -136,9 +136,9 @@ fn setup_overlay_and_sounds(
     });
 }
 
-fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, console: &Console) -> (u16, u16) {
+fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, console: &Console) -> (u32, u32) {
     use KeyCode::*;
-    let map: &[(&[KeyCode], u16)] = &[
+    let map: &[(&[KeyCode], u32)] = &[
         (&[ArrowUp, KeyW], UP),
         (&[ArrowDown, KeyS], DOWN),
         (&[ArrowLeft, KeyA], LEFT),
@@ -150,7 +150,7 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, conso
         (&[KeyE], USE),
         (&[ControlLeft, ControlRight], R2),
         (&[KeyQ], L1),
-        (&[KeyH], SELECT),
+        (&[KeyH], INFO),
         (&[Enter], FIRE),
     ];
     let mut held = 0;
@@ -178,7 +178,7 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, conso
     (held, tapped)
 }
 
-fn gamepad(pad: &Gamepad) -> (u16, u16) {
+fn gamepad(pad: &Gamepad) -> (u32, u32) {
     use GamepadButton::*;
     let map = [
         (DPadUp, UP),
@@ -221,7 +221,7 @@ fn run_game(
     // The first controller and the keyboard are player 1, the second player 2
     let mut pads: Vec<_> = pads.iter().collect();
     pads.sort_by_key(|p| p.0);
-    let mut held = [0u16; 2];
+    let mut held = [0u32; 2];
     let (keys_held, keys_tapped) = keyboard(&keys, &mouse, &console);
     held[0] = keys_held;
     clock.tapped[0] |= keys_tapped;

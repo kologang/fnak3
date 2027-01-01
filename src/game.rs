@@ -8,22 +8,23 @@ use crate::data::{GameData, NUM_FRAMES, V3};
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Pose, PoseInput, COCK_TIME};
 
-pub const UP: u16 = 1 << 0;
-pub const DOWN: u16 = 1 << 1;
-pub const LEFT: u16 = 1 << 2;
-pub const RIGHT: u16 = 1 << 3;
-pub const CROSS: u16 = 1 << 4;
-pub const CIRCLE: u16 = 1 << 5;
-pub const SQUARE: u16 = 1 << 6;
-pub const TRIANGLE: u16 = 1 << 7;
-pub const R2: u16 = 1 << 8;
-pub const L1: u16 = 1 << 9;
-pub const SELECT: u16 = 1 << 10;
-pub const START: u16 = 1 << 11;
-pub const USE: u16 = 1 << 12; // E on the keyboard: only opens the gate
-pub const JUMP: u16 = 1 << 13; // Space: jumps in the world, and selects elsewhere
-pub const BACK: u16 = 1 << 14; // Esc: to the main menu from the world, and back elsewhere
-pub const FIRE: u16 = 1 << 15; // click or Enter: as CROSS, but without its jumping
+pub const UP: u32 = 1 << 0;
+pub const DOWN: u32 = 1 << 1;
+pub const LEFT: u32 = 1 << 2;
+pub const RIGHT: u32 = 1 << 3;
+pub const CROSS: u32 = 1 << 4;
+pub const CIRCLE: u32 = 1 << 5;
+pub const SQUARE: u32 = 1 << 6;
+pub const TRIANGLE: u32 = 1 << 7;
+pub const R2: u32 = 1 << 8;
+pub const L1: u32 = 1 << 9;
+pub const SELECT: u32 = 1 << 10;
+pub const START: u32 = 1 << 11;
+pub const USE: u32 = 1 << 12; // E on the keyboard: only opens the gate
+pub const JUMP: u32 = 1 << 13; // Space: jumps in the world, and selects elsewhere
+pub const BACK: u32 = 1 << 14; // Esc: to the main menu from the world, and back elsewhere
+pub const FIRE: u32 = 1 << 15; // click or Enter: as CROSS, but without its jumping
+pub const INFO: u32 = 1 << 16; // H on the keyboard: as SELECT, but never noclip
 
 pub const DT: i32 = 2; // 60ths of a second per tick
 const RATE: i32 = 60;
@@ -113,8 +114,8 @@ impl Jump {
 
 #[derive(Clone, Default)]
 pub struct Player {
-    held: u16,
-    hit: u16,
+    held: u32,
+    hit: u32,
     pub active: bool,
     pub choosing: bool,
     pub model: usize,
@@ -185,7 +186,7 @@ pub struct Game {
     pub sv_cheats: bool,
     /// "host_cheats 1": only the host (player 1) can
     pub host_cheats: bool,
-    previous: [u16; 2],
+    previous: [u32; 2],
 }
 
 impl Game {
@@ -355,11 +356,11 @@ impl Game {
     }
 
     /// Noclip's movement: through everything, up with the jump button and down
-    /// with the aim button
-    fn fly(&self, p: &mut Player, held: u16, walk: i32, dt: i32) {
+    /// with the aim button or circle
+    fn fly(&self, p: &mut Player, held: u32, walk: i32, dt: i32) {
         let m = &self.data.map;
         let speed = if held & SQUARE != 0 { FLY_FAST } else { FLY };
-        let rise = (held & (CROSS | JUMP) != 0) as i32 - (held & R2 != 0) as i32;
+        let rise = (held & (CROSS | JUMP) != 0) as i32 - (held & (R2 | CIRCLE) != 0) as i32;
         let (x1, z1) =
             (m.grid_x0 + m.grid_w * m.grid_cell_mm / 16, m.grid_z0 + m.grid_h * m.grid_cell_mm / 16);
         p.fx = (p.fx - isin(p.yaw) * walk * speed * dt)
@@ -815,7 +816,7 @@ impl Game {
             p.inventory = true;
             p.spin = 3072;
         }
-        if hit & SELECT != 0 && index == 0 {
+        if hit & (SELECT | INFO) != 0 && index == 0 {
             p.show_info = !p.show_info; // first player only
         }
         self.players[index] = p;
@@ -973,7 +974,7 @@ impl Game {
     }
 
     /// Advance by one tick. "held" are the buttons down on each controller.
-    pub fn tick(&mut self, held: [u16; 2]) {
+    pub fn tick(&mut self, held: [u32; 2]) {
         let dt = DT;
         self.sounds.clear();
         for i in 0..2 {
@@ -983,7 +984,7 @@ impl Game {
 
             // Some buttons do other things in the world than in menus
             let world = self.state == State::Play && !self.players[i].inventory && !self.players[i].choosing;
-            let swap = |hit: u16, from: u16, to: u16| if hit & from != 0 { hit & !from | to } else { hit };
+            let swap = |hit: u32, from: u32, to: u32| if hit & from != 0 { hit & !from | to } else { hit };
             let mut hit = self.players[i].hit;
             if world {
                 if hit & CROSS != 0 {
@@ -1111,10 +1112,17 @@ impl Game {
         let split = self.players[1].active;
         let quit = hit & BACK != 0;
 
-        // The second player has no console: Select is their "noclip"
-        let two = &self.players[1];
-        if two.is_playing() && two.hit & SELECT != 0 && two.hearts > 0 && self.may_cheat(1, 1) {
-            self.set_noclip(1, !self.players[1].noclip);
+        // Select is "noclip" on a gamepad, for those who may use it
+        for i in 0..2 {
+            let p = &self.players[i];
+            if p.is_playing() && p.hit & SELECT != 0 && self.may_cheat(i, i) {
+                let p = &mut self.players[i];
+                p.hit &= !SELECT;
+                let on = !p.noclip;
+                if p.hearts > 0 && !p.inventory {
+                    self.set_noclip(i, on);
+                }
+            }
         }
 
         // Alone, the world is paused while the inventory is open
@@ -1185,14 +1193,14 @@ mod tests {
         Game::new(Arc::new(GameData::load()))
     }
 
-    fn press(g: &mut Game, pad: usize, buttons: u16) {
+    fn press(g: &mut Game, pad: usize, buttons: u32) {
         let mut held = [0; 2];
         held[pad] = buttons;
         g.tick(held);
         g.tick([0; 2]);
     }
 
-    fn hold(g: &mut Game, ticks: i32, held: [u16; 2]) {
+    fn hold(g: &mut Game, ticks: i32, held: [u32; 2]) {
         for _ in 0..ticks {
             g.tick(held);
         }
@@ -1264,7 +1272,7 @@ mod tests {
     }
 
     /// Jump with "held" down: how high and how far it goes
-    fn jump(g: &mut Game, held: u16) -> (i32, i32) {
+    fn jump(g: &mut Game, held: u32) -> (i32, i32) {
         let (x, z) = (g.players[0].px, g.players[0].pz);
         g.tick([held | CROSS, 0]);
         let mut top = 0;
@@ -1429,6 +1437,32 @@ mod tests {
         assert!(g.players[0].py < 0);
         hold(&mut g, 60, [0, 0]);
         assert_eq!(g.players[0].py, 0);
+    }
+
+    #[test]
+    fn select_is_noclip_for_player_1_once_allowed() {
+        let mut g = playing();
+        press(&mut g, 0, SELECT);
+        assert!(g.players[0].show_info && !g.players[0].noclip);
+        g.set_cheats(false, true);
+        press(&mut g, 0, SELECT);
+        assert!(g.players[0].show_info && g.players[0].noclip);
+        // H on the keyboard still only shows the numbers
+        press(&mut g, 0, INFO);
+        assert!(!g.players[0].show_info && g.players[0].noclip);
+        press(&mut g, 0, SELECT);
+        assert!(!g.players[0].noclip);
+    }
+
+    #[test]
+    fn circle_flies_down() {
+        for button in [CIRCLE, R2] {
+            let mut g = playing();
+            g.set_noclip(0, true);
+            hold(&mut g, 10, [CROSS, 0]);
+            hold(&mut g, 4, [button, 0]);
+            assert_eq!(g.players[0].py, -6 * FLY * DT);
+        }
     }
 
     #[test]
