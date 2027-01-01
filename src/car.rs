@@ -645,7 +645,7 @@ impl Game {
         if self.in_gate(x, z) {
             return None;
         }
-        let level = self.data.map.height_unit as f32 / UNITS;
+        let level = self.map.height_unit as f32 / UNITS;
         self.levels(self.column_at(x, z)?)
             .filter(|&(_, top)| top == 127 || top as f32 * level > p.y)
             .map(|(floor, _)| self.surface(x, z, floor) as f32 / UNITS)
@@ -939,7 +939,7 @@ impl Game {
         }
         self.tracers.retain(|t| t.2 < crate::guns::TRACER_TIME);
 
-        let data = self.data.clone();
+        let (data, map) = (self.data.clone(), self.map.clone());
         let mut cars = std::mem::take(&mut self.cars);
         for car in &mut cars {
             car.controls = match car.driver() {
@@ -963,7 +963,7 @@ impl Game {
             fence::step(&mut fences);
             for (car, hit) in cars.iter_mut().zip(&mut hits) {
                 worse(hit, self.step_car(car, &data.cars[car.kind]));
-                if let Some(at) = fence::push(&mut fences, &data.map.fences, car) {
+                if let Some(at) = fence::push(&mut fences, &map.fences, car) {
                     broke = Some(at);
                 }
             }
@@ -1076,8 +1076,8 @@ impl Game {
             }
         }
 
-        let data = self.data.clone();
-        fence::blow_down(&mut self.fences, &data.map.fences, middle, DEADLY + 1.0);
+        let map = self.map.clone();
+        fence::blow_down(&mut self.fences, &map.fences, middle, DEADLY + 1.0);
 
         self.blast_enemies(middle, DEADLY, HARMFUL);
 
@@ -1258,7 +1258,7 @@ impl Game {
     pub fn leave_car(&mut self, index: usize, must: bool) {
         let Some(car) = self.car_of(&self.players[index]) else { return };
         let driver = car.driver() == Some(index);
-        let level = self.data.map.height_unit as f32 / UNITS;
+        let level = self.map.height_unit as f32 / UNITS;
         let base = ((car.pos.y - 0.3) / level).round() as i32;
         let ahead = (car.forward() * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::Z);
         let left = Vec3::Y.cross(ahead);
@@ -1301,7 +1301,7 @@ impl Game {
         let mut p = self.players[index].clone();
         let (x, y, z) = in_units(car.pos - Vec3::Y * 0.3);
         (p.px, p.py, p.pz) = (x, y, z);
-        let floor = self.floor_from(x, z, (-y).div_euclid(self.data.map.height_unit));
+        let floor = self.floor_from(x, z, (-y).div_euclid(self.map.height_unit));
         if self.can_step(x, z, p.height) && floor != BLOCKED {
             p.height = floor;
             p.safe = (x, z, floor);
@@ -1475,7 +1475,7 @@ impl Game {
     pub fn spawn_car(&mut self, index: usize, kind: usize) -> Result<(), String> {
         let p = &self.players[index];
         let middle = in_metres(p.px, 0, p.pz);
-        let level = self.data.map.height_unit as f32 / UNITS;
+        let level = self.map.height_unit as f32 / UNITS;
         let floor = p.height as f32 * level;
         let facing = -(p.yaw as f32) * std::f32::consts::TAU / 4096.0;
         let model = &self.data.cars[kind];
@@ -1548,7 +1548,7 @@ impl Game {
     /// Whether the gate should open by itself for somebody driving up to it, and
     /// whether a car is in its way
     pub fn cars_at_gate(&self) -> (bool, bool) {
-        let m = &self.data.map;
+        let m = &self.map;
         let near = |car: &&Car, reach: i32| {
             let (x, _, z) = in_units(car.pos);
             x > m.gate_x0 - reach
@@ -1720,7 +1720,7 @@ mod tests {
     fn walls_stop_it() {
         // straight at the edge of the map
         let mut g = driving();
-        let edge = g.data.map.grid_x0 as f32 / UNITS;
+        let edge = g.map.grid_x0 as f32 / UNITS;
         g.cars[0].rot = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
         let mut crash = false;
         for _ in 0..240 {
@@ -1869,7 +1869,7 @@ mod tests {
         let mut g = Game::new(GameData::shared());
         press(&mut g, 0, CROSS);
         g.spawn_car(0, 0).unwrap();
-        let m = &g.data.map;
+        let m = &g.map;
         let at = in_metres(m.gate_x1 + 1000, 0, (m.gate_z0 + m.gate_z1) / 2);
         let car = &mut g.cars[0];
         car.pos = at.with_y(car.pos.y);
@@ -1880,7 +1880,7 @@ mod tests {
         hold(&mut g, 50, [0; 2]);
         assert!(g.gate == Gate::Open);
         hold(&mut g, 75, [UP, 0]);
-        assert!(g.players[0].px < g.data.map.gate_x0, "did not fit through");
+        assert!(g.players[0].px < g.map.gate_x0, "did not fit through");
     }
 
     #[test]
@@ -1903,7 +1903,7 @@ mod tests {
             }
             g.players[0].hearts = MAX_HEARTS;
             g.tick([buttons, 0]);
-            let m = &g.data.map;
+            let m = &g.map;
             for car in &g.cars {
                 let (x, _, z) = in_units(car.pos);
                 assert!(car.pos.is_finite() && car.rot.is_finite(), "tick {tick}");

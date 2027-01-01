@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bevy::math::Vec3;
 
 use crate::car::{Car, Controls};
-use crate::data::{GameData, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
+use crate::data::{GameData, Map, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
 use crate::desk::Desk;
 use crate::enemy::{Enemy, MAX_ENEMIES};
 use crate::fence::Fence;
@@ -577,6 +577,11 @@ wire!(Player {
 
 pub struct Game {
     pub data: Arc<GameData>,
+    /// where this is played: a map, its number in `maps::MAPS`, and that of the one
+    /// that is on its way
+    pub map: Arc<Map>,
+    pub place: usize,
+    pub wanted: Option<usize>,
     pub state: State,
     pub menu_item: usize,
     /// a menu over the world: that of the pause, or one reached from there
@@ -636,6 +641,9 @@ impl Game {
     pub fn new(data: Arc<GameData>) -> Self {
         let count = data.map.fences.len();
         Game {
+            map: data.map.clone(),
+            place: 0,
+            wanted: None,
             data,
             state: State::Menu,
             menu_item: 0,
@@ -694,6 +702,7 @@ impl Game {
     /// Everything about the world that changes, for the other computer
     pub fn snapshot(&self) -> Vec<u8> {
         let mut out = Vec::new();
+        self.place.put(&mut out);
         self.players.put(&mut out);
         (self.gate, self.gate_time, self.gate_slide).put(&mut out);
         (self.sv_cheats, self.host_cheats).put(&mut out);
@@ -712,6 +721,15 @@ impl Game {
     /// Take over what "snapshot" gave there. False, and nothing changes, if it
     /// makes no sense
     pub fn restore(&mut self, mut from: &[u8]) -> bool {
+        match usize::get(&mut from) {
+            Some(place) if place == self.place => self.wanted = None,
+            Some(place) if place < crate::maps::MAPS.len() => {
+                // (nothing in there makes sense without its map: first that)
+                self.wanted = Some(place);
+                return true;
+            }
+            _ => return false,
+        }
         type State = ([Player; 2], (Gate, i32, i32), (bool, bool));
         let Some((players, gate, rules)) = State::get(&mut from) else { return false };
         let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
@@ -721,7 +739,7 @@ impl Game {
         let Some(desks) = Vec::<Desk>::get(&mut from) else { return false };
         let Some(changed) = Vec::<(u32, Fence)>::get(&mut from) else { return false };
         let Some((enemies, next_enemy)) = <(Vec<Enemy>, u32)>::get(&mut from) else { return false };
-        let mut fences = vec![Fence::default(); self.data.map.fences.len()];
+        let mut fences = vec![Fence::default(); self.map.fences.len()];
         for (i, fence) in changed {
             match fences.get_mut(i as usize) {
                 Some(f) if fence.makes_sense() => *f = fence,
@@ -740,7 +758,7 @@ impl Game {
                 && enemies.len() <= MAX_ENEMIES
                 && enemies.iter().all(Enemy::makes_sense)
                 && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
-                && (0..=self.data.map.gate_slide).contains(&gate.2);
+                && (0..=self.map.gate_slide).contains(&gate.2);
 
         if !sound || !from.is_empty() {
             return false;
@@ -825,6 +843,35 @@ impl Game {
         self.pose_player(0);
     }
 
+    /// Go to another map, with everybody who plays. From a menu that starts a game
+    pub fn enter_map(&mut self, place: usize, map: Arc<Map>) {
+        (self.map, self.place, self.wanted) = (map, place, None);
+        if self.state != State::Play {
+            return self.begin();
+        }
+        self.over = None;
+        for i in 0..2 {
+            self.unseat(i);
+            (self.players[i].using, self.players[i].zoom) = (false, 0);
+        }
+        self.reset_world();
+        for i in 0..2 {
+            if self.players[i].active {
+                self.spawn(i);
+                self.pose_player(i);
+            }
+        }
+    }
+
+    /// The map that was asked for cannot be read. Somebody else's game cannot go on
+    /// without it
+    pub fn map_is_missing(&mut self) {
+        self.wanted = None;
+        if self.online == Some(1) {
+            self.request = Some(Request::Quit);
+        }
+    }
+
     /// The same, for others to join
     pub fn host(&mut self) {
         self.begin();
@@ -835,7 +882,7 @@ impl Game {
 
     /// Which list of levels the square of the grid at (x, z) has
     pub fn column_at(&self, x: i32, z: i32) -> Option<usize> {
-        let map = &self.data.map;
+        let map = &self.map;
         let col = ((x - map.grid_x0) * 16) / map.grid_cell_mm;
         let row = ((z - map.grid_z0) * 16) / map.grid_cell_mm;
         if col < 0 || row < 0 || col >= map.grid_w || row >= map.grid_h {
@@ -857,7 +904,7 @@ impl Game {
 
     /// The (floor, ceiling) pairs of a square, from the lowest up
     pub fn levels(&self, list: usize) -> impl Iterator<Item = (i32, i32)> + '_ {
-        let map = &self.data.map;
+        let map = &self.map;
         let range = map.span_start[list] as usize..map.span_start[list + 1] as usize;
         range.map(|i| (map.spans[i * 2], map.spans[i * 2 + 1]))
     }
@@ -876,7 +923,7 @@ impl Game {
     /// grid only has the highest part of each square, in tenths of a metre, which on
     /// a slope is well above or below the spot itself
     pub fn surface(&self, x: i32, z: i32, level: i32) -> i32 {
-        let map = &self.data.map;
+        let map = &self.map;
         let about = (level * map.height_unit) as f64;
         let (px, pz) = (x as f64, z as f64);
         let cell = (x.div_euclid(GROUND_CELL), z.div_euclid(GROUND_CELL));
@@ -897,7 +944,7 @@ impl Game {
     }
 
     pub fn in_gate(&self, x: i32, z: i32) -> bool {
-        let m = &self.data.map;
+        let m = &self.map;
         x > m.gate_x0 - 20
             && x < m.gate_x1 + 20
             && z > m.gate_z0 + self.gate_slide
@@ -906,7 +953,7 @@ impl Game {
 
     /// Close enough to the doorway, on either side, to use it
     fn near_gate(&self, x: i32, z: i32) -> bool {
-        let m = &self.data.map;
+        let m = &self.map;
         x > m.gate_x0 - 350 && x < m.gate_x1 + 350 && z > m.gate_z0 && z < m.gate_z1
     }
 
@@ -919,7 +966,7 @@ impl Game {
     pub fn can_step(&self, x: i32, z: i32, height: i32) -> bool {
         !self.in_gate(x, z)
             && self.floor_from(x, z, height) != BLOCKED
-            && !self.at_desk(x, z, height * self.data.map.height_unit)
+            && !self.at_desk(x, z, height * self.map.height_unit)
     }
 
     /// The same from where somebody is, with nothing in between either
@@ -929,7 +976,7 @@ impl Game {
 
     /// The floor under (x, z) for somebody in the air with their feet "feet" units up
     fn floor_below(&self, x: i32, z: i32, feet: i32) -> i32 {
-        let unit = self.data.map.height_unit;
+        let unit = self.map.height_unit;
         let Some(list) = self.column_at(x, z) else { return BLOCKED };
         match self.levels(list).filter(|l| self.surface(x, z, l.0) <= feet + unit).last() {
             Some((floor, ceiling)) if ceiling >= feet.div_euclid(unit) + 15 && !self.in_gate(x, z) => floor,
@@ -940,7 +987,7 @@ impl Game {
     /// How high the ceiling is over a floor, unless that is the sky
     fn ceiling(&self, x: i32, z: i32, floor: i32) -> Option<i32> {
         let list = self.column_at(x, z)?;
-        self.levels(list).find(|l| l.0 == floor && l.1 != 127).map(|l| l.1 * self.data.map.height_unit)
+        self.levels(list).find(|l| l.0 == floor && l.1 != 127).map(|l| l.1 * self.map.height_unit)
     }
 
     /// How far back the camera can go from the player before it hits a wall
@@ -1052,7 +1099,7 @@ impl Game {
                 if self.can_step(x, z, height) {
                     (p.px, p.pz, p.height) = (x, z, height);
                 } else {
-                    (p.px, p.pz) = (self.data.map.spawn_x, self.data.map.spawn_z);
+                    (p.px, p.pz) = (self.map.spawn_x, self.map.spawn_z);
                     p.height = self.floor_from(p.px, p.pz, 0);
                 }
                 p.fx = p.px * 4096;
@@ -1068,7 +1115,7 @@ impl Game {
     /// Noclip's movement: through everything, up with the jump button and down
     /// with Ctrl or circle
     fn fly(&self, p: &mut Player, held: u32, way: Option<(i32, i32)>, dt: i32) {
-        let m = &self.data.map;
+        let m = &self.map;
         let speed = if held & (SQUARE | RUN) != 0 { FLY_FAST } else { FLY };
         // (while aiming, the button that fires does only that)
         let up = if p.equipped && held & R2 != 0 { JUMP } else { CROSS | JUMP };
@@ -1081,7 +1128,7 @@ impl Game {
         p.fz = (p.fz + z * speed * dt).clamp((m.grid_z0 - FLY_MARGIN) * 4096, (z1 + FLY_MARGIN) * 4096);
         p.px = p.fx >> 12;
         p.pz = p.fz >> 12;
-        p.py = (p.py - rise * speed * dt).clamp(-127 * m.height_unit - FLY_MARGIN, FLY_MARGIN);
+        p.py = (p.py - rise * speed * dt).clamp(-m.sky, FLY_MARGIN);
         let floor = self.floor_below(p.px, p.pz, -p.py);
         if floor != BLOCKED {
             p.height = floor;
@@ -1094,7 +1141,7 @@ impl Game {
     /// Put a player on the road in front of the gate, facing it
     fn spawn(&mut self, index: usize) {
         self.unseat(index);
-        let (spawn_x, spawn_z) = (self.data.map.spawn_x, self.data.map.spawn_z);
+        let (spawn_x, spawn_z) = (self.map.spawn_x, self.map.spawn_z);
         let px = spawn_x;
         let mut pz = spawn_z + index as i32 * 160;
         if self.floor_from(px, pz, 0) == BLOCKED {
@@ -1154,7 +1201,8 @@ impl Game {
     pub fn open_at(&self, x: i32, z: i32, height: i32) -> bool {
         match self.column_at(x, z) {
             Some(list) if !self.in_gate(x, z) => {
-                self.levels(list).any(|(floor, ceiling)| floor <= height && height <= ceiling)
+                // (127 is the open sky)
+                self.levels(list).any(|(floor, top)| floor <= height && (height <= top || top == 127))
             }
             _ => false,
         }
@@ -1192,7 +1240,7 @@ impl Game {
         let steps = (from.distance(to) / 50.0) as i32 + 1;
         (1..steps).all(|i| {
             let p = from.lerp(to, i as f32 / steps as f32);
-            self.open_at(p.x as i32, p.z as i32, (-p.y / self.data.map.height_unit as f32).floor() as i32)
+            self.open_at(p.x as i32, p.z as i32, (-p.y / self.map.height_unit as f32).floor() as i32)
         })
     }
 
@@ -1511,7 +1559,7 @@ impl Game {
         }
 
         // Small steps are taken at once, bigger drops fall with gravity
-        let height_unit = self.data.map.height_unit;
+        let height_unit = self.map.height_unit;
         let ground_y = -self.surface(p.px, p.pz, p.height);
         if p.noclip || p.down.is_some() {
             // (nothing pulls it down)
@@ -1841,7 +1889,7 @@ impl Game {
             Gate::Open => {
                 self.gate_time += elapsed;
                 // Never shut it on a player: wait until the doorway is clear
-                let m = &self.data.map;
+                let m = &self.map;
                 let in_way = self.players.iter().any(|p| {
                     p.is_playing()
                         && p.px > m.gate_x0 - 80
@@ -1872,7 +1920,7 @@ impl Game {
             Gate::Closing => 4096 - eased,
             Gate::Opening => eased,
         };
-        self.gate_slide = (self.data.map.gate_slide * eased) >> 12;
+        self.gate_slide = (self.map.gate_slide * eased) >> 12;
     }
 
     /// Find how the floor lies around a player's feet
@@ -1963,9 +2011,12 @@ impl Game {
         self.tracers.clear();
         self.rockets.clear();
         let pc = &self.data.pc;
-        self.desks = vec![Desk { at: pc.table, turn: pc.turn, own: false }];
+        self.desks.clear();
+        if self.place == 0 {
+            self.desks.push(Desk { at: pc.table, turn: pc.turn, own: false });
+        }
         self.enemies.clear();
-        self.fences = vec![Fence::default(); self.data.map.fences.len()];
+        self.fences = vec![Fence::default(); self.map.fences.len()];
     }
 
     /// Advance by one tick. "held" are the buttons down on each controller.
@@ -2508,7 +2559,7 @@ mod tests {
         let second = start - first - g.players[0].px;
         assert!(first > 100 && first < second && (195..=200).contains(&second), "{first} {second}");
         hold(&mut g, 300, [UP, 0]);
-        assert!(g.players[0].px > g.data.map.gate_x1, "walked through the gate");
+        assert!(g.players[0].px > g.map.gate_x1, "walked through the gate");
     }
 
     #[test]
@@ -2529,7 +2580,7 @@ mod tests {
     #[test]
     fn scenery_goes_on_beyond_the_walkable_map() {
         let g = game();
-        let m = &g.data.map;
+        let m = &g.map;
         let edge = m.grid_x0 + ((m.grid_w as i64 * m.grid_cell_mm as i64) >> 4) as i32;
         // cutouts, standing up: grass and trees across the road
         let beyond = m.tris.iter().filter(|t| t.flags & 3 == 1 && t.pos.iter().all(|p| p[0] > edge)).count();
@@ -2801,13 +2852,13 @@ mod tests {
             g.tick([UP | SQUARE | JUMP, 0]);
             hold(&mut g, 45, [UP | SQUARE, 0]);
         }
-        assert!(g.players[0].px > g.data.map.gate_x1, "jumped through the gate");
+        assert!(g.players[0].px > g.map.gate_x1, "jumped through the gate");
     }
 
     #[test]
     fn second_gate_is_there_and_solid() {
         let g = game();
-        let m = &g.data.map;
+        let m = &g.map;
         let z = (m.gate_z0 + m.gate_z1) / 2 + m.gate_slide;
         let in_second = |t: &&crate::data::MapTri| {
             t.pos.iter().all(|p| p[0] >= m.gate_x0 - 2 && p[0] <= m.gate_x1 + 2 && p[2] > m.gate_z1)
@@ -2878,7 +2929,7 @@ mod tests {
         g.set_noclip(0, true);
         hold(&mut g, 30, [UP | SQUARE | JUMP, 0]);
         let p = &g.players[0];
-        assert!(p.px < g.data.map.gate_x0 && p.py < -1000 && p.jump.is_none());
+        assert!(p.px < g.map.gate_x0 && p.py < -1000 && p.jump.is_none());
         // far outside the map, it cannot drop where it is
         hold(&mut g, 2000, [UP | SQUARE | DUCK, 0]);
         assert!(g.column_at(g.players[0].px, g.players[0].pz).is_none());

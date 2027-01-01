@@ -98,7 +98,7 @@ impl Game {
         let p = &self.players[index];
         let middle = in_metres(p.px, 0, p.pz);
         let facing = -(p.cam_yaw as f32) * std::f32::consts::TAU / 4096.0;
-        let unit = self.data.map.height_unit;
+        let unit = self.map.height_unit;
         let mut place = None;
         'search: for distance in [1.3, 1.7, 2.3, 3.0] {
             for turn in [0.0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6, 2.4, -2.4, 3.1] {
@@ -127,7 +127,7 @@ impl Game {
                 let people = self.players.iter().filter(|p| p.is_playing() && p.car.is_none());
                 let mut alone =
                     people.map(|p| [p.px, p.py, p.pz]).chain(self.enemies.iter().map(|e| e.feet()));
-                let (sx, sz) = (self.data.map.spawn_x, self.data.map.spawn_z);
+                let (sx, sz) = (self.map.spawn_x, self.map.spawn_z);
                 let start = in_metres(sx, 0, sz).with_y(desk.at.y).distance(desk.at) > 1.6;
                 let apart = self.desks.iter().all(|other| other.at.distance(desk.at) > 1.5)
                     && self.cars.iter().all(|car| car.distance(desk.at) > 1.0);

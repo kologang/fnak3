@@ -13,6 +13,7 @@ mod game;
 mod guns;
 mod hud;
 mod load;
+mod maps;
 mod math;
 mod net;
 mod pads;
@@ -172,6 +173,7 @@ fn main() {
         .insert_resource(Running(game))
         .init_resource::<Clock>()
         .init_resource::<Pointer>()
+        .init_resource::<maps::Maps>()
         .insert_resource(Console::with_address(&settings.address))
         .init_resource::<Net>()
         .init_resource::<pc::Pc>()
@@ -187,8 +189,7 @@ fn main() {
             (
                 console::update,
                 pc::input,
-                point,
-                run_game,
+                (point, maps::update, run_game, scene::show_map).chain(),
                 save_settings,
                 (
                     scene::update_views,

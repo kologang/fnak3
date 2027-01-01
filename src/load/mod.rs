@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use bevy::math::{DMat4, DVec2, DVec3};
 use image::{imageops::FilterType, RgbaImage};
 
-use crate::data::{GameData, Texture, V3};
+use crate::data::{GameData, Map, Texture, V3};
 
 /// The assets folder: where cargo says the project is, next to the program or in a
 /// folder that is in (as `target/release` is in the project), or where it was started
@@ -45,12 +45,22 @@ fn find_assets(file: &Path) -> Option<PathBuf> {
     all.into_iter().find(|assets| assets.join("models/deathmatch.glb").is_file())
 }
 
+/// One of the maps, by its number in `maps::MAPS`
+pub fn load_map(which: usize) -> Result<Map, String> {
+    let site = &map::SITES[which];
+    let file = asset_dir().join("models").join(site.file);
+    if !file.is_file() {
+        return Err(format!("There is no file {}", file.display()));
+    }
+    Ok(map::load(&Glb::open(&file), site))
+}
+
 pub fn game_data() -> GameData {
     let models = asset_dir().join("models");
     let shirts = shirts::load(&Glb::open(&models.join("drip.glb")));
     let wardrobe = Wardrobe::load(&Glb::open(&models.join("psx_characters_pack.glb")), shirts);
     GameData {
-        map: map::load(&Glb::open(&models.join("deathmatch.glb"))),
+        map: load_map(0).unwrap_or_else(|e| panic!("{e}")).into(),
         models: wardrobe.plain(),
         wardrobe,
         enemy: enemy::load(&Glb::open(&models.join("enemy.glb"))),

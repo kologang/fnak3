@@ -11,13 +11,88 @@ use crate::data::{FencePanel, Map, MapTri, Texture, GROUND_CELL};
 
 const S: f64 = 229.0; // PS1 units per metre
                       // playable area in map metres
-const X0: f64 = -95.0;
-const X1: f64 = 110.0;
-const Z0: f64 = -45.0;
-const Z1: f64 = 78.0;
-const VIEW: f64 = 40.0; // how far beyond it things are still drawn
-const SPAWN: (f64, f64) = (105.0, 16.0);
-const CELL: f64 = 0.4; // of the collision grid
+/// What the loader has to know about a map, in metres in the game
+pub struct Site {
+    pub file: &'static str,
+    /// how much larger than in the file it is, and how far that is moved then
+    scale: f64,
+    shift: DVec3,
+    /// the playable area
+    x0: f64,
+    x1: f64,
+    z0: f64,
+    z1: f64,
+    /// how far beyond it things are still drawn
+    view: f64,
+    spawn: (f64, f64),
+    /// of the collision grid
+    cell: f64,
+    /// the longest edge of what is drawn
+    piece: f64,
+    /// the size of the textures, and whether they get the PS1's few colours
+    texels: u32,
+    few_colours: bool,
+    /// where the fog starts and ends, with one view and with two
+    fog: [(f32, f32); 2],
+    /// how large the parts are that it is drawn in, if not whole
+    chunk: Option<f32>,
+}
+
+/// The maps, in the order of `maps::MAPS`
+pub const SITES: [Site; 3] = [
+    Site {
+        file: "deathmatch.glb",
+        scale: 1.0,
+        shift: DVec3::ZERO,
+        x0: -95.0,
+        x1: 110.0,
+        z0: -45.0,
+        z1: 78.0,
+        view: 40.0,
+        spawn: (105.0, 16.0),
+        cell: 0.4,
+        piece: 8.0,
+        texels: 64,
+        few_colours: true,
+        fog: [(1450.0, 7000.0), (1000.0, 6000.0)],
+        chunk: None,
+    },
+    Site {
+        file: "city.glb",
+        scale: 1.0,
+        // (its middle, so that the numbers stay small)
+        shift: DVec3::new(165.0, 0.0, 178.0),
+        x0: -338.0,
+        x1: 338.0,
+        z0: -338.0,
+        z1: 338.0,
+        view: 8.0,
+        spawn: (85.0, 150.0),
+        cell: 0.5,
+        piece: 16.0,
+        texels: 64,
+        few_colours: true,
+        fog: [(9000.0, 36000.0), (7000.0, 26000.0)],
+        chunk: Some(64.0),
+    },
+    Site {
+        file: "city2.glb",
+        scale: 18.0,
+        shift: DVec3::ZERO,
+        x0: -140.0,
+        x1: 140.0,
+        z0: -140.0,
+        z1: 140.0,
+        view: 30.0,
+        spawn: (0.0, 3.0),
+        cell: 0.4,
+        piece: 12.0,
+        texels: 2048,
+        few_colours: false,
+        fog: [(9000.0, 32000.0), (7000.0, 26000.0)],
+        chunk: Some(64.0),
+    },
+];
 const BODY_HEIGHT: f64 = 1.5;
 const OPEN: f64 = 1e9;
 const FLOOR: f64 = 0.7; // how level a floor is at least: about 45 degrees
@@ -40,13 +115,15 @@ struct Tri {
     material: usize,
 }
 
-fn inside(c: DVec3) -> bool {
-    X0 < c.x && c.x < X1 && Z0 < c.z && c.z < Z1
-}
+impl Site {
+    fn inside(&self, c: DVec3) -> bool {
+        self.x0 < c.x && c.x < self.x1 && self.z0 < c.z && c.z < self.z1
+    }
 
-/// Near enough to the playable area to be seen from it
-fn visible(lo: DVec3, hi: DVec3) -> bool {
-    hi.x > X0 - VIEW && lo.x < X1 + VIEW && hi.z > Z0 - VIEW && lo.z < Z1 + VIEW
+    /// Whether a box reaches into the playable area, or closer to it than "by"
+    fn touches(&self, (lo, hi): (DVec3, DVec3), by: f64) -> bool {
+        hi.x > self.x0 - by && lo.x < self.x1 + by && hi.z > self.z0 - by && lo.z < self.z1 + by
+    }
 }
 
 fn bounds<'a>(points: impl Iterator<Item = &'a DVec3>) -> (DVec3, DVec3) {
@@ -54,22 +131,21 @@ fn bounds<'a>(points: impl Iterator<Item = &'a DVec3>) -> (DVec3, DVec3) {
 }
 
 /// Cut into small pieces, keeping those that can be seen
-fn split(t: Tri, out: &mut Vec<Tri>) {
-    let (lo, hi) = bounds(t.v.iter());
-    if !visible(lo, hi) {
+fn split(site: &Site, t: Tri, out: &mut Vec<Tri>) {
+    if !site.touches(bounds(t.v.iter()), site.view) {
         return;
     }
     let edge = |i: usize| t.v[i].distance(t.v[(i + 1) % 3]);
     let longest = (1..3).fold(0, |best, i| if edge(i) > edge(best) { i } else { best });
-    if edge(longest) <= 8.0 {
+    if edge(longest) <= site.piece {
         out.push(t);
         return;
     }
     let (a, b, c) = (longest, (longest + 1) % 3, (longest + 2) % 3);
     let mv = (t.v[a] + t.v[b]) / 2.0;
     let mu = (t.u[a] + t.u[b]) / 2.0;
-    split(Tri { v: [t.v[a], mv, t.v[c]], u: [t.u[a], mu, t.u[c]], ..t }, out);
-    split(Tri { v: [mv, t.v[b], t.v[c]], u: [mu, t.u[b], t.u[c]], ..t }, out);
+    split(site, Tri { v: [t.v[a], mv, t.v[c]], u: [t.u[a], mu, t.u[c]], ..t }, out);
+    split(site, Tri { v: [mv, t.v[b], t.v[c]], u: [mu, t.u[b], t.u[c]], ..t }, out);
 }
 
 /// Some plants' pictures have no see-through pixels, only a black background:
@@ -86,12 +162,16 @@ fn cut_out_black(image: &mut RgbaImage) {
 }
 
 /// In the PS1's colours, with its see-through pixels: those under "cutoff"
-fn map_texture(image: &RgbaImage, size: u32, cutoff: u8) -> Texture {
-    let rgba = resize(image, size)
+fn map_texture(image: &RgbaImage, size: u32, cutoff: u8, few_colours: bool) -> Texture {
+    let fitted = if image.width() == size && image.height() == size { image } else { &resize(image, size) };
+    let rgba = fitted
         .pixels()
         .flat_map(|p| {
             if p[3] < cutoff {
                 return [0; 4];
+            }
+            if !few_colours {
+                return [p[0], p[1], p[2], 255];
             }
             let c = [0, 1, 2].map(|k| fifteen_bit(p[k]));
             let c = if c == [0; 3] { [8; 3] } else { c };
@@ -140,9 +220,10 @@ struct Grid {
 }
 
 /// Flood fill the floor from the spawn point
-fn collision(solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
-    let width = ((X1 - X0) / CELL) as i32;
-    let height = ((Z1 - Z0) / CELL) as i32;
+fn collision(site: &Site, solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
+    let &Site { x0, x1, z0, z1, cell, spawn, .. } = site;
+    let width = ((x1 - x0) / cell) as i32;
+    let height = ((z1 - z0) / cell) as i32;
     let cells = (width * height) as usize;
     let in_grid = |x: i32, z: i32| x >= 0 && x < width && z >= 0 && z < height;
     let slot = |x: i32, z: i32| (z * width + x) as usize;
@@ -152,26 +233,28 @@ fn collision(solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
     for v in solid {
         let normal = (v[1] - v[0]).cross(v[2] - v[0]);
         let length = normal.length();
-        let (lo, hi) = bounds(v.iter());
-        if length < 1e-9 || !(hi.x > X0 && lo.x < X1 && hi.z > Z0 && lo.z < Z1) {
+        if length < 1e-9 || !site.touches(bounds(v.iter()), 0.0) {
             continue;
         }
         let longest = v[0].distance(v[1]).max(v[0].distance(v[2])).max(v[1].distance(v[2]));
-        let steps = (longest / (CELL / 2.0)) as i32 + 1;
+        let steps = (longest / (cell / 2.0)) as i32 + 1;
         let list = if normal.y.abs() / length > FLOOR { &mut floors } else { &mut walls };
         for j in 0..=steps {
             for i in 0..=steps - j {
                 let (a, b) = (i as f64 / steps as f64, j as f64 / steps as f64);
                 let p = v[0] + (v[1] - v[0]) * a + (v[2] - v[0]) * b;
-                let (x, z) = (((p.x - X0) / CELL) as i32, ((p.z - Z0) / CELL) as i32);
+                let (x, z) = (((p.x - x0) / cell) as i32, ((p.z - z0) / cell) as i32);
                 if in_grid(x, z) {
-                    list[slot(x, z)].push(p.y);
+                    let here: &mut Vec<f64> = &mut list[slot(x, z)];
+                    if here.last() != Some(&p.y) {
+                        here.push(p.y);
+                    }
                 }
             }
         }
     }
     for c in trunks {
-        let (x, z) = (((c.x - X0) / CELL) as i32, ((c.z - Z0) / CELL) as i32);
+        let (x, z) = (((c.x - x0) / cell) as i32, ((c.z - z0) / cell) as i32);
         if in_grid(x, z) {
             let count = (15.0_f64 / 0.2).ceil() as i32;
             walls[slot(x, z)].extend((0..count).map(|k| c.y - 12.0 + k as f64 * 0.2));
@@ -185,7 +268,7 @@ fn collision(solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
         (top.1 >= h + 1.4).then_some(*top)
     };
 
-    let (sx, sz) = (((SPAWN.0 - X0) / CELL) as i32, ((SPAWN.1 - Z0) / CELL) as i32);
+    let (sx, sz) = (((spawn.0 - x0) / cell) as i32, ((spawn.1 - z0) / cell) as i32);
     let mut lowest: Vec<f64> =
         floors.iter().filter_map(|f| f.iter().copied().min_by(f64::total_cmp)).collect();
     lowest.sort_by(f64::total_cmp);
@@ -327,9 +410,26 @@ fn panels(mesh: &[Tri], metal: &[Tri]) -> Vec<(DVec3, DVec3, f64, f64, Vec<Tri>)
     out
 }
 
-pub fn load(glb: &Glb) -> Map {
+/// Whether a triangle and a square meet, seen from above
+fn over_square(v: [DVec2; 3], lo: DVec2, size: f64) -> bool {
+    let middle = lo + DVec2::splat(size / 2.0);
+    (0..3).all(|i| {
+        let (a, b) = (v[i], v[(i + 1) % 3]);
+        let out = (b - a).perp();
+        let sides = v.map(|p| (p - a).dot(out));
+        let reach = (out.x.abs() + out.y.abs()) * size / 2.0;
+        let at = (middle - a).dot(out);
+        let (low, high) = sides.iter().fold((0.0f64, 0.0f64), |(l, h), &s| (l.min(s), h.max(s)));
+        at + reach >= low && at - reach <= high
+    })
+}
+
+pub fn load(glb: &Glb, site: &Site) -> Map {
     let name = |m: usize| glb.material(m).name().unwrap_or("").to_string();
-    let prims = glb.prims();
+    let mut prims = glb.prims();
+    for p in prims.iter_mut().flat_map(|prim| &mut prim.pos) {
+        *p = *p * site.scale + site.shift;
+    }
 
     let mut tris = Vec::new(); // what is drawn
     let mut trees = Vec::new();
@@ -374,7 +474,7 @@ pub fn load(glb: &Glb) -> Map {
     let mut drawn = Vec::new();
     for t in tris {
         if (t.v[1] - t.v[0]).cross(t.v[2] - t.v[0]).length() > 1e-9 {
-            split(t, &mut drawn);
+            split(site, t, &mut drawn);
         }
     }
 
@@ -395,21 +495,21 @@ pub fn load(glb: &Glb) -> Map {
     let mut trunks = Vec::new();
     for (c, parts) in &groups {
         let (lo, hi) = box_of(parts);
-        if inside(*c) && hi.y - lo.y >= 2.0 {
+        if site.inside(*c) && hi.y - lo.y >= 2.0 {
             trunks.push(*c);
         }
     }
 
     let mut moving = Vec::new();
     for t in gate {
-        split(t, &mut moving);
+        split(site, t, &mut moving);
     }
 
     let panels: Vec<_> = panels(&mesh, &metal)
         .into_iter()
         .map(|(base, along, half, height, piece)| {
             let mut parts = Vec::new();
-            piece.into_iter().for_each(|t| split(t, &mut parts));
+            piece.into_iter().for_each(|t| split(site, t, &mut parts));
             (base, along, half, height, parts)
         })
         .collect();
@@ -430,20 +530,24 @@ pub fn load(glb: &Glb) -> Map {
             let size = match name(m) {
                 n if n.starts_with("Background") => 256,
                 _ if scenery(m) => 128,
-                _ => 64,
+                _ => site.texels,
             };
             let cutoff = if scenery(m) { glb.material(m).alpha_cutoff().unwrap_or(0.5) } else { 0.5 };
-            map_texture(&image, size, (cutoff * 255.0) as u8 + 1)
+            map_texture(&image, size, (cutoff * 255.0) as u8 + 1, site.few_colours)
         })
         .collect::<Vec<_>>();
     let two_sided: Vec<bool> = used
         .iter()
-        .map(|&m| plant(m) || glb.material(m).alpha_mode() == gltf::material::AlphaMode::Mask)
+        .map(|&m| {
+            let material = glb.material(m);
+            let both = site.chunk.is_some() && material.double_sided();
+            both || plant(m) || material.alpha_mode() == gltf::material::AlphaMode::Mask
+        })
         .collect();
     let edges: Vec<Option<f64>> =
         used.iter().zip(&textures).map(|(&m, t)| scenery(m).then_some(0.5 / t.size as f64)).collect();
 
-    let grid = collision(&solid, &trunks);
+    let grid = collision(site, &solid, &trunks);
     let ps = |v: DVec3| DVec3::new(v.x * S, -(v.y - grid.start) * S, -v.z * S);
 
     // The floors themselves, for standing exactly on them
@@ -451,10 +555,9 @@ pub fn load(glb: &Glb) -> Map {
     let mut ground_cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
     for v in &solid {
         let normal = (v[1] - v[0]).cross(v[2] - v[0]);
-        let (lo, hi) = bounds(v.iter());
         if normal.length() < 1e-9
             || normal.y.abs() <= FLOOR * normal.length()
-            || !(hi.x > X0 && lo.x < X1 && hi.z > Z0 && lo.z < Z1)
+            || !site.touches(bounds(v.iter()), 0.0)
         {
             continue;
         }
@@ -466,6 +569,12 @@ pub fn load(glb: &Glb) -> Map {
         };
         for x in cells(0) {
             for z in cells(2) {
+                // (long thin ones are over few of those that they go past)
+                let flat = v.map(|p| DVec2::new(p.x as f64, p.z as f64));
+                let size = GROUND_CELL as f64;
+                if !over_square(flat, DVec2::new(x as f64, z as f64) * size - 1.0, size + 2.0) {
+                    continue;
+                }
                 ground_cells.entry((x, z)).or_default().push(ground.len() as u32);
             }
         }
@@ -502,9 +611,15 @@ pub fn load(glb: &Glb) -> Map {
         }
     };
 
-    let (gate_lo, gate_hi) = bounds(moving.iter().flat_map(|t| t.v.map(ps)).collect::<Vec<_>>().iter());
+    let (mut gate_lo, mut gate_hi) =
+        bounds(moving.iter().flat_map(|t| t.v.map(ps)).collect::<Vec<_>>().iter());
     let twin: Vec<DVec3> = twin.into_iter().map(ps).collect();
-    let slide = bounds(twin.iter()).0 - gate_lo;
+    let mut slide = bounds(twin.iter()).0 - gate_lo;
+    if moving.is_empty() {
+        // no gate: one that nobody can be at
+        (gate_lo, gate_hi, slide) = (DVec3::splat(1e7), DVec3::splat(-1e7), DVec3::ZERO);
+    }
+    let top = bounds(drawn.iter().flat_map(|t| &t.v)).1.y - grid.start;
 
     Map {
         tris: drawn.iter().map(|t| finish(t, true)).collect(),
@@ -528,16 +643,19 @@ pub fn load(glb: &Glb) -> Map {
         ground_cells,
         grid_w: grid.width,
         grid_h: grid.height,
-        grid_x0: (X0 * S).round() as i32,
-        grid_z0: (-Z1 * S).round() as i32,
-        grid_cell_mm: (CELL * S * 16.0).round() as i32,
-        spawn_x: (SPAWN.0 * S) as i32,
-        spawn_z: (-SPAWN.1 * S) as i32,
+        grid_x0: (site.x0 * S).round() as i32,
+        grid_z0: (-site.z1 * S).round() as i32,
+        grid_cell_mm: (site.cell * S * 16.0).round() as i32,
+        spawn_x: (site.spawn.0 * S) as i32,
+        spawn_z: (-site.spawn.1 * S) as i32,
         height_unit: (S * 0.1).round() as i32,
         gate_x0: gate_lo.x as i32,
         gate_x1: gate_hi.x as i32,
         gate_z0: gate_lo.z as i32,
         gate_z1: gate_hi.z as i32,
         gate_slide: slide.z.round_ties_even() as i32,
+        sky: if site.chunk.is_some() { ((top + 15.0) * S) as i32 } else { 127 * 23 + 4000 },
+        fog: site.fog,
+        chunk: site.chunk,
     }
 }

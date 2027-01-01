@@ -320,7 +320,7 @@ impl Game {
     /// The way from one place to another over the squares of the map's grid, or as
     /// near to it as one gets. Closed gates count as open, since they open them
     fn find_way(&self, from: (i32, i32, i32), to: (i32, i32, i32)) -> VecDeque<(i32, i32)> {
-        let m = &self.data.map;
+        let m = &self.map;
         let square = |x: i32, z: i32| {
             (
                 ((x - m.grid_x0) * 16).div_euclid(m.grid_cell_mm),
@@ -472,7 +472,7 @@ impl Game {
 
     fn fall(&self, e: &mut Enemy, dt: i32) {
         let ground = -self.surface(e.x(), e.z(), e.floor);
-        if e.fall_speed == 0 && ground - e.y <= 5 * self.data.map.height_unit {
+        if e.fall_speed == 0 && ground - e.y <= 5 * self.map.height_unit {
             e.y = ground;
             return;
         }
@@ -606,7 +606,7 @@ impl Game {
 
     fn plan(&self, e: &mut Enemy) {
         let [x, y, z] = e.goal;
-        let feet = (-y).div_euclid(self.data.map.height_unit);
+        let feet = (-y).div_euclid(self.map.height_unit);
         let floor = self.floor_from(x, z, feet + 1);
         let here = (e.x(), e.z(), e.floor);
         e.route.0 = if self.straight(here, (x, z)) {
@@ -834,12 +834,12 @@ mod tests {
         println!("{shots} shots in {} s", ticks / 30);
         // it takes them a while, but not for ever
         assert!((120..1500).contains(&ticks) && shots > 8, "{ticks}");
-        g.players[0].move_to(g.data.map.spawn_x + 90, g.data.map.spawn_z, 0);
+        g.players[0].move_to(g.map.spawn_x + 90, g.map.spawn_z, 0);
         hold(&mut g, 135, 0);
         // one is back at the start, and the enemy is still about
         let p = &g.players[0];
         assert!(g.enemies.len() == 1 && p.hearts > 0 && p.dead_time == 0);
-        assert!((p.px, p.pz) == (g.data.map.spawn_x, g.data.map.spawn_z));
+        assert!((p.px, p.pz) == (g.map.spawn_x, g.map.spawn_z));
     }
 
     #[test]
@@ -886,7 +886,7 @@ mod tests {
     fn comes_round_corners_for_noises() {
         // from and to places all over the map, as far as there is a way
         let g = Game::new(GameData::shared());
-        let m = &g.data.map;
+        let m = &g.map;
         let start = (m.spawn_x, m.spawn_z, 0);
         let began = std::time::Instant::now();
         let (mut found, mut tries) = (0, 0);

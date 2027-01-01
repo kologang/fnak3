@@ -270,12 +270,13 @@ pub fn update(
 }
 
 /// Every command: how it is used, and what it does
-const HELP: [(&str, &str); 9] = [
+const HELP: [(&str, &str); 10] = [
     ("help", "this list. \"help spawn\" for one command"),
     ("sv_cheats 0/1", "host: cheats for everybody"),
     ("host_cheats 0/1", "host: cheats for the host only"),
     ("noclip [p1/p2]", "cheat: fly through walls"),
     ("spawn <what>", "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy or pc"),
+    ("map <name>", "change the map: deathmatch (or dm), city or city2"),
     ("flip", "cheat: turn your car over"),
     ("respray <colour>", "paint your vehicle: a name, #ff8000 or default. \"respray\" lists them"),
     ("clear", "empty the console"),
@@ -411,6 +412,24 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             }
             game.flip_car(who)?;
             Ok("Flipped your car".into())
+        }
+        "map" => {
+            let names = "deathmatch (or dm), city or city2";
+            if args.is_empty() {
+                let (now, _) = crate::maps::MAPS[game.place];
+                return Ok(format!("The map is {}. Usage: map {names}", now.to_lowercase()));
+            }
+            let name = args.join(" ");
+            let which = crate::maps::find(&name)
+                .ok_or_else(|| format!("There is no map {name}. Usage: map {names}"))?;
+            if who != HOST && !game.sv_cheats {
+                return Err("Only the host can change the map unless sv_cheats is 1".into());
+            }
+            if matches!(game.state, State::Join | State::Waiting) {
+                return Err("Can't change the map while joining a server".into());
+            }
+            game.wanted = Some(which);
+            Ok(format!("Going to {}", crate::maps::MAPS[which].0.to_lowercase()))
         }
         "spawn" => {
             // "spawn car 2", "spawn car lambo", "spawn lambo" or "spawn motor 1", and

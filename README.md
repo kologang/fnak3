@@ -108,6 +108,7 @@ right move the cursor.
 | `noclip p2`      | The same for player 2. Only the host can do it for others   |
 | `help`           | Lists all commands and how they are used. `help spawn`: just that one |
 | `respray purple` | Paints the vehicle you are in. Anybody may, without cheats. Any of 64 colours, `#ff8000` or `default`; `respray` alone lists them |
+| `map city`       | Goes to another map: `city`, `city2`, or `deathmatch` (or `dm`), the first one. Needs no cheats |
 | `clear`          | Empties the console                                         |
 | `flip`           | Turns the car you are in upside down. Needs cheats too      |
 | `spawn car 1`    | Puts a car in front of you. Or `spawn car renault`, or `spawn renault` |
@@ -117,6 +118,10 @@ right move the cursor.
 | `spawn motor 1`  | The same with the motocross bike: also `spawn cross`, `spawn motor cross` |
 | `spawn pc`       | Puts a PC on a table in front of you, which works like the one in the ruin |
 | `spawn enemy`    | Puts an armed enemy in front of you. Needs cheats too        |
+
+Changing the map starts everybody again at its beginning, without the cars, enemies and PCs
+that were there. The large city takes some seconds to read; the game goes on meanwhile.
+The sliding gate, the fences, the PC in the ruin and its marker are only on `deathmatch`.
 
 Without a number, the first two say what they are set to. On a gamepad,
 Select is `noclip` for oneself, for whoever may use it: both players under
@@ -139,7 +144,8 @@ public address. Both need the same version of the game.
 
 The host is player 1 and runs the game. Who joins is player 2, and can use the
 keyboard or a gamepad. They have a console too, with player 2's rights: under
-`sv_cheats 1` they can cheat for themselves. The server closes when the host goes
+`sv_cheats 1` they can cheat for themselves and change the map, which otherwise only the
+host does. Both go to the new map. The server closes when the host goes
 back to the main menu. There is no password, and nothing is encrypted: anybody who
 can reach the port can take the free place.
 
@@ -251,6 +257,7 @@ All of that, the gamepads' players and the address last joined are saved in
 - `src/fence.rs`: the wire mesh fence, and how it falls over
 - `src/car.rs`: cars: driving, crashes, explosions, getting in and out
 - `src/guns.rs`: the gun truck's guns, and what bullets do to cars
+- `src/maps.rs`: changing the map
 - `src/rocket.rs`: the RPG's rockets
 - `src/desk.rs`: where the PCs are
 - `src/paint.rs`: the colours of `respray`
@@ -279,6 +286,8 @@ loader (`src/load`) still expects things about them:
 - `deathmatch.glb`: the gates are the objects `D_M` and `D_M.001`; trees and
   scenery one walks through are told apart by material name; the playable area and spawn point
   are set at the top of `map.rs`.
+- `city.glb`, `city2.glb`: their size, area, spawn point and fog are there too. Everything in
+  them is solid. `city.glb` was made coarser with `examples/lowpoly.rs`.
 - `psx_characters_pack.glb`: one mesh for each character, standing in a T-pose.
   The skin menu shows five.
 - `enemy.glb`: `src/load/enemy.rs` works out the poses from the skeleton and the
@@ -326,6 +335,13 @@ by Tomitos, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
 The motocross bike is [2026 Yamaha YZ450F](https://sketchfab.com/3d-models/2026-yamaha-yz450f-e11e3f32763247b4a1d66aea8e6ce71a)
 by Res1n, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Changed: `examples/lowpoly.rs`
 made it coarser, from 29,661 triangles to 2,599.
+
+The maps come from others too. City is credited to RegionChaos; its file names the author as
+"Leafia dev. (sketchfab Chano_old)", the title as Gm_big_city and the licence as
+[CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Changed: `examples/lowpoly.rs` made it
+coarser, to 64,084 triangles with small textures. City2 is
+[Low_poly City v2](https://sketchfab.com/3d-models/low-poly-city-v2-9c06dab22dfa4292b5d6390a5148dda4)
+by Riyan, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
 
 The RPG is [PSX Rocket Launcer - RPG](https://sketchfab.com/3d-models/psx-rocket-launcer-rpg-e2b0915570c04bdfb79cf1e76e05ca20)
 by dohnjoe/raydev, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).

@@ -110,8 +110,8 @@ impl Game {
         let from = in_units(at);
         self.sounds.push((Sound::Boom, [from.0, from.1, from.2]));
         self.blasts.push((at, 0.0));
-        let data = self.data.clone();
-        fence::blow_down(&mut self.fences, &data.map.fences, at, DEADLY + 1.0);
+        let map = self.map.clone();
+        fence::blow_down(&mut self.fences, &map.fences, at, DEADLY + 1.0);
         self.blast_enemies(at, DEADLY, HARMFUL);
 
         let mut destroyed = Vec::new();

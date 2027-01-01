@@ -175,6 +175,12 @@ pub struct Map {
     pub gate_z0: i32,
     pub gate_z1: i32,
     pub gate_slide: i32,
+    /// how high up one can fly
+    pub sky: i32,
+    /// where the fog starts and ends, in units, with one view and with two
+    pub fog: [(f32, f32); 2],
+    /// how large the parts are that it is drawn in, in metres, if not whole
+    pub chunk: Option<f32>,
 }
 
 /// The enemies' frames: a round of walking, the same with the gun up, standing with
@@ -202,7 +208,8 @@ pub struct EnemyPart {
 }
 
 pub struct GameData {
-    pub map: Map,
+    /// the one it starts with
+    pub map: std::sync::Arc<Map>,
     /// the characters in their own clothes
     pub models: Vec<Model>,
     pub wardrobe: Wardrobe,

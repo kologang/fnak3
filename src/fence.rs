@@ -153,7 +153,7 @@ impl Game {
     /// their feet at "y". (All in units, as the players' positions are)
     pub fn fenced(&self, from: (i32, i32), to: (i32, i32), y: i32) -> bool {
         let (a, b) = (in_metres(from.0, y, from.1), in_metres(to.0, y, to.1));
-        self.fences.iter().zip(&self.data.map.fences).any(|(fence, panel)| {
+        self.fences.iter().zip(&self.map.fences).any(|(fence, panel)| {
             let (a, b) = (a - panel.base, b - panel.base);
             if !fence.stands() || a.y > panel.height || a.y < -1.0 || a.x.abs().max(a.z.abs()) > 6.0 {
                 return false;
@@ -169,7 +169,7 @@ impl Game {
 
     /// Places along every panel that still stands, in units
     pub fn standing_fence(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        let standing = self.fences.iter().zip(&self.data.map.fences).filter(|(fence, _)| fence.stands());
+        let standing = self.fences.iter().zip(&self.map.fences).filter(|(fence, _)| fence.stands());
         standing.flat_map(|(_, panel)| {
             (-12..=12).map(|k| {
                 let (x, _, z) = crate::car::in_units(panel.base + panel.along * panel.half * k as f32 / 12.0);
@@ -180,7 +180,7 @@ impl Game {
 
     /// Whether a standing panel goes through a place for a car
     pub fn fence_in(&self, car: &Car) -> bool {
-        self.fences.iter().zip(&self.data.map.fences).any(|(fence, panel)| {
+        self.fences.iter().zip(&self.map.fences).any(|(fence, panel)| {
             fence.stands()
                 && (-4..=4).any(|k| {
                     let p = panel.base + panel.along * panel.half * k as f32 / 4.0;
@@ -245,7 +245,7 @@ mod tests {
         for _ in 0..90 {
             g.tick([0; 2]);
         }
-        let (fence, panel) = (g.fences[i], &g.data.map.fences[i]);
+        let (fence, panel) = (g.fences[i], &g.map.fences[i]);
         assert!(fence.broken && fence.lean.abs() > 1.5 && fence.slide == Vec3::ZERO, "{fence:?}");
         let moved = (g.cars[0].pos - panel.base).dot(fence.shift);
         assert!(moved > 0.0 && fence.shift.length() < 8.0, "{fence:?}");

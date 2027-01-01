@@ -431,7 +431,7 @@ fn centred(c: &mut Canvas, y: i32, text: &str) {
     c.text(160 - text.chars().count() as i32 * 4, y, text);
 }
 
-const CREDITS: [&str; 20] = [
+const CREDITS: [&str; 22] = [
     "MADE WITH BEVY",
     "",
     "AUTHOR - XAR",
@@ -440,6 +440,8 @@ const CREDITS: [&str; 20] = [
     "",
     "Player Models - Shazly",
     "DeathMatch Map - Elbolillo",
+    "City - RegionChaos",
+    "City2 - Riyan",
     "USP Gun - Iron Minecart2",
     "RPG - dohnjoe/raydev",
     "Renault Car - korkskrew2000",
@@ -648,9 +650,13 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
             centred(c, 206, change);
         }
         State::Credits => {
-            for (i, line) in CREDITS.iter().enumerate() {
-                let step = (206 / CREDITS.len() as i32).min(11);
-                centred(c, 12 + i as i32 * step, line);
+            // (the gaps are lower than the lines, so that all of it fits)
+            let gaps = CREDITS.iter().filter(|line| line.is_empty()).count() as i32;
+            let step = ((206 - gaps * 5) / (CREDITS.len() as i32 - gaps)).min(11);
+            let mut y = 12;
+            for line in CREDITS {
+                centred(c, y, line);
+                y += if line.is_empty() { 5 } else { step };
             }
             centred(c, 222, names.pick("O: BACK", "ESC: BACK"));
         }
@@ -850,7 +856,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         }
     }
     // position in game units, from where player 1 starts; Y is the height, upwards
-    let map = &game.data.map;
+    let map = &game.map;
     let (x, y, z) = (p.px - map.spawn_x, -p.py, p.pz - map.spawn_z);
     if split {
         c.left = right;
@@ -1105,6 +1111,13 @@ pub fn draw(
             c.solid(0, height / 2, width, 1, [90; 3]);
         }
         _ => menu(c, game, console, &names),
+    }
+    if let Some(which) = game.wanted {
+        (c.left, c.top) = (left, (height - H) / 2);
+        let text = format!("LOADING {}...", crate::maps::MAPS[which].0);
+        let wide = text.len() as i32 * 8 + 16;
+        c.rect(160 - wide / 2, 104, wide, 18, [0; 3], 190);
+        centred(c, 109, &text);
     }
     if has_back(game) && pads.menu().is_none() {
         (c.left, c.top) = (left, (height - H) / 2);

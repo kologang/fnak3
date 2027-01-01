@@ -2,7 +2,7 @@
 //! which looks either at the world or at its own little "stage" (character
 //! select and inventory).
 
-use std::{collections::HashMap, f32::consts::TAU};
+use std::{collections::HashMap, f32::consts::TAU, sync::Arc};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -19,7 +19,7 @@ use bevy::{
 };
 use bevy_psx::prelude::*;
 
-use crate::data::{GameData, MapTri, Model, Texture, UNITS, V3};
+use crate::data::{GameData, Map, MapTri, Model, Texture, UNITS, V3};
 use crate::game::{flash_shape, Game, State};
 use crate::pose::place_gun;
 
@@ -32,9 +32,6 @@ const OUTSIDE: usize = 3;
 const OWN: usize = 5;
 /// Where the right shoulder is then, from the camera, in the PS1's units
 const SHOULDER: V3 = [-38, 38, 6];
-// The fog, black: (start, end) alone and in split screen. The PS1's ended at 3150
-// and 2250, which hid the forest along the road.
-const FOG: [(f32, f32); 2] = [(1450.0, 7000.0), (1000.0, 6000.0)];
 
 /// A position in the PS1 game's units, in Bevy's space
 fn world(x: i32, y: i32, z: i32) -> Vec3 {
@@ -261,6 +258,98 @@ pub fn flash_mesh(shape: &[[V3; 3]]) -> Mesh {
     mesh
 }
 
+/// What belongs to the map, and goes with it
+#[derive(Component)]
+pub struct OfMap;
+
+/// Build what is seen of the map, when it is another one
+pub fn show_map(
+    mut commands: Commands,
+    game: Res<crate::Running>,
+    settings: Res<PsxSettings>,
+    mut shown: Local<Option<Arc<Map>>>,
+    old: Query<Entity, With<OfMap>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<PsxMaterial>>,
+) {
+    let map = &game.0.map;
+    if shown.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, map)) {
+        return;
+    }
+    *shown = Some(map.clone());
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+
+    let repeat = ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::nearest()
+    };
+
+    // The map: one mesh for each texture and sidedness
+    let map_textures: Vec<(Handle<Image>, bool)> = map
+        .textures
+        .iter()
+        .map(|t| {
+            let masked = t.rgba.chunks_exact(4).any(|p| p[3] == 0);
+            (images.add(image(t, repeat.clone())), masked)
+        })
+        .collect();
+    for (tris, is_gate) in [(&map.tris, false), (&map.gate, true)] {
+        for (i, (texture, masked)) in map_textures.iter().enumerate() {
+            for two_sided in [false, true] {
+                // (a large map is in squares, so that what is not in view is left out)
+                let mut parts: HashMap<[i32; 2], Vec<&MapTri>> = HashMap::new();
+                for t in tris.iter().filter(|t| t.tex == i && (t.flags & 1 != 0) == two_sided) {
+                    let square = map
+                        .chunk
+                        .map(|size| [0, 2].map(|k| (t.pos[0][k] as f32 / (size * UNITS)).floor() as i32));
+                    parts.entry(square.unwrap_or_default()).or_default().push(t);
+                }
+                if parts.is_empty() {
+                    continue;
+                }
+                let look = materials.add(material(&settings, texture.clone(), *masked, two_sided));
+                for part in parts.values() {
+                    let mut entity = commands.spawn((
+                        OfMap,
+                        Mesh3d(meshes.add(map_mesh(part))),
+                        MeshMaterial3d(look.clone()),
+                        Transform::default(),
+                        RenderLayers::layer(WORLD),
+                    ));
+                    if is_gate {
+                        entity.insert((GateMesh, NoFrustumCulling));
+                    }
+                }
+            }
+        }
+    }
+
+    // The fence, each panel by itself
+    for (i, (texture, masked)) in map_textures.iter().enumerate() {
+        let mut shared = None;
+        for (number, panel) in map.fences.iter().enumerate() {
+            let part: Vec<&MapTri> = panel.tris.iter().filter(|t| t.tex == i).collect();
+            if part.is_empty() {
+                continue;
+            }
+            let look = shared
+                .get_or_insert_with(|| materials.add(material(&settings, texture.clone(), *masked, true)));
+            commands.spawn((
+                OfMap,
+                FenceMesh(number),
+                Mesh3d(meshes.add(map_mesh(&part))),
+                MeshMaterial3d(look.clone()),
+                Transform::default(),
+                RenderLayers::layer(WORLD),
+            ));
+        }
+    }
+}
+
 pub fn setup(
     mut commands: Commands,
     game: Res<crate::Running>,
@@ -274,63 +363,6 @@ pub fn setup(
     ambient.brightness = 0.0;
 
     let nearest = ImageSamplerDescriptor::nearest();
-    let repeat = ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        ..ImageSamplerDescriptor::nearest()
-    };
-
-    // The map: one mesh for each texture and sidedness
-    let map_textures: Vec<(Handle<Image>, bool)> = data
-        .map
-        .textures
-        .iter()
-        .map(|t| {
-            let masked = t.rgba.chunks_exact(4).any(|p| p[3] == 0);
-            (images.add(image(t, repeat.clone())), masked)
-        })
-        .collect();
-    for (tris, is_gate) in [(&data.map.tris, false), (&data.map.gate, true)] {
-        for (i, (texture, masked)) in map_textures.iter().enumerate() {
-            for two_sided in [false, true] {
-                let part: Vec<&MapTri> =
-                    tris.iter().filter(|t| t.tex == i && (t.flags & 1 != 0) == two_sided).collect();
-                if part.is_empty() {
-                    continue;
-                }
-                let mut entity = commands.spawn((
-                    Mesh3d(meshes.add(map_mesh(&part))),
-                    MeshMaterial3d(materials.add(material(&settings, texture.clone(), *masked, two_sided))),
-                    Transform::default(),
-                    RenderLayers::layer(WORLD),
-                ));
-                if is_gate {
-                    entity.insert((GateMesh, NoFrustumCulling));
-                }
-            }
-        }
-    }
-
-    // The fence, each panel by itself
-    for (i, (texture, masked)) in map_textures.iter().enumerate() {
-        let mut shared = None;
-        for (number, panel) in data.map.fences.iter().enumerate() {
-            let part: Vec<&MapTri> = panel.tris.iter().filter(|t| t.tex == i).collect();
-            if part.is_empty() {
-                continue;
-            }
-            let look = shared
-                .get_or_insert_with(|| materials.add(material(&settings, texture.clone(), *masked, true)));
-            commands.spawn((
-                FenceMesh(number),
-                Mesh3d(meshes.add(map_mesh(&part))),
-                MeshMaterial3d(look.clone()),
-                Transform::default(),
-                RenderLayers::layer(WORLD),
-            ));
-        }
-    }
-
     // The characters and pistol
     let model_textures: Vec<Handle<Image>> =
         data.models.iter().map(|m| images.add(image(&m.tex, nearest.clone()))).collect();
@@ -633,7 +665,7 @@ pub fn update_views(
             RenderLayers::layer(1 + i)
         };
         fog.color = Color::BLACK;
-        let (start, end) = FOG[split as usize];
+        let (start, end) = game.map.fog[split as usize];
         fog.falloff = FogFalloff::Linear { start: start / UNITS, end: end / UNITS };
 
         *transform = if shows == Shows::World {
@@ -983,7 +1015,7 @@ pub fn update_stage(
 /// Put the fence's panels where they have been knocked to
 pub fn draw_fences(game: Res<crate::Running>, mut panels: Query<(&FenceMesh, &mut Transform)>) {
     for (panel, mut transform) in &mut panels {
-        let (fence, panel) = (&game.0.fences[panel.0], &game.0.data.map.fences[panel.0]);
+        let (fence, panel) = (&game.0.fences[panel.0], &game.0.map.fences[panel.0]);
         let (at, turn) = if *fence == default() { default() } else { fence.placed(panel) };
         transform.set_if_neq(Transform::from_translation(at).with_rotation(turn));
     }

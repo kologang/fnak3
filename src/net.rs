@@ -590,6 +590,37 @@ mod tests {
     }
 
     #[test]
+    fn the_guest_goes_to_the_same_map() {
+        let map = std::sync::Arc::new(crate::load::load_map(2).unwrap());
+        let (mut host, mut guest) = playing();
+        host.game.enter_map(2, map.clone());
+        // it goes on in the old one until the new one has been read
+        run(&mut host, &mut guest, [0, 0], |_, g| g.wanted == Some(2));
+        run_for(&mut host, &mut guest, [0, UP], 10);
+        assert!(guest.game.place == 0 && guest.game.state == State::Play);
+        guest.game.enter_map(2, map.clone());
+        run_for(&mut host, &mut guest, [0, 0], 20);
+        let at = |c: &Computer| c.game.players.each_ref().map(|p| (p.px, p.py, p.pz));
+        assert!(guest.game.wanted.is_none() && at(&host) == at(&guest));
+        // and whoever joins there later
+        drop(guest);
+        for _ in 0..300 {
+            if !host.game.players[1].active {
+                break;
+            }
+            host.frame(0);
+            thread::sleep(Duration::from_millis(3));
+        }
+        let mut next = Computer::join(host.net.port);
+        run(&mut host, &mut next, [0, 0], |_, g| g.wanted == Some(2));
+        run_for(&mut host, &mut next, [0, 0], 10);
+        next.game.enter_map(2, map);
+        run(&mut host, &mut next, [0, 0], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
+        run_for(&mut host, &mut next, [0, 0], 10);
+        assert!(at(&host) == at(&next) && next.game.state == State::Play);
+    }
+
+    #[test]
     fn plays_together() {
         let (mut host, mut guest) = playing();
         let before = (host.game.players[0].px, host.game.players[1].px);
