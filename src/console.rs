@@ -26,6 +26,8 @@ const SLIDE: f32 = 0.25; // seconds to open or close
 const MAX_LINES: usize = 500;
 /// Rows for each step of the mouse wheel
 const WHEEL: f32 = 3.0;
+/// The credits' pixels for each of those rows
+const CREDITS_WHEEL: f32 = 8.0;
 const MAX_INPUT: usize = 200;
 const MAX_ADDRESS: usize = 40;
 /// The player who types here, and hosts
@@ -291,6 +293,9 @@ pub fn update(
     if let Some(render) = render.filter(|_| console.open && turned != 0.0) {
         let (rows, fit) = console_rows(&console, render.render_resolution);
         console.scroll = (console.scroll + turned).clamp(0.0, rows.saturating_sub(fit) as f32);
+    }
+    if !console.open && turned != 0.0 && game.0.shown() == State::Credits {
+        game.0.scroll_credits(-turned * CREDITS_WHEEL);
     }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let mut paste = false;
@@ -804,6 +809,14 @@ mod tests {
         turn(&mut app, 3.0);
         app.world_mut().resource_mut::<Console>().say(Ink::Plain, "new".into());
         assert_eq!(app.world().resource::<Console>().scrolled(), 0);
+        // the credits only without the console over them
+        for (open, way) in [(true, 0.0), (false, 48.0)] {
+            app.world_mut().resource_mut::<Console>().open = open;
+            let mut running = app.world_mut().resource_mut::<Running>();
+            (running.0.state, running.0.credits) = (State::Credits, 90.0);
+            turn(&mut app, -2.0);
+            assert_eq!(app.world().resource::<Running>().0.credits, 90.0 + way);
+        }
     }
 
     #[test]

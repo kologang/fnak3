@@ -13,6 +13,7 @@ use crate::data::{GameData, Map, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS
 use crate::desk::Desk;
 use crate::enemy::{Enemy, MAX_ENEMIES};
 use crate::fence::Fence;
+use crate::hud::CREDITS_WAY;
 use crate::hud::{can_draw, Crosshair};
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Lying, Pose, PoseInput, COCK_TIME};
@@ -44,6 +45,10 @@ pub const NOCLIP: u32 = 1 << 21; // V, for those who may
 pub const DUCK: u32 = 1 << 22; // Ctrl: flies down in noclip, and aims otherwise
 pub const VIEW: u32 = 1 << 23; // C, or both sticks pressed: first person or not
 pub const INFO: u32 = 1 << 16; // H on the keyboard: as SELECT, but never noclip
+
+/// Pixels a second that the credits go by themselves, and with a button
+const CREDITS_SPEED: f32 = 15.0;
+const CREDITS_FAST: f32 = 120.0;
 
 pub const DT: i32 = 2; // 60ths of a second per tick
 const RATE: i32 = 60;
@@ -618,6 +623,8 @@ pub struct Game {
     /// for one to be pressed
     pub slot: usize,
     pub binding: Option<(usize, usize)>,
+    /// how far the credits have gone up, in the screen's pixels
+    pub credits: f32,
     /// the character and shirt of whoever plays at this computer
     pub skin: (usize, usize),
     /// and their nickname, what is being typed for it, and what to go on with after
@@ -687,6 +694,7 @@ impl Game {
             controls: controls::Controls::default(),
             slot: 0,
             binding: None,
+            credits: 0.0,
             skin: (0, 0),
             name: String::new(),
             name_box: Line::default(),
@@ -2251,7 +2259,11 @@ impl Game {
                         1 => self.go(State::Multiplayer, 0),
                         2 => self.go(State::Options, 0),
                         3 => self.go(State::Skin, 0),
-                        _ => self.go(State::Credits, 0),
+                        _ => {
+                            // (the first line is there at once)
+                            self.credits = 90.0;
+                            self.go(State::Credits, 0);
+                        }
                     }
                 }
             }
@@ -2372,10 +2384,26 @@ impl Game {
                 }
             }
             State::Credits => {
+                // By themselves, and faster or back with the buttons
+                let held = self.players[0].held;
+                let speed = match (held & UP != 0, held & DOWN != 0) {
+                    (true, false) => -CREDITS_FAST,
+                    (false, true) => CREDITS_FAST,
+                    _ => CREDITS_SPEED,
+                };
+                self.scroll_credits(speed * dt as f32 / 60.0);
                 if back {
                     self.go(State::Menu, 4);
                 }
             }
+        }
+    }
+
+    /// Move the credits up by so many pixels. After the last line they start again
+    pub fn scroll_credits(&mut self, by: f32) {
+        self.credits = (self.credits + by).max(0.0);
+        if self.credits >= CREDITS_WAY as f32 {
+            self.credits = 0.0;
         }
     }
 
@@ -3236,6 +3264,23 @@ mod tests {
         }
         press(&mut g, 0, CROSS);
         assert!(g.state == State::Credits);
+        // they go up slowly, faster with down, and back with up
+        let went = |g: &mut Game, button: u32| {
+            let before = g.credits;
+            (0..30).for_each(|_| g.tick([button, 0]));
+            g.credits - before
+        };
+        let (slow, fast, back) = (went(&mut g, 0), went(&mut g, DOWN), went(&mut g, UP));
+        assert!(slow > 5.0 && fast > 4.0 * slow && back < -4.0 * slow, "{slow} {fast} {back}");
+        // not before the start, and after the end from there again
+        g.scroll_credits(-9999.0);
+        assert_eq!(g.credits, 0.0);
+        g.scroll_credits(CREDITS_WAY as f32 - 0.1);
+        assert!(g.credits > 0.0);
+        g.tick([0, 0]);
+        assert_eq!(g.credits, 0.0);
+        press(&mut g, 0, CIRCLE);
+        assert!(g.state == State::Menu && g.menu_item == 4);
     }
 
     /// Two players with a pistol in the first one's hand, who faces the second

@@ -245,14 +245,20 @@ impl Canvas<'_> {
     }
 
     fn text_in(&mut self, x: i32, y: i32, text: &str, colour: [u8; 3]) {
+        self.text_cut(x, y, text, colour, i32::MIN..i32::MAX);
+    }
+
+    /// Only what is in those rows
+    fn text_cut(&mut self, x: i32, y: i32, text: &str, colour: [u8; 3], seen: std::ops::Range<i32>) {
         for (i, letter) in text.chars().enumerate() {
             let rows = glyph(letter);
             // the tails of these hang below the line
             let drop = if "gjpqy".contains(letter) { 2 } else { 0 };
             for (row, bits) in rows.iter().enumerate() {
                 for col in 0..5 {
-                    if bits & (16 >> col) != 0 {
-                        self.solid(x + i as i32 * 8 + col + 1, y + drop + row as i32, 1, 1, colour);
+                    let y = y + drop + row as i32;
+                    if bits & (16 >> col) != 0 && seen.contains(&y) {
+                        self.solid(x + i as i32 * 8 + col + 1, y, 1, 1, colour);
                     }
                 }
             }
@@ -518,6 +524,13 @@ const CREDITS: [&str; 23] = [
     "THANKS FOR PLAYING!",
 ];
 
+/// Between two lines of the credits
+const CREDITS_STEP: i32 = 14;
+/// The rows they can be seen in
+const CREDITS_ROWS: std::ops::Range<i32> = 30..210;
+/// How far they go, from below those rows until the last line has left at the top
+pub const CREDITS_WAY: i32 = CREDITS.len() as i32 * CREDITS_STEP + CREDITS_ROWS.end - CREDITS_ROWS.start;
+
 /// A menu's items, one under the other, with an arrow at the chosen one
 fn items(c: &mut Canvas, items: &[&str], chosen: usize) {
     for (i, item) in items.iter().enumerate() {
@@ -739,15 +752,13 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
             centred(c, 206, change);
         }
         State::Credits => {
-            // (the gaps are lower than the lines, so that all of it fits)
-            let gaps = CREDITS.iter().filter(|line| line.is_empty()).count() as i32;
-            let step = ((206 - gaps * 4) / (CREDITS.len() as i32 - gaps)).min(11);
-            let mut y = 12;
-            for line in CREDITS {
-                centred(c, y, line);
-                y += if line.is_empty() { 4 } else { step };
+            centred(c, 12, "CREDITS");
+            for (i, line) in CREDITS.iter().enumerate() {
+                let y = CREDITS_ROWS.end + i as i32 * CREDITS_STEP - game.credits as i32;
+                let x = 160 - line.chars().count() as i32 * 4;
+                c.text_cut(x, y, line, [255; 3], CREDITS_ROWS);
             }
-            centred(c, 222, names.pick("O: BACK", "ESC: BACK"));
+            centred(c, 222, names.pick("D-PAD: SCROLL   O: BACK", "ARROWS/WHEEL: SCROLL   ESC: BACK"));
         }
         _ => {}
     }

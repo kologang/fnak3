@@ -69,6 +69,9 @@ key that did something else before no longer does. RESET ALL goes back to those 
 the arrows, Space, Enter and Esc always work too, and Esc always opens the pause menu. The
 gamepad's buttons stay as they are.
 
+CREDITS scrolls slowly by itself. Down, on the keyboard or the D-pad, or the mouse wheel makes it
+faster, and up goes back.
+
 Near the closed gate there is no jumping: Cross opens it instead.
 
 One walks as in Counter-Strike 1.6: forwards, backwards and sideways from where one
