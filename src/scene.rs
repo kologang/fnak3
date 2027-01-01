@@ -70,6 +70,10 @@ pub struct MuzzleLight(usize);
 #[derive(Component)]
 pub struct GateMesh;
 
+/// A part of a panel of the fence
+#[derive(Component)]
+pub struct FenceMesh(usize);
+
 /// Things on a view's stage
 #[derive(Component, Clone, Copy)]
 pub enum Stage {
@@ -252,6 +256,26 @@ pub fn setup(
                     entity.insert((GateMesh, NoFrustumCulling));
                 }
             }
+        }
+    }
+
+    // The fence, each panel by itself
+    for (i, (texture, masked)) in map_textures.iter().enumerate() {
+        let mut shared = None;
+        for (number, panel) in data.map.fences.iter().enumerate() {
+            let part: Vec<&MapTri> = panel.tris.iter().filter(|t| t.tex == i).collect();
+            if part.is_empty() {
+                continue;
+            }
+            let look = shared
+                .get_or_insert_with(|| materials.add(material(&settings, texture.clone(), *masked, true)));
+            commands.spawn((
+                FenceMesh(number),
+                Mesh3d(meshes.add(map_mesh(&part))),
+                MeshMaterial3d(look.clone()),
+                Transform::default(),
+                RenderLayers::layer(WORLD),
+            ));
         }
     }
 
@@ -767,5 +791,14 @@ pub fn update_stage(
         if let Some(t) = placed {
             *transform = t;
         }
+    }
+}
+
+/// Put the fence's panels where they have been knocked to
+pub fn draw_fences(game: Res<crate::Running>, mut panels: Query<(&FenceMesh, &mut Transform)>) {
+    for (panel, mut transform) in &mut panels {
+        let (fence, panel) = (&game.0.fences[panel.0], &game.0.data.map.fences[panel.0]);
+        let (at, turn) = if *fence == default() { default() } else { fence.placed(panel) };
+        transform.set_if_neq(Transform::from_translation(at).with_rotation(turn));
     }
 }

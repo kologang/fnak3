@@ -173,7 +173,7 @@ const SIT: [Key; 2] = [
 /// From lying flat (pose.rs turns the body upright meanwhile)
 #[rustfmt::skip]
 const RISE: [Key; 5] = [
-    Key { at: 0.0, hip: [0.0; 2], knee: [0.0; 2], toe: [20.0; 2], arm: [0.0; 2], elbow: 0.0, lower: 60.0, lean: 0.0, ground: 0.0 },
+    Key { at: 0.0, hip: [26.0, -12.0], knee: [48.0, 20.0], toe: [25.0; 2], arm: [18.0, -14.0], elbow: 28.0, lower: 28.0, lean: -6.0, ground: 0.0 },
     Key { at: 7.0, hip: [50.0, 20.0], knee: [85.0, 40.0], toe: [10.0; 2], arm: [20.0, 45.0], elbow: 60.0, lower: 62.0, lean: 30.0, ground: 0.0 },
     Key { at: 13.0, hip: [95.0, 55.0], knee: [125.0, 110.0], toe: [0.0, 40.0], arm: [45.0, 30.0], elbow: 40.0, lower: 66.0, lean: 50.0, ground: 1.0 },
     Key { at: 18.0, hip: [60.0, 30.0], knee: [85.0, 60.0], toe: [0.0, 20.0], arm: [25.0, 10.0], elbow: 30.0, lower: 72.0, lean: 34.0, ground: 1.0 },

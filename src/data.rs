@@ -26,6 +26,26 @@ pub struct MapTri {
     pub flags: i32,
 }
 
+/// A piece of the wire mesh fence, in metres with y up and z forwards
+pub struct FencePanel {
+    /// the middle of its lower edge
+    pub base: Vec3,
+    /// the way it runs
+    pub along: Vec3,
+    /// half of its length
+    pub half: f32,
+    pub height: f32,
+    /// (these are where everything else of the map is)
+    pub tris: Vec<MapTri>,
+}
+
+impl FencePanel {
+    /// Away from it
+    pub fn out(&self) -> Vec3 {
+        Vec3::new(self.along.z, 0.0, -self.along.x)
+    }
+}
+
 pub struct Texture {
     pub size: u32,
     pub rgba: Vec<u8>,
@@ -105,6 +125,7 @@ pub const GROUND_CELL: i32 = 400;
 pub struct Map {
     pub tris: Vec<MapTri>,
     pub gate: Vec<MapTri>,
+    pub fences: Vec<FencePanel>,
     pub textures: Vec<Texture>,
     // collision: a grid of floor heights
     pub span_rows: Vec<i32>,

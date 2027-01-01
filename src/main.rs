@@ -4,6 +4,7 @@ mod car;
 mod carview;
 mod console;
 mod data;
+mod fence;
 mod game;
 mod hud;
 mod load;
@@ -161,7 +162,13 @@ fn main() {
                 point,
                 run_game,
                 save_settings,
-                (scene::update_views, scene::update_world, scene::update_stage, draw_overlay),
+                (
+                    scene::update_views,
+                    scene::update_world,
+                    scene::draw_fences,
+                    scene::update_stage,
+                    draw_overlay,
+                ),
                 (carview::update_cars, carview::update_fire, carview::update_jets, carview::update_engines),
                 fullscreen,
             )

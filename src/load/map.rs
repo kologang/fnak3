@@ -7,7 +7,7 @@ use bevy::math::{DVec2, DVec3};
 use image::RgbaImage;
 
 use super::{fifteen_bit, resize, Glb, Prim};
-use crate::data::{Map, MapTri, Texture, GROUND_CELL};
+use crate::data::{FencePanel, Map, MapTri, Texture, GROUND_CELL};
 
 const S: f64 = 229.0; // PS1 units per metre
                       // playable area in map metres
@@ -251,6 +251,82 @@ fn collision(solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
     Grid { span_rows: rows, span_runs: runs, span_start: starts, spans: levels, width, height, start }
 }
 
+/// The fence's pieces that hang together, by where their corners are
+fn pieces(tris: &[Tri]) -> Vec<Vec<Tri>> {
+    fn find(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut corners: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut up: Vec<usize> = (0..tris.len()).collect();
+    for (i, t) in tris.iter().enumerate() {
+        for v in t.v {
+            let key = [v.x, v.y, v.z].map(|c| (c * 500.0).round() as i64);
+            let other = *corners.entry(key).or_insert(i);
+            let (a, b) = (find(&mut up, i), find(&mut up, other));
+            up[a] = b;
+        }
+    }
+    let mut out: Vec<(usize, Vec<Tri>)> = Vec::new();
+    for (i, t) in tris.iter().enumerate() {
+        let root = find(&mut up, i);
+        match out.iter_mut().find(|p| p.0 == root) {
+            Some(piece) => piece.1.push(*t),
+            None => out.push((root, vec![*t])),
+        }
+    }
+    out.into_iter().map(|p| p.1).collect()
+}
+
+/// Sort the fence into panels, each a mesh with its rails and posts
+fn panels(mesh: &[Tri], metal: &[Tri]) -> Vec<(DVec3, DVec3, f64, f64, Vec<Tri>)> {
+    let box_of = |piece: &[Tri]| bounds(piece.iter().flat_map(|t| &t.v));
+    let (large, small): (Vec<_>, Vec<_>) = pieces(mesh).into_iter().partition(|p| p.len() > 2);
+    let mut out: Vec<_> = large
+        .into_iter()
+        .map(|piece| {
+            let (lo, hi) = box_of(&piece);
+            // the two corners furthest apart, seen from above
+            let flat = |v: DVec3| DVec3::new(v.x, 0.0, v.z);
+            let points: Vec<DVec3> = piece.iter().flat_map(|t| t.v).map(flat).collect();
+            let far = |from: DVec3| {
+                points.iter().copied().max_by(|a, b| a.distance(from).total_cmp(&b.distance(from))).unwrap()
+            };
+            let a = far(points[0]);
+            let b = far(a);
+            let base = ((a + b) / 2.0).with_y(lo.y);
+            (base, (b - a).normalize(), a.distance(b) / 2.0, hi.y - lo.y, piece)
+        })
+        .collect();
+    let mut posts = vec![[false; 2]; out.len()];
+    for piece in small.into_iter().chain(pieces(metal)) {
+        let (lo, hi) = box_of(&piece);
+        let middle = (lo + hi) / 2.0;
+        let post = hi.y - lo.y > 2.0;
+        // (where two panels meet there are two posts, one for each)
+        let nearest = (0..out.len())
+            .filter_map(|i| {
+                let (base, along, half, ..) = &out[i];
+                let to = (middle - *base).with_y(0.0);
+                let s = to.dot(*along);
+                let end = (s > 0.0) as usize;
+                let away = (to - *along * s).length() + (s.abs() - half).max(0.0);
+                let score = away + if post { (s.abs() - half).abs() } else { s.abs() * 0.1 };
+                (!post || !posts[i][end]).then_some((score, i, end))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, i, end)) = nearest else { continue };
+        if post {
+            posts[i][end] = true;
+        }
+        out[i].4.extend(piece);
+    }
+    out
+}
+
 pub fn load(glb: &Glb) -> Map {
     let name = |m: usize| glb.material(m).name().unwrap_or("").to_string();
     let prims = glb.prims();
@@ -260,12 +336,21 @@ pub fn load(glb: &Glb) -> Map {
     let mut solid = Vec::new(); // for collision
     let mut gate = Vec::new(); // the sliding gate D_M
     let mut twin = Vec::new(); // and D_M.001, where it slides to
+    let (mut mesh, mut metal) = (Vec::new(), Vec::new()); // the fence
     for prim in &prims {
         let material = prim.material;
         let each =
             prim.tris.iter().map(|t| Tri { v: t.map(|i| prim.pos[i]), u: t.map(|i| prim.uv[i]), material });
         if prim.node.starts_with("D_M_") {
             gate.extend(each);
+            continue;
+        }
+        if prim.node.starts_with("Fence") {
+            if name(material) == "Fence" {
+                mesh.extend(each)
+            } else {
+                metal.extend(each)
+            }
             continue;
         }
         if prim.node.starts_with("D_M.001_") {
@@ -320,7 +405,17 @@ pub fn load(glb: &Glb) -> Map {
         split(t, &mut moving);
     }
 
-    let used: BTreeSet<usize> = drawn.iter().chain(&moving).map(|t| t.material).collect();
+    let panels: Vec<_> = panels(&mesh, &metal)
+        .into_iter()
+        .map(|(base, along, half, height, piece)| {
+            let mut parts = Vec::new();
+            piece.into_iter().for_each(|t| split(t, &mut parts));
+            (base, along, half, height, parts)
+        })
+        .collect();
+
+    let used: BTreeSet<usize> =
+        drawn.iter().chain(&moving).chain(panels.iter().flat_map(|p| &p.4)).map(|t| t.material).collect();
     let used: Vec<usize> = used.into_iter().collect();
     let plant = |m: usize| name(m).starts_with("NaturePlants");
     let scenery = |m: usize| TREES.contains(&name(m).as_str()) || SCENERY.contains(&name(m).as_str());
@@ -414,6 +509,16 @@ pub fn load(glb: &Glb) -> Map {
     Map {
         tris: drawn.iter().map(|t| finish(t, true)).collect(),
         gate: moving.iter().map(|t| finish(t, false)).collect(),
+        fences: panels
+            .iter()
+            .map(|(base, along, half, height, parts)| FencePanel {
+                base: (*base - DVec3::Y * grid.start).as_vec3(),
+                along: along.as_vec3(),
+                half: *half as f32,
+                height: *height as f32,
+                tris: parts.iter().map(|t| finish(t, true)).collect(),
+            })
+            .collect(),
         textures,
         span_rows: grid.span_rows,
         span_runs: grid.span_runs,

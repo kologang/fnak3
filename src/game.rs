@@ -7,9 +7,10 @@ use std::sync::Arc;
 use bevy::math::Vec3;
 
 use crate::car::{Car, Controls};
-use crate::data::{GameData, GROUND_CELL, NUM_FRAMES, V3};
+use crate::data::{GameData, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
+use crate::fence::Fence;
 use crate::math::{icos, isin, isqrt, ramp};
-use crate::pose::{self, Pose, PoseInput, COCK_TIME};
+use crate::pose::{self, Lying, Pose, PoseInput, COCK_TIME};
 use crate::wire::{wire, wire_enum, Wire};
 
 pub const UP: u32 = 1 << 0;
@@ -146,6 +147,69 @@ impl Jump {
     }
 }
 
+/// Knocked over by a car
+#[derive(Clone, Copy, Debug)]
+pub struct Down {
+    pub stage: DownStage,
+    pub time: i32,
+    /// in metres a second
+    pub vel: Vec3,
+    /// how far they turn over in the air, backwards, and how long that takes
+    pub turn: i32,
+    pub length: i32,
+    /// how long a car has been on top of them
+    pub under: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DownStage {
+    Thrown,
+    Lying,
+    Rising,
+}
+
+/// How long they lie there at least, and take to get up
+const LIE: i32 = 50;
+const RISE: i32 = 66;
+/// How long it takes a car to squeeze a heart out of somebody under it
+pub const SQUEEZE: i32 = 120;
+
+/// Where somebody is who is being thrown about
+pub struct Body {
+    pub fx: i32,
+    pub fz: i32,
+    pub y: i32,
+    pub floor: i32,
+}
+
+impl Down {
+    pub fn lying(&self) -> Lying {
+        // (they end up flat, whichever way round)
+        let flat = if self.turn < 0 { -1024 } else { 1024 };
+        match self.stage {
+            DownStage::Thrown => {
+                let t = ramp(self.time, 0, self.length);
+                let angle = (self.turn * (512 * t - t * t) / 256) / 256;
+                Lying { angle, fling: ramp(self.time, 0, 14), rise: None }
+            }
+            DownStage::Lying => Lying { angle: flat, fling: 256, rise: None },
+            DownStage::Rising => {
+                let angle = flat * (256 - ramp(self.time, 4, RISE * 3 / 5)) / 256;
+                let at = self.time * (NUM_RISE_FRAMES - 1) * 256 / RISE;
+                Lying { angle, fling: 256, rise: Some(at) }
+            }
+        }
+    }
+
+    fn makes_sense(&self) -> bool {
+        self.vel.is_finite()
+            && (0..1_000_000).contains(&self.time)
+            && self.turn.abs() < 20000
+            && (1..1000).contains(&self.length)
+            && (0..=SQUEEZE).contains(&self.under)
+    }
+}
+
 /// Getting into a car, or out
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
@@ -204,6 +268,8 @@ pub struct Player {
     pub car: Option<u32>,
     /// on the way into it or out of it
     pub entry: Option<Entry>,
+    /// knocked over, until back up
+    pub down: Option<Down>,
     /// ticks before a car can hurt them again
     pub safe_time: i32,
     /// which way the camera turns to, in a car
@@ -251,6 +317,7 @@ impl Player {
             && self
                 .entry
                 .is_none_or(|e| (0..1000).contains(&e.time) && e.from.into_iter().all(small) && small(e.yaw))
+            && self.down.is_none_or(|d| d.makes_sense())
             && self.jump.is_none_or(|j| {
                 (0..1000).contains(&j.time) && (1..1000).contains(&j.up) && (0..1000).contains(&j.speed)
             })
@@ -305,6 +372,8 @@ impl Player {
 wire_enum!(Gate { Closed, Opening, Open, Closing });
 wire_enum!(JumpStage { TakeOff, Air, Landing });
 wire!(Jump { leap, stage, time, up, speed });
+wire_enum!(DownStage { Thrown, Lying, Rising });
+wire!(Down { stage, time, vel, turn, length, under });
 wire!(Entry { leaving, time, from, yaw });
 wire!(Player {
     held,
@@ -345,6 +414,7 @@ wire!(Player {
     safe,
     car,
     entry,
+    down,
     safe_time,
     cam_goal,
     cam_yaw,
@@ -385,6 +455,8 @@ pub struct Game {
     pub host_cheats: bool,
     pub cars: Vec<Car>,
     /// explosions: where, and how many seconds ago
+    /// what has become of each panel of `Map::fences`
+    pub fences: Vec<Fence>,
     pub blasts: Vec<(Vec3, f32)>,
     /// the number the last car got
     pub next_car: u32,
@@ -398,6 +470,7 @@ pub struct Game {
 
 impl Game {
     pub fn new(data: Arc<GameData>) -> Self {
+        let count = data.map.fences.len();
         Game {
             data,
             state: State::Menu,
@@ -415,6 +488,7 @@ impl Game {
             sv_cheats: false,
             host_cheats: false,
             cars: Vec::new(),
+            fences: vec![Fence::default(); count],
             blasts: Vec::new(),
             next_car: 0,
             online: None,
@@ -449,6 +523,9 @@ impl Game {
         (self.round_time, self.sv_cheats, self.host_cheats).put(&mut out);
         self.cars.put(&mut out);
         (self.blasts.clone(), self.next_car, self.previous).put(&mut out);
+        // (only those that are not as they were built)
+        let changed = self.fences.iter().enumerate().filter(|f| *f.1 != Fence::default());
+        changed.map(|(i, f)| (i as u32, *f)).collect::<Vec<(u32, Fence)>>().put(&mut out);
         out
     }
 
@@ -459,6 +536,14 @@ impl Game {
         let Some((players, gate, rules)) = State::get(&mut from) else { return false };
         let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
+        let Some(changed) = Vec::<(u32, Fence)>::get(&mut from) else { return false };
+        let mut fences = vec![Fence::default(); self.data.map.fences.len()];
+        for (i, fence) in changed {
+            match fences.get_mut(i as usize) {
+                Some(f) if fence.makes_sense() => *f = fence,
+                _ => return false,
+            }
+        }
         let sound =
             players.iter().all(|p| p.makes_sense(self.data.models.len(), self.data.wardrobe.shirts()))
                 && cars.iter().all(|car| car.makes_sense(self.data.cars.len()))
@@ -474,6 +559,7 @@ impl Game {
         (self.round_time, self.sv_cheats, self.host_cheats) = rules;
         self.cars = cars;
         (self.blasts, self.next_car, self.previous) = (blasts, next_car, previous);
+        self.fences = fences;
         true
     }
 
@@ -629,6 +715,11 @@ impl Game {
         !self.in_gate(x, z) && self.floor_from(x, z, height) != BLOCKED
     }
 
+    /// The same from where somebody is, with nothing in between either
+    pub fn can_walk(&self, from: (i32, i32), (x, z): (i32, i32), height: i32, y: i32) -> bool {
+        self.can_step(x, z, height) && !self.fenced(from, (x, z), y)
+    }
+
     /// The floor under (x, z) for somebody in the air with their feet "feet" units up
     fn floor_below(&self, x: i32, z: i32, feet: i32) -> i32 {
         let unit = self.data.map.height_unit;
@@ -707,6 +798,7 @@ impl Game {
             return;
         }
         p.noclip = on;
+        p.down = None;
         p.fall_speed = 0;
         p.ease = 3;
         if on {
@@ -794,6 +886,7 @@ impl Game {
         p.sprint = false;
         p.falling = false;
         p.noclip = false;
+        p.down = None;
         p.inventory = false;
         p.equipped = false;
         p.swing = 0;
@@ -960,7 +1053,7 @@ impl Game {
     fn update_player(&mut self, index: usize, dt: i32) {
         let mut p = self.players[index].clone();
         let dead = p.hearts <= 0;
-        let (held, hit) = if dead { (0, 0) } else { (p.held, p.hit) };
+        let (held, hit) = if dead || p.down.is_some() { (0, 0) } else { (p.held, p.hit) };
 
         if p.inventory {
             p.spin = (p.spin + 16 * dt) & 4095;
@@ -1064,14 +1157,13 @@ impl Game {
             // One axis at a time, so that you slide along walls
             let reach_x = (nx - p.fx).signum() * BODY;
             let reach_z = (nz - p.fz).signum() * BODY;
-            if self.can_step((nx >> 12) + reach_x, p.pz, p.height) && self.can_step(nx >> 12, p.pz, p.height)
-            {
+            let open = |x: i32, z: i32, p: &Player| self.can_walk((p.px, p.pz), (x, z), p.height, p.py);
+            if open((nx >> 12) + reach_x, p.pz, &p) && open(nx >> 12, p.pz, &p) {
                 p.fx = nx;
                 p.px = p.fx >> 12;
                 p.height = self.floor_from(p.px, p.pz, p.height);
             }
-            if self.can_step(p.px, (nz >> 12) + reach_z, p.height) && self.can_step(p.px, nz >> 12, p.height)
-            {
+            if open(p.px, (nz >> 12) + reach_z, &p) && open(p.px, nz >> 12, &p) {
                 p.fz = nz;
                 p.pz = p.fz >> 12;
                 p.height = self.floor_from(p.px, p.pz, p.height);
@@ -1098,7 +1190,7 @@ impl Game {
         if p.falling {
             let nx = p.fx - isin(p.yaw) * 8 * dt;
             let nz = p.fz - icos(p.yaw) * 8 * dt;
-            if self.can_step(nx >> 12, nz >> 12, p.height) {
+            if self.can_walk((p.px, p.pz), (nx >> 12, nz >> 12), p.height, p.py) {
                 p.fx = nx;
                 p.fz = nz;
                 p.px = p.fx >> 12;
@@ -1128,10 +1220,23 @@ impl Game {
             // shooting closes inventories when it kills
         }
 
+        if let Some(mut down) = p.down {
+            let mut body = Body { fx: p.fx, fz: p.fz, y: p.py, floor: p.height };
+            let up = self.tumble(&mut body, &mut down, dead, dt);
+            (p.fx, p.fz, p.py, p.height) = (body.fx, body.fz, body.y, body.floor);
+            (p.px, p.pz) = (p.fx >> 12, p.fz >> 12);
+            p.cam_level = p.height;
+            if up || down.stage != p.down.map_or(DownStage::Lying, |d| d.stage) {
+                p.ease = 3;
+            }
+            p.down = (!up).then_some(down);
+            p.anim = 0;
+        }
+
         // Small steps are taken at once, bigger drops fall with gravity
         let height_unit = self.data.map.height_unit;
         let ground_y = -self.surface(p.px, p.pz, p.height);
-        if p.noclip {
+        if p.noclip || p.down.is_some() {
             // (nothing pulls it down)
         } else if let Some(jump) = p.jump.as_mut().filter(|j| j.stage == JumpStage::Air) {
             for _ in 0..dt {
@@ -1294,6 +1399,69 @@ impl Game {
     }
 
     /// The stages of a jump, and the way it goes across the floor
+    /// Off their feet, to be thrown about
+    pub fn knock_over(&mut self, index: usize, down: Down, yaw: i32) {
+        let p = &mut self.players[index];
+        p.down = Some(down);
+        p.yaw = yaw;
+        (p.jump, p.falling, p.fall_speed) = (None, false, 0);
+        (p.inventory, p.sprint, p.aim, p.cock) = (false, false, 0, COCK_TIME);
+        p.ease = 3;
+        p.safe_time = 45;
+    }
+
+    /// Get on with being thrown, lying there and getting up. True once on their feet
+    pub fn tumble(&self, body: &mut Body, down: &mut Down, dead: bool, dt: i32) -> bool {
+        down.time += dt;
+        let seconds = dt as f32 / 60.0;
+        if down.stage == DownStage::Thrown {
+            // One axis at a time, and back off walls a little
+            for axis in 0..2 {
+                let (x, z) = (body.fx >> 12, body.fz >> 12);
+                let step =
+                    (if axis == 0 { down.vel.x } else { -down.vel.z } * seconds * UNITS * 4096.0) as i32;
+                let (mut fx, mut fz) = (body.fx, body.fz);
+                if axis == 0 {
+                    fx += step
+                } else {
+                    fz += step
+                }
+                let ahead = step.signum() * BODY;
+                let to = if axis == 0 { ((fx >> 12) + ahead, z) } else { (x, (fz >> 12) + ahead) };
+                if self.can_walk((x, z), to, body.floor, body.y)
+                    && self.can_step(fx >> 12, fz >> 12, body.floor)
+                {
+                    (body.fx, body.fz) = (fx, fz);
+                    body.floor = self.floor_from(fx >> 12, fz >> 12, body.floor);
+                } else if axis == 0 {
+                    down.vel.x *= -0.25;
+                } else {
+                    down.vel.z *= -0.25;
+                }
+            }
+            down.vel.y -= 9.8 * seconds;
+            body.y -= (down.vel.y * seconds * UNITS) as i32;
+        }
+        let ground = -self.surface(body.fx >> 12, body.fz >> 12, body.floor);
+        if down.stage != DownStage::Thrown {
+            body.y = ground;
+        } else if body.y >= ground {
+            body.y = ground;
+            down.vel.y = if down.vel.y < -3.0 { down.vel.y * -0.25 } else { 0.0 };
+            // (sliding along)
+            let flat = down.vel.with_y(0.0);
+            let slower = (flat.length() - 10.0 * seconds).max(0.0);
+            down.vel = (flat.normalize_or_zero() * slower).with_y(down.vel.y);
+            if slower == 0.0 && down.vel.y == 0.0 && down.time >= down.length {
+                (down.stage, down.time) = (DownStage::Lying, 0);
+            }
+        }
+        if down.stage == DownStage::Lying && down.time >= LIE && down.under == 0 && !dead {
+            (down.stage, down.time) = (DownStage::Rising, 0);
+        }
+        down.stage == DownStage::Rising && down.time >= RISE
+    }
+
     fn advance_jump(&self, p: &mut Player, onwards: bool, dead: bool, dt: i32) {
         let Some(mut jump) = p.jump else { return };
         jump.time += dt;
@@ -1325,8 +1493,11 @@ impl Game {
 
         // One axis at a time, as when walking
         let feet = -p.py;
+        let from = (p.px, p.pz);
         let floor = |x: i32, z: i32, height: i32| {
-            if jump.stage == JumpStage::Air {
+            if self.fenced(from, (x, z), -feet) {
+                BLOCKED
+            } else if jump.stage == JumpStage::Air {
                 self.floor_below(x, z, feet)
             } else if self.in_gate(x, z) {
                 BLOCKED
@@ -1447,6 +1618,7 @@ impl Game {
                 frame: entry.map_or(p.frame, |e| if e.walking { 1 + self.round_ticks(index) } else { 0 }),
                 sprint: p.sprint,
                 sit: entry.map(|e| e.sit),
+                down: p.down.map(|d| d.lying()),
                 anim: p.anim,
                 jump,
                 equipped: p.equipped && entry.is_none(),
@@ -1458,7 +1630,13 @@ impl Game {
             },
         );
         if entry.is_none() {
-            posed.stand_on(p.slope, death.map(|d| d.0));
+            let flat = match p.down {
+                Some(d) if d.stage == DownStage::Thrown => Some(d.time),
+                Some(d) if d.stage == DownStage::Lying => Some(60),
+                Some(d) => Some(54 - d.time),
+                None => death.map(|d| d.0),
+            };
+            posed.stand_on(p.slope, flat);
         }
         if p.ease > 0 {
             posed.ease_from(&self.poses[index]);
@@ -1491,6 +1669,7 @@ impl Game {
         self.round_time = None;
         self.cars.clear();
         self.blasts.clear();
+        self.fences = vec![Fence::default(); self.data.map.fences.len()];
     }
 
     /// Advance by one tick. "held" are the buttons down on each controller.
@@ -1690,6 +1869,7 @@ impl Game {
             let p = &self.players[i];
             if p.is_playing()
                 && p.hearts > 0
+                && p.down.is_none()
                 && !p.inventory
                 && p.hit & (DOOR | TRIANGLE) != 0
                 && self.at_car(p)

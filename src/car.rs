@@ -9,6 +9,7 @@
 use bevy::math::{Quat, Vec3};
 
 use crate::data::{CarModel, UNITS};
+use crate::fence::{self, Fence};
 use crate::game::*;
 use crate::wire::wire;
 
@@ -22,7 +23,7 @@ const NITRO_FILL: f32 = 12.0;
 pub const FUSE: f32 = 3.0;
 const STEPS: usize = 6; // of the physics in a tick
 const TICK: f32 = DT as f32 / 60.0;
-const STEP: f32 = TICK / STEPS as f32;
+pub const STEP: f32 = TICK / STEPS as f32;
 
 const GRAVITY: f32 = 15.0; // heavier than life, like San Andreas
 /// Middle of mass, from the model's middle
@@ -166,6 +167,10 @@ const LEAVE: i32 = 50;
 /// How high the hips are, standing
 const HIPS: f32 = 185.0 / UNITS;
 
+/// What a car does to people: from these speeds on it knocks them over, and kills
+const KNOCKS_OVER: f32 = 3.5;
+const DEADLY_SPEED: f32 = 13.0;
+
 /// How near one has to be to get in
 const REACH: f32 = 1.1;
 const DEADLY: f32 = 5.0; // metres from an explosion
@@ -241,6 +246,7 @@ pub struct Car {
 
 wire!(Controls { pedal, steer, handbrake, nitro, lean });
 wire!(Wheel { offset, roll, turn });
+wire!(Fence { lean, swing, broken, shift, slide, twist, twirl });
 wire!(Car {
     id,
     kind,
@@ -409,7 +415,7 @@ impl Car {
     }
 
     /// How far a point is outside the body, looking from above
-    fn distance(&self, point: Vec3) -> f32 {
+    pub fn distance(&self, point: Vec3) -> f32 {
         let (p, h) = (self.local(point), self.handling());
         let outside = Vec3::new(p.x.abs() - h.side, 0.0, (h.back - p.z).max(p.z - h.front));
         outside.max(Vec3::ZERO).length()
@@ -417,7 +423,7 @@ impl Car {
 }
 
 /// The points of the body that bump into things
-fn body_points(h: &Handling) -> impl Iterator<Item = Vec3> {
+pub fn body_points(h: &Handling) -> impl Iterator<Item = Vec3> {
     let (side, back, front) = (h.side, h.back, h.front);
     let (bottom, deck, roof, roof_side) = (h.bottom, h.deck, h.roof, h.roof_side);
     let roof_ends = [h.roof_back, -0.1, h.roof_front];
@@ -760,9 +766,15 @@ impl Game {
                 *hit = new;
             }
         };
+        let mut fences = std::mem::take(&mut self.fences);
+        let mut broke = None;
         for _ in 0..STEPS {
+            fence::step(&mut fences);
             for (car, hit) in cars.iter_mut().zip(&mut hits) {
                 worse(hit, self.step_car(car, &data.cars[car.kind]));
+                if let Some(at) = fence::push(&mut fences, &data.map.fences, car) {
+                    broke = Some(at);
+                }
             }
             for i in 1..cars.len() {
                 let (before, rest) = cars.split_at_mut(i);
@@ -775,6 +787,11 @@ impl Game {
                     worse(&mut hits[j], (hit, theirs));
                 }
             }
+        }
+        self.fences = fences;
+        if let Some(at) = broke {
+            let at = in_units(at);
+            self.sounds.push((Sound::Crash, [at.0, at.1, at.2]));
         }
         self.move_flaps(&mut cars);
         let mut exploding = Vec::new();
@@ -835,6 +852,9 @@ impl Game {
                 other.vel += away.normalize_or(Vec3::Y) * 3.0 + Vec3::Y * 2.0;
             }
         }
+
+        let data = self.data.clone();
+        fence::blow_down(&mut self.fences, &data.map.fences, middle, DEADLY + 1.0);
 
         // Once somebody has won, nobody else dies
         let over = self.round_time.is_some();
@@ -1035,7 +1055,8 @@ impl Game {
         let spot = spots.into_iter().find_map(|to| {
             let (x, _, z) = in_units(car.pos + to);
             let clear = self.cars.iter().all(|c| c.distance(car.pos + to) > 0.2);
-            (clear && self.can_step(x, z, base)).then(|| (x, z, self.floor_from(x, z, base)))
+            let (cx, cy, cz) = in_units(car.pos);
+            (clear && self.can_walk((cx, cz), (x, z), base, cy)).then(|| (x, z, self.floor_from(x, z, base)))
         });
         if let Some(spot) = spot {
             self.unseat(index);
@@ -1079,41 +1100,138 @@ impl Game {
         self.players[index] = p;
     }
 
-    /// Cars push people on foot out of the way, and hurt them at speed
+    /// Somebody at "at" touches a car: how fast it comes at them, and the ways out,
+    /// the shortest first
+    fn touched(car: &Car, at: Vec3) -> Option<(f32, [Vec3; 2])> {
+        let q = car.local(at);
+        let h = car.handling();
+        let margin = 0.25;
+        let (x, z) = (h.side + margin - q.x.abs(), (q.z - h.back).min(h.front - q.z) + margin);
+        if x <= 0.0 || z <= 0.0 || q.y < h.bottom - 0.7 || q.y > h.roof + 0.3 {
+            return None;
+        }
+        let sideways = car.rot * Vec3::X * q.x.signum() * x;
+        let endways = car.rot * Vec3::Z * if q.z > 0.0 { z } else { -z };
+        let ways = if x < z { [sideways, endways] } else { [endways, sideways] };
+        Some((car.velocity_at(at).dot(ways[0].normalize_or_zero()), ways))
+    }
+
+    /// How many hearts being hit at a speed costs
+    fn harm(speed: f32) -> i32 {
+        match speed {
+            s if s > DEADLY_SPEED => MAX_HEARTS,
+            s if s > 10.0 => 3,
+            s if s > 7.0 => 2,
+            _ => 1,
+        }
+    }
+
+    /// Send somebody flying, who faces "yaw". Gives that, and the way they face then:
+    /// straight along or against the throw
+    pub fn thrown(vel: Vec3, yaw: i32) -> (Down, i32) {
+        let along = yaw_of(vel);
+        let behind = ((along - yaw + 1024) & 4095) < 2048;
+        let speed = vel.with_y(0.0).length();
+        // the legs go first, so that the head comes back over the bonnet
+        let turns = 1024 + if speed > 8.0 { 4096 } else { 0 };
+        let length = ((vel.y * 2.0 / 9.8 * 60.0) as i32 + 16).clamp(30, 90);
+        let down = Down {
+            stage: DownStage::Thrown,
+            time: 0,
+            vel,
+            turn: if behind { turns } else { -turns },
+            length,
+            under: 0,
+        };
+        (down, if behind { along } else { (along + 2048) & 4095 })
+    }
+
+    /// How a car at a speed throws whoever it hits
+    fn throw(car: &Car, at: Vec3, speed: f32) -> Vec3 {
+        let way = car.velocity_at(at).with_y(0.0).normalize_or(car.forward());
+        // (at a higher speed they go up, and it passes underneath)
+        let on = if speed > 9.0 { 0.6 } else { 0.95 };
+        let aside = car.rot * Vec3::X * car.local(at).x * 0.15 * speed;
+        way * speed * on + aside.with_y(0.0) + Vec3::Y * (1.5 + 0.24 * speed).min(7.0)
+    }
+
+    /// Whatever a car does to somebody who is down already: they roll over it, or it
+    /// stands on them. True each time that costs a heart
+    fn car_on_top(&self, down: &mut Down, at: Vec3, y: &mut i32) -> bool {
+        let mut on_top = false;
+        for car in &self.cars {
+            let (q, h) = (car.local(at), car.handling());
+            let inside = q.x.abs() < h.side && q.z > h.back && q.z < h.front;
+            if !inside || q.y > h.roof + 0.4 || q.y < h.bottom - 1.0 {
+                continue;
+            }
+            if down.stage != DownStage::Thrown {
+                on_top |= car.up().y > 0.0 || car.wreck || q.y > h.bottom - 0.5;
+            } else if down.turn.abs() > 2048 && car.vel.length() > 4.0 {
+                let roof = q.z > h.roof_back - 0.4 && q.z < h.roof_front + 0.6;
+                let top = car.point(q.with_y(if roof { h.roof } else { h.deck })).y;
+                *y = (*y).min(-(top * UNITS) as i32);
+                down.vel.y = down.vel.y.max(1.0);
+            }
+        }
+        if !on_top {
+            down.under = 0;
+            return false;
+        }
+        if down.stage == DownStage::Rising {
+            (down.stage, down.time) = (DownStage::Lying, 0);
+        }
+        down.under += DT;
+        let squeezed = down.under >= SQUEEZE;
+        if squeezed {
+            down.under = DT;
+        }
+        squeezed
+    }
+
+    /// Keep a player on foot out of the cars, and run them over if they are fast
     fn bump_player(&mut self, index: usize) {
         let p = &mut self.players[index];
         p.safe_time = (p.safe_time - DT).max(0);
-        if !p.is_playing() || p.hearts <= 0 || p.noclip || p.car.is_some() {
+        if !p.is_playing() || p.noclip || p.car.is_some() {
+            return;
+        }
+        let at = in_metres(p.px, p.py, p.pz) + Vec3::Y * 0.5;
+        if let Some(mut down) = p.down {
+            let mut y = p.py;
+            let squeezed = self.car_on_top(&mut down, at, &mut y);
+            let p = &mut self.players[index];
+            (p.down, p.py) = (Some(down), y);
+            if squeezed && p.hearts > 0 && self.round_time.is_none() {
+                let from = (p.px, p.pz);
+                self.hurt(index, 1, from);
+            }
+            return;
+        }
+        if p.hearts <= 0 {
             return;
         }
         for i in 0..self.cars.len() {
             let p = &self.players[index];
-            let car = &self.cars[i];
             let at = in_metres(p.px, p.py, p.pz) + Vec3::Y * 0.5;
-            let q = car.local(at);
-            let margin = 0.25;
-            let h = car.handling();
-            let (x, z) = (h.side + margin - q.x.abs(), (q.z - h.back).min(h.front - q.z) + margin);
-            if x <= 0.0 || z <= 0.0 || q.y < h.bottom - 0.7 || q.y > h.roof + 0.3 {
-                continue;
-            }
-            let sideways = car.rot * Vec3::X * q.x.signum() * x;
-            let endways = car.rot * Vec3::Z * if q.z > 0.0 { z } else { -z };
-            let ways = if x < z { [sideways, endways] } else { [endways, sideways] };
-            let hit = car.velocity_at(at).dot(ways[0].normalize_or_zero());
+            let car = &self.cars[i];
+            let Some((hit, ways)) = Self::touched(car, at) else { continue };
             let (from, height) = (in_units(car.pos), p.height);
+            if hit > KNOCKS_OVER && p.safe_time == 0 && self.round_time.is_none() {
+                let (down, yaw) = Self::thrown(Self::throw(car, at, hit), p.yaw);
+                self.cars[i].vel *= 0.95;
+                self.knock_over(index, down, yaw);
+                self.hurt(index, Self::harm(hit), (from.0, from.2));
+                return;
+            }
+            let (px, pz, py) = (p.px, p.pz, p.py);
             for way in ways {
                 let (x, _, z) = in_units(at + way);
-                if self.can_step(x, z, height) {
+                if self.can_walk((px, pz), (x, z), height, py) {
                     let floor = self.floor_from(x, z, height);
                     self.players[index].move_to(x, z, floor);
                     break;
                 }
-            }
-            if hit > 5.0 && self.players[index].safe_time == 0 && self.round_time.is_none() {
-                self.players[index].safe_time = 45;
-                self.hurt(index, if hit > 13.0 { MAX_HEARTS } else { 2 }, (from.0, from.2));
-                return;
             }
         }
     }
@@ -1146,7 +1264,7 @@ impl Game {
                             .players
                             .iter()
                             .all(|p| !p.is_playing() || car.distance(in_metres(p.px, p.py, p.pz)) > 0.4);
-                    if free && alone {
+                    if free && alone && !self.fence_in(&car) {
                         place = Some(car);
                         break 'search;
                     }
@@ -1672,5 +1790,78 @@ mod tests {
         car.dents = [0.0; 8];
         car.dent(13.0, Vec3::new(0.8, 0.3, 0.0));
         assert!(car.dents[2] > 0.4 && car.dents[1] > 0.2 && car.dents[6] == 0.0);
+    }
+
+    /// Player 2 is hit by a car at a speed
+    fn run_over(speed: f32) -> Game {
+        let mut g = driving();
+        with_player_2(&mut g);
+        let (x, _, z) = in_units(g.cars[0].point(Vec3::new(0.0, 0.0, 6.0)));
+        g.stand(1, (x, z, 0));
+        g.players[1].safe_time = 0;
+        let way = g.cars[0].forward();
+        for _ in 0..60 {
+            g.cars[0].vel = way * speed;
+            g.tick([0; 2]);
+            if g.players[1].down.is_some() {
+                return g;
+            }
+        }
+        panic!("was not hit");
+    }
+
+    #[test]
+    fn a_fast_car_kills_and_a_slower_one_hurts() {
+        for (speed, left) in [(20.0, 0), (11.0, 2), (5.0, 4)] {
+            let mut g = run_over(speed);
+            assert_eq!(g.players[1].hearts, left, "at {speed} m/s");
+            let from = g.players[1].px;
+            let mut highest = 0;
+            for _ in 0..240 {
+                g.tick([DOWN, 0]);
+                g.cars[0].vel *= 0.8;
+                highest = highest.max(-g.players[1].py);
+                assert!(!g.poses[1].body.is_empty());
+                if g.round_time.is_some_and(|t| t > 200) {
+                    break;
+                }
+            }
+            println!("{speed} m/s: thrown {} units, {highest} high", (g.players[1].px - from).abs());
+            assert!((g.players[1].px - from).abs() > 100 && highest > 20);
+            // those who can get up do so
+            assert_eq!(g.players[1].down.is_none(), left > 0, "{:?}", g.players[1].down);
+        }
+    }
+
+    #[test]
+    fn a_car_on_top_squeezes_hearts_out() {
+        let mut g = run_over(5.0);
+        let mut ticks = 0;
+        // (park on them)
+        while g.players[1].hearts > 0 && ticks < 600 {
+            let p = &g.players[1];
+            let at = in_metres(p.px, p.py, p.pz);
+            let car = &mut g.cars[0];
+            car.pos = at.with_y(car.pos.y);
+            car.vel = Vec3::ZERO;
+            g.tick([0; 2]);
+            ticks += 1;
+            assert!(g.players[1].down.is_some());
+            if ticks == 50 + 65 {
+                assert_eq!(g.players[1].hearts, 3);
+            }
+        }
+        // four hearts, two seconds each
+        assert!((235..300).contains(&ticks), "{ticks}");
+        // and off somebody it lets them up
+        let mut g = run_over(5.0);
+        g.cars.clear();
+        for _ in 0..130 {
+            g.tick([0; 2]);
+        }
+        assert!(g.players[1].down.is_none() && g.players[1].hearts == 4);
+        g.tick([0, UP]);
+        g.tick([0, UP]);
+        assert!(g.players[1].frame > 0);
     }
 }

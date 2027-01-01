@@ -1,7 +1,9 @@
 //! Posing the characters and the pistol: the same integer maths as the PS1
 //! version, which works on vertex positions.
 
-use crate::data::{GameData, Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RUN_FRAMES, NUM_SIT_FRAMES, V3};
+use crate::data::{
+    GameData, Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RISE_FRAMES, NUM_RUN_FRAMES, NUM_SIT_FRAMES, V3,
+};
 use crate::math::{icos, isin, ramp};
 
 pub const COCK_TIME: i32 = 80; // ticks the whole drawing and cocking takes
@@ -21,6 +23,32 @@ pub struct Pose {
     pub firing: bool,
 }
 
+/// How somebody lies who was knocked over
+#[derive(Clone, Copy, Debug)]
+pub struct Lying {
+    /// how far they are turned over backwards: 1024 is on the back
+    pub angle: i32,
+    /// how far the arms and legs are flung, out of 256
+    pub fling: i32,
+    /// how far they have got up again, in 256ths of a frame
+    pub rise: Option<i32>,
+}
+
+/// Turn somebody over, and put whatever is lowest of them on the floor
+pub fn lay_down(verts: &mut [V3], lying: &Lying) {
+    let (c, s) = (icos(lying.angle), isin(lying.angle));
+    let mut lowest = i32::MIN;
+    for v in verts.iter_mut() {
+        let [x, y, z] = *v;
+        let y = y + 185;
+        *v = [x, (y * c + z * s) >> 12, (z * c - y * s) >> 12];
+        lowest = lowest.max(v[1]);
+    }
+    for v in verts {
+        v[1] -= lowest;
+    }
+}
+
 /// The parts of a player's state that decide the pose
 pub struct PoseInput {
     pub model: usize,
@@ -32,6 +60,8 @@ pub struct PoseInput {
     pub jump: Option<(bool, i32)>,
     /// getting into a car: how far they sit, out of 256
     pub sit: Option<i32>,
+    /// knocked over
+    pub down: Option<Lying>,
     pub equipped: bool,
     pub cock: i32,
     pub aim: i32,
@@ -251,6 +281,24 @@ pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
         ..Default::default()
     };
 
+    if let Some(lying) = &p.down {
+        out.body = match lying.rise {
+            Some(at) => {
+                let first = NUM_FRAMES + NUM_RUN_FRAMES + 2 * NUM_JUMP_FRAMES + NUM_SIT_FRAMES;
+                let frame = (at >> 8).clamp(0, NUM_RISE_FRAMES - 2);
+                blend_frames(model, first + frame, first + frame + 1, (at - frame * 256).clamp(0, 256))
+            }
+            // (the first frame of that is flung out)
+            None => blend_frames(
+                model,
+                0,
+                NUM_FRAMES + NUM_RUN_FRAMES + 2 * NUM_JUMP_FRAMES + NUM_SIT_FRAMES,
+                lying.fling,
+            ),
+        };
+        lay_down(&mut out.body, lying);
+        return out;
+    }
     if !p.equipped {
         if let Some((t, dir)) = p.death {
             out.body = model.frame(0).to_vec();

@@ -127,8 +127,12 @@ seconds and fills up again in twelve.
 They drive as in GTA San Andreas: gears, tyres that grip up to a limit, steering
 that closes with speed and a handbrake that lets the rear slide. After three
 seconds upside down a car explodes. That kills everybody in it or within 5 metres,
-hurts those within 9, and sets off other cars close by. Being run over hurts too,
-or kills at speed. The gate opens by itself for a car. There can be six at a time,
+hurts those within 9, and sets off other cars close by. A car knocks over
+whoever it hits: that costs one to three hearts, and from 13 metres a second on it
+kills. They get up again by themselves, unless a car stands on them, which takes a
+heart every two seconds. The wire mesh fence holds a car that only rolls against
+it, and gives way panel by panel to a faster one; a new round puts it back up.
+The gate opens by itself for a car. There can be six at a time,
 and a new round clears them away.
 
 ## Settings
@@ -145,6 +149,7 @@ address last joined are saved in
 - `src/game.rs`: rules, movement, collision, gate, shooting, rounds (no Bevy)
 - `src/pose.rs`: arm, pistol and death poses
 - `src/scene.rs`: cameras, meshes, materials, fog
+- `src/fence.rs`: the wire mesh fence, and how it falls over
 - `src/car.rs`: cars: driving, crashes, explosions, getting in and out
 - `src/carview.rs`: draws them and their fire, and plays their engines
 - `src/hud.rs`: text, hearts, menus, the console's looks
