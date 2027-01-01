@@ -6,6 +6,9 @@ mod car;
 mod characters;
 mod gun;
 mod map;
+mod shirts;
+
+pub use characters::Wardrobe;
 
 use std::path::{Path, PathBuf};
 
@@ -26,9 +29,12 @@ pub fn asset_dir() -> PathBuf {
 
 pub fn game_data() -> GameData {
     let models = asset_dir().join("models");
+    let shirts = shirts::load(&Glb::open(&models.join("drip.glb")));
+    let wardrobe = Wardrobe::load(&Glb::open(&models.join("psx_characters_pack.glb")), shirts);
     GameData {
         map: map::load(&Glb::open(&models.join("deathmatch.glb"))),
-        models: characters::load(&Glb::open(&models.join("psx_characters_pack.glb"))),
+        models: wardrobe.plain(),
+        wardrobe,
         gun: gun::load(&Glb::open(&models.join("usp.glb"))),
         cars: crate::car::CAR_NAMES.map(|n| car::load(&Glb::open(&models.join(format!("{n}.glb"))))).into(),
     }

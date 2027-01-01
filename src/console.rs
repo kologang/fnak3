@@ -374,7 +374,7 @@ mod tests {
     /// Both players in the world
     fn playing() -> Game {
         let mut g = Game::new(GameData::shared());
-        for held in [[CROSS, 0], [CROSS, 0], [0, START], [0, CROSS]] {
+        for held in [[CROSS, 0], [0, START], [0, CROSS], [0, CROSS]] {
             g.tick(held);
             g.tick([0; 2]);
         }

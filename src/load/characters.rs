@@ -2,11 +2,12 @@
 //! run and jump, and works out how their arms hold the pistol.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::OnceLock;
 
 use bevy::math::{DMat3, DVec3};
 
-use super::{resize, solid_texture, units, Glb, Prim};
-use crate::data::{Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RUN_FRAMES};
+use super::{resize, shirts::Shirt, solid_texture, units, Glb};
+use crate::data::{Model, Texture, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RUN_FRAMES};
 
 const UPPER: f64 = 56.0; // length of an upper arm
 /// The PS1's axes: y down, z away
@@ -281,12 +282,73 @@ fn pose_arm(rest: &[DVec3], tip: f64, ids: &[usize], side: f64, target: DVec3, g
     Arm { verts, hand, grip }
 }
 
-fn character(glb: &Glb, prim: &Prim) -> Model {
-    // feet at y=0, centred, 400 units tall (still glTF axes: y up)
-    let lo = prim.pos.iter().copied().fold(DVec3::MAX, DVec3::min);
-    let hi = prim.pos.iter().copied().fold(DVec3::MIN, DVec3::max);
-    let base = DVec3::new((lo.x + hi.x) / 2.0, lo.y, (lo.z + hi.z) / 2.0);
-    let rest: Vec<DVec3> = prim.pos.iter().map(|&p| (p - base) * (400.0 / (hi.y - lo.y))).collect();
+/// A character as they come, standing with their arms out
+struct Plain {
+    /// feet at y=0, centred, 400 units tall (still glTF axes: y up)
+    rest: Vec<DVec3>,
+    uvs: Vec<[i32; 2]>,
+    tris: Vec<[usize; 3]>,
+    tex: Texture,
+}
+
+/// Everybody, and all they can put on
+pub struct Wardrobe {
+    people: Vec<Plain>,
+    shirts: Vec<Shirt>,
+    pub texture: Texture,
+    /// each one in each shirt, once somebody has worn it
+    made: Vec<OnceLock<Model>>,
+}
+
+impl Wardrobe {
+    pub(super) fn load(glb: &Glb, (shirts, texture): (Vec<Shirt>, Texture)) -> Wardrobe {
+        let people: Vec<Plain> = glb
+            .prims()
+            .iter()
+            .map(|prim| {
+                let lo = prim.pos.iter().copied().fold(DVec3::MAX, DVec3::min);
+                let hi = prim.pos.iter().copied().fold(DVec3::MIN, DVec3::max);
+                let base = DVec3::new((lo.x + hi.x) / 2.0, lo.y, (lo.z + hi.z) / 2.0);
+                Plain {
+                    rest: prim.pos.iter().map(|&p| (p - base) * (400.0 / (hi.y - lo.y))).collect(),
+                    uvs: prim
+                        .uv
+                        .iter()
+                        .map(|uv| [uv.x, uv.y].map(|c| ((c * 128.0) as i32).clamp(0, 127)))
+                        .collect(),
+                    tris: prim.tris.clone(),
+                    tex: solid_texture(&resize(&glb.image(prim.material), 128), |c| c),
+                }
+            })
+            .collect();
+        let made = (0..people.len() * shirts.len()).map(|_| OnceLock::new()).collect();
+        Wardrobe { people, shirts, texture, made }
+    }
+
+    /// How many shirts there are
+    pub fn shirts(&self) -> usize {
+        self.shirts.len()
+    }
+
+    pub fn plain(&self) -> Vec<Model> {
+        self.people.iter().map(|person| character(person, None)).collect()
+    }
+
+    pub fn dressed(&self, model: usize, shirt: usize) -> &Model {
+        self.made[model * self.shirts.len() + shirt]
+            .get_or_init(|| character(&self.people[model], Some(&self.shirts[shirt])))
+    }
+}
+
+fn character(person: &Plain, shirt: Option<&Shirt>) -> Model {
+    let mut rest = person.rest.clone();
+    let mut tris = person.tris.clone();
+    let body_verts = rest.len();
+    if let Some(shirt) = shirt {
+        let (cloth, seen) = shirt.put_on(&rest, &tris);
+        rest.extend(cloth);
+        tris = seen;
+    }
 
     let mut frames = vec![walk_pose(&rest, 0.0, false)];
     frames.extend((0..NUM_FRAMES - 1).map(|k| walk_pose(&rest, k as f64 * TAU / 16.0, true)));
@@ -348,9 +410,12 @@ fn character(glb: &Glb, prim: &Prim) -> Model {
     Model {
         num_verts: rest.len(),
         verts: frames.iter().flatten().map(|&v| units(v * FLIP)).collect(),
-        uvs: prim.uv.iter().map(|uv| [uv.x, uv.y].map(|c| ((c * 128.0) as i32).clamp(0, 127))).collect(),
-        tris: prim.tris.iter().map(|t| [t[0], t[2], t[1]]).collect(),
-        tex: solid_texture(&resize(&glb.image(prim.material), 128), |c| c),
+        body_verts,
+        shirt_uvs: shirt.map_or(Vec::new(), |s| s.uv.clone()),
+        shirt_tris: shirt.map_or(Vec::new(), |s| s.tris.iter().map(|t| [t[0], t[2], t[1]]).collect()),
+        uvs: person.uvs.clone(),
+        tris: tris.iter().map(|t| [t[0], t[2], t[1]]).collect(),
+        tex: Texture { size: person.tex.size, rgba: person.tex.rgba.clone() },
         arm_weights: moving.iter().map(|&i| (arm_weight(rest[i]) * 255.0).round_ties_even() as i32).collect(),
         arm_verts: moving,
         arm_right: right.len(),
@@ -359,8 +424,4 @@ fn character(glb: &Glb, prim: &Prim) -> Model {
         chest,
         grip: units(offset * FLIP),
     }
-}
-
-pub fn load(glb: &Glb) -> Vec<Model> {
-    glb.prims().iter().map(|prim| character(glb, prim)).collect()
 }

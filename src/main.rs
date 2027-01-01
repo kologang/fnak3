@@ -115,6 +115,9 @@ fn main() {
     let settings = settings::path().map(|path| Settings::load(&path)).unwrap_or_default();
     let mut game = Game::new(Arc::new(data::GameData::load()));
     game.color = settings.color;
+    // (the file may have been changed by hand)
+    let (models, shirts) = (game.data.models.len(), game.data.wardrobe.shirts() + 1);
+    game.skin = (settings.skin.0 % models, settings.skin.1 % shirts);
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -284,7 +287,7 @@ fn save_settings(
     // (an address once it is used, not while it is being typed)
     let used = game.0.state == State::Waiting;
     let address = if used { console.address.text.clone() } else { saved.0.address.clone() };
-    let now = Settings { color: game.0.color, pads: chosen, address };
+    let now = Settings { color: game.0.color, pads: chosen, skin: game.0.skin, address };
     if now == saved.0 {
         return;
     }
@@ -373,6 +376,10 @@ fn run_game(
                 Touch::Item(item) => {
                     game.0.menu_item = item;
                     clock.tapped[0] |= CROSS;
+                }
+                Touch::Row(row, buttons) => {
+                    game.0.menu_item = row;
+                    clock.tapped[0] |= buttons;
                 }
                 Touch::Press(buttons) => clock.tapped[0] |= buttons,
                 Touch::Pad(row, player) => pads.click(row, player),

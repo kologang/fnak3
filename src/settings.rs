@@ -12,6 +12,8 @@ pub struct Settings {
     pub color: usize,
     /// the gamepad each player was given in the menu (see pads.rs for its name)
     pub pads: [Option<String>; 2],
+    /// the character and shirt, from 0
+    pub skin: (usize, usize),
     /// the server last joined
     pub address: String,
 }
@@ -33,6 +35,10 @@ impl Settings {
             let (key, value) = (key.trim(), value.trim());
             if key == "background" {
                 out.color = COLORS.iter().position(|&c| c == value).unwrap_or(0);
+            } else if key == "character" {
+                out.skin.0 = value.parse().unwrap_or(0);
+            } else if key == "shirt" {
+                out.skin.1 = value.parse().unwrap_or(0);
             } else if key == "address" {
                 out.address = value.to_string();
             } else if let Some(player) = PLAYERS.iter().position(|&p| p == key) {
@@ -52,6 +58,7 @@ impl Settings {
                 text += &format!("{name}={pad}\n");
             }
         }
+        text += &format!("character={}\nshirt={}\n", self.skin.0, self.skin.1);
         if !self.address.is_empty() {
             text += &format!("address={}\n", self.address);
         }
@@ -68,7 +75,12 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("fnak3-test-{}", std::process::id()));
         let file = folder.join("new").join("settings.txt");
         assert_eq!(Settings::load(&file), Settings::default());
-        let set = Settings { color: 2, pads: [None, Some("054c:09cc#1".into())], address: "10.0.0.5".into() };
+        let set = Settings {
+            color: 2,
+            pads: [None, Some("054c:09cc#1".into())],
+            skin: (3, 11),
+            address: "10.0.0.5".into(),
+        };
         set.save(&file).unwrap();
         assert_eq!(Settings::load(&file), set);
         std::fs::write(&file, "background=purple\n").unwrap();

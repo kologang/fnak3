@@ -9,6 +9,8 @@ pub const NUM_JUMP_FRAMES: i32 = 25;
 
 use bevy::math::{Vec2, Vec3};
 
+use crate::load::Wardrobe;
+
 pub type V3 = [i32; 3];
 
 pub struct MapTri {
@@ -26,7 +28,11 @@ pub struct Texture {
 }
 
 pub struct Model {
+    /// the character's own come first, and then the shirt's
     pub num_verts: usize,
+    pub body_verts: usize,
+    pub shirt_uvs: Vec<Vec2>,
+    pub shirt_tris: Vec<[usize; 3]>,
     /// NUM_FRAMES of standing and walking, then NUM_RUN_FRAMES of running,
     /// then NUM_JUMP_FRAMES of jumping on the spot and as many of leaping forwards
     pub verts: Vec<V3>,
@@ -109,7 +115,9 @@ pub struct Map {
 
 pub struct GameData {
     pub map: Map,
+    /// the characters in their own clothes
     pub models: Vec<Model>,
+    pub wardrobe: Wardrobe,
     pub gun: Gun,
     /// in the order of `car::CAR_NAMES`
     pub cars: Vec<CarModel>,
@@ -118,6 +126,15 @@ pub struct GameData {
 impl GameData {
     pub fn load() -> Self {
         crate::load::game_data()
+    }
+
+    /// A character wearing a shirt: 0 is none
+    pub fn look(&self, model: usize, shirt: usize) -> &Model {
+        if shirt == 0 {
+            &self.models[model]
+        } else {
+            self.wardrobe.dressed(model, shirt - 1)
+        }
     }
 
     /// The same for every test, as loading takes a while

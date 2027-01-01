@@ -284,6 +284,8 @@ fn items(c: &mut Canvas, items: &[&str], chosen: usize) {
 pub enum Touch {
     /// choose a menu's item and press it
     Item(usize),
+    /// as these buttons, on a row of the menu
+    Row(usize, u32),
     /// as these buttons
     Press(u32),
     /// give the gamepad of a row to a player
@@ -336,10 +338,13 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
             here([160, 96, 20, 16], Touch::Press(LEFT));
             here([182, 96, 64, 16], Touch::Press(RIGHT));
         }
-        State::Select => {
-            here([104, 192, 20, 14], Touch::Press(LEFT));
-            here([194, 192, 20, 14], Touch::Press(RIGHT));
-            here([116, 206, 88, 12], Touch::Press(CROSS));
+        State::Skin => {
+            for row in 0..2 {
+                let y = 178 + row as i32 * 14;
+                here([84, y, 24, 13], Touch::Row(row, LEFT));
+                here([212, y, 24, 13], Touch::Row(row, RIGHT));
+            }
+            here([124, 206, 72, 12], Touch::Press(CIRCLE));
         }
         State::Play => {
             let me = game.viewer(0);
@@ -349,10 +354,6 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
                 if p.inventory {
                     add(left, top, [116, 94, 88, 12], Touch::Press(CROSS));
                 }
-            } else if p.choosing {
-                here([104, 192, 20, 14], Touch::Press(LEFT));
-                here([194, 192, 20, 14], Touch::Press(RIGHT));
-                here([116, 206, 88, 12], Touch::Press(CROSS));
             } else if p.inventory {
                 here([116, 188, 88, 14], Touch::Press(CROSS));
             }
@@ -377,13 +378,13 @@ fn has_back(game: &Game) -> bool {
         State::Menu => false,
         State::Play => {
             let p = &game.players[game.viewer(0)];
-            (p.inventory || p.choosing) && !is_split(game)
+            p.inventory && !is_split(game)
         }
         _ => true,
     }
 }
 
-const MAIN_MENU: [&str; 4] = ["SINGLE PLAYER / SPLIT SCREEN", "MULTIPLAYER", "OPTIONS", "CREDITS"];
+const MAIN_MENU: [&str; 5] = ["SINGLE PLAYER / SPLIT SCREEN", "MULTIPLAYER", "OPTIONS", "SKIN", "CREDITS"];
 const MULTIPLAYER: [&str; 2] = ["JOIN SERVER", "HOST SERVER"];
 
 fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
@@ -435,18 +436,32 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
     }
 }
 
-fn select(c: &mut Canvas, game: &Game, names: &Names) {
-    let name = format!("PLAYER {}", game.players[game.viewer(0)].model + 1);
-    if game.state == State::Select {
-        centred(c, 28, &game.notice);
+/// What a character or shirt is called in the menus
+fn skin_name(model: usize, shirt: Option<usize>) -> String {
+    match shirt {
+        None => format!("PLAYER {}", model + 1),
+        Some(0) => "NO SHIRT".into(),
+        Some(shirt) => format!("SHIRT {shirt}"),
     }
-    c.text(16, 12, "CHOOSE YOUR PLAYER");
-    c.text(128, 196, &name);
-    c.text(112, 196, "<");
-    c.text(200, 196, ">");
-    c.solid(116, 206, 88, 12, [60, 0, 0]);
-    c.text(136, 208, "SELECT");
-    centred(c, 221, names.pick("L/R: CHANGE  X: SELECT  O: BACK", "ARROWS  SPACE: SELECT  ESC: BACK"));
+}
+
+fn skin(c: &mut Canvas, game: &Game, names: &Names) {
+    let (model, shirt) = game.skin;
+    c.text(16, 12, "SKIN");
+    for (row, name) in [skin_name(model, None), skin_name(model, Some(shirt))].iter().enumerate() {
+        let y = 181 + row as i32 * 14;
+        let chosen = row == game.menu_item;
+        if chosen {
+            c.solid(84, y - 3, 152, 13, [45, 65, 110]);
+        }
+        let grey = [if chosen { 255 } else { 150 }; 3];
+        c.text_in(160 - name.len() as i32 * 4, y, name, grey);
+        c.text_in(92, y, "<", grey);
+        c.text_in(220, y, ">", grey);
+    }
+    c.solid(124, 206, 72, 12, [60, 0, 0]);
+    centred(c, 208, "DONE");
+    centred(c, 224, names.pick("D-PAD: CHANGE   O: BACK", "ARROWS: CHANGE   ESC: BACK"));
 }
 
 /// Silent Hill style: the items in a row across the middle, with the name of the
@@ -745,13 +760,11 @@ pub fn draw(
         State::Menu | State::Options | State::Credits | State::Multiplayer | State::Join | State::Waiting => {
             menu(c, game, console, &names)
         }
-        State::Select => select(c, game, &names),
+        State::Skin => skin(c, game, &names),
         State::Play if !is_split(game) => {
             let me = game.viewer(0);
             let p = &game.players[me];
-            if p.choosing {
-                select(c, game, &names);
-            } else if p.inventory {
+            if p.inventory {
                 inventory(c, p.equipped, &names);
             } else {
                 world(c, game, me, false, fps, &names);
@@ -767,8 +780,12 @@ pub fn draw(
                 let p = &game.players[view];
                 if p.choosing {
                     c.text(8, 6, "PLAYER 2 JOINS");
-                    c.text(208, 56, &format!("< PLAYER {} >", p.model + 1));
-                    c.text(8, 88, "L/R: CHANGE  X: JOIN");
+                    c.text(8, 20, if p.dressing { "CHOOSE A SHIRT" } else { "CHOOSE A PLAYER" });
+                    let name = skin_name(p.model, p.dressing.then_some(p.shirt));
+                    c.text(208, 56, &format!("< {name} >"));
+                    let keys =
+                        if p.dressing { "L/R: CHANGE  X: JOIN  O: BACK" } else { "L/R: CHANGE  X: NEXT" };
+                    c.text(8, 88, keys);
                     c.text(8, 100, "START: LEAVE");
                 } else if p.inventory {
                     small_inventory(c, p.equipped, view, &names);

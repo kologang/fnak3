@@ -975,7 +975,6 @@ mod tests {
     fn beside_a_car() -> Game {
         let mut g = Game::new(GameData::shared());
         press(&mut g, 0, CROSS);
-        press(&mut g, 0, CROSS);
         // the widest lane without trees: one grid square is 92 units
         let clear = |z: i32, half: i32| {
             let ahead = LANE_X - 1200..LANE_X + 17000;
@@ -1011,6 +1010,7 @@ mod tests {
     /// Player 2 too, on foot by the car
     fn with_player_2(g: &mut Game) {
         press(g, 1, START);
+        press(g, 1, CROSS);
         press(g, 1, CROSS);
         let (x, _, z) = in_units(g.cars[0].point(Vec3::new(-SIDE - 0.5, 0.0, 0.0)));
         g.stand(1, (x, z, 0));
@@ -1244,7 +1244,6 @@ mod tests {
     #[test]
     fn the_gate_opens_for_a_car() {
         let mut g = Game::new(GameData::shared());
-        press(&mut g, 0, CROSS);
         press(&mut g, 0, CROSS);
         g.spawn_car(0, 0).unwrap();
         let m = &g.data.map;

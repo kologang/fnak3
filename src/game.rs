@@ -86,7 +86,8 @@ pub enum State {
     Waiting,
     Options,
     Credits,
-    Select,
+    /// choosing one's character and shirt
+    Skin,
 }
 
 /// What the menus ask of net.rs
@@ -151,7 +152,11 @@ pub struct Player {
     hit: u32,
     pub active: bool,
     pub choosing: bool,
+    /// has chosen the character, and now chooses a shirt
+    pub dressing: bool,
     pub model: usize,
+    /// 0 for none over their own clothes
+    pub shirt: usize,
     pub spin: i32,
     pub px: i32,
     pub pz: i32,
@@ -211,12 +216,13 @@ impl Player {
     }
 
     /// Whether everything that has to be in some range is, in one from elsewhere
-    fn makes_sense(&self, models: usize) -> bool {
+    fn makes_sense(&self, models: usize, shirts: usize) -> bool {
         let small = |v: i32| (-(1 << 20)..1 << 20).contains(&v);
         let places = [self.px, self.pz, self.py, self.cam_x, self.cam_y, self.cam_z, self.cam_h];
         let others = [self.cam_dist, self.cam_level, self.fall_speed, self.swing, self.death_swing];
         let angles = [self.yaw, self.spin, self.cam_yaw, self.cam_goal, self.view];
         self.model < models
+            && self.shirt <= shirts
             && places.into_iter().chain(others).chain(angles).chain(self.slope).all(small)
             && [self.fx >> 12, self.fz >> 12].into_iter().all(small)
             && [self.safe.0, self.safe.1, self.tilt_c, self.tilt_s].into_iter().all(small)
@@ -288,7 +294,9 @@ wire!(Player {
     hit,
     active,
     choosing,
+    dressing,
     model,
+    shirt,
     spin,
     px,
     pz,
@@ -339,6 +347,8 @@ pub struct Game {
     pub state: State,
     pub menu_item: usize,
     pub color: usize,
+    /// the character and shirt of whoever plays at this computer
+    pub skin: (usize, usize),
     pub players: [Player; 2],
     pub gate: Gate,
     gate_time: i32,
@@ -375,6 +385,7 @@ impl Game {
             state: State::Menu,
             menu_item: 0,
             color: 0,
+            skin: (0, 0),
             players: Default::default(),
             gate: Gate::Closed,
             gate_time: 0,
@@ -430,12 +441,13 @@ impl Game {
         let Some((players, gate, rules)) = State::get(&mut from) else { return false };
         let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
-        let sound = players.iter().all(|p| p.makes_sense(self.data.models.len()))
-            && cars.iter().all(|car| car.makes_sense(self.data.cars.len()))
-            && cars.len() <= crate::car::MAX_CARS
-            && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
-            && (0..=self.data.map.gate_slide).contains(&gate.2)
-            && rules.0.is_none_or(|t| (0..=ROUND_END).contains(&t));
+        let sound =
+            players.iter().all(|p| p.makes_sense(self.data.models.len(), self.data.wardrobe.shirts()))
+                && cars.iter().all(|car| car.makes_sense(self.data.cars.len()))
+                && cars.len() <= crate::car::MAX_CARS
+                && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
+                && (0..=self.data.map.gate_slide).contains(&gate.2)
+                && rules.0.is_none_or(|t| (0..=ROUND_END).contains(&t));
         if !sound || !from.is_empty() {
             return false;
         }
@@ -453,8 +465,21 @@ impl Game {
         let two = &mut self.players[1];
         two.active = true;
         two.choosing = true;
+        two.dressing = false;
+        two.shirt = 0;
         two.model = next;
         two.spin = 0;
+    }
+
+    /// Somebody at another computer comes, who has chosen already
+    pub fn arrive(&mut self, (model, shirt): (usize, usize)) {
+        self.join();
+        let two = &mut self.players[1];
+        two.choosing = false;
+        two.model = model % self.data.models.len();
+        two.shirt = shirt % (self.data.wardrobe.shirts() + 1);
+        self.spawn(1);
+        self.players[0].hearts = MAX_HEARTS;
     }
 
     /// and goes
@@ -475,16 +500,20 @@ impl Game {
         self.host_cheats &= state == State::Menu;
     }
 
-    /// A new game, with a character to choose first
+    /// A new game
     fn begin(&mut self) {
-        self.state = State::Select;
+        self.state = State::Play;
         self.notice.clear();
-        self.players[0].spin = 0;
+        let one = &mut self.players[0];
+        (one.model, one.shirt) = self.skin;
+        (one.hit, one.held) = (0, 0);
         self.players[0].active = true;
         self.players[0].choosing = false;
         self.players[1].active = false;
         self.reset_world();
         self.spawn(0);
+        self.update_player(0, DT);
+        self.pose_player(0);
     }
 
     /// The same, for others to join
@@ -1394,6 +1423,7 @@ impl Game {
             &self.data,
             &PoseInput {
                 model: p.model,
+                shirt: p.shirt,
                 frame: p.frame,
                 sprint: p.sprint,
                 anim: p.anim,
@@ -1472,16 +1502,21 @@ impl Game {
         match self.state {
             State::Menu => {
                 if hit & UP != 0 {
-                    self.menu_item = (self.menu_item + 3) % 4;
+                    self.menu_item = (self.menu_item + 4) % 5;
                 }
                 if hit & DOWN != 0 {
-                    self.menu_item = (self.menu_item + 1) % 4;
+                    self.menu_item = (self.menu_item + 1) % 5;
                 }
                 if hit & (CROSS | START) != 0 {
                     match self.menu_item {
                         0 => self.begin(),
                         1 => (self.state, self.menu_item) = (State::Multiplayer, 0),
                         2 => self.state = State::Options,
+                        3 => {
+                            (self.state, self.menu_item) = (State::Skin, 0);
+                            (self.players[0].model, self.players[0].shirt) = self.skin;
+                            self.players[0].spin = 0;
+                        }
                         _ => self.state = State::Credits,
                     }
                 }
@@ -1516,24 +1551,26 @@ impl Game {
                     self.request = Some(Request::Leave);
                 }
             }
-            State::Select => {
+            State::Skin => {
+                let step = (hit & RIGHT != 0) as usize + (hit & LEFT != 0) as usize * usize::MAX;
+                let turn = |now: usize, of: usize| (now + of).wrapping_add(step) % of;
+                let (model, shirt) = self.skin;
+                if self.menu_item == 0 {
+                    self.skin = (turn(model, models), shirt);
+                } else {
+                    self.skin = (model, turn(shirt, self.data.wardrobe.shirts() + 1));
+                }
                 let one = &mut self.players[0];
-                if hit & LEFT != 0 {
-                    one.model = (one.model + models - 1) % models;
-                }
-                if hit & RIGHT != 0 {
-                    one.model = (one.model + 1) % models;
-                }
+                (one.model, one.shirt) = self.skin;
                 one.spin = (one.spin + 24 * dt / 2) & 4095;
-
-                // Start the game on the next tick with the chosen character
-                if hit & (CROSS | START) != 0 {
-                    self.state = State::Play;
-                    self.update_player(0, dt);
-                    self.pose_player(0);
+                if hit & (UP | DOWN) != 0 {
+                    self.menu_item ^= 1;
                 }
-                if hit & CIRCLE != 0 {
-                    self.state = State::Menu;
+                // (it is saved as it is chosen)
+                if hit & CROSS != 0 && self.menu_item == 0 {
+                    self.menu_item = 1;
+                } else if hit & (CROSS | START | CIRCLE) != 0 {
+                    (self.state, self.menu_item) = (State::Menu, 3);
                 }
             }
             State::Play => self.tick_play(dt),
@@ -1567,15 +1604,21 @@ impl Game {
             self.players[1].hit = 0;
         }
         if self.players[1].active && self.players[1].choosing {
+            let shirts = self.data.wardrobe.shirts() + 1;
             let two = &mut self.players[1];
+            let (choice, of) = if two.dressing { (&mut two.shirt, shirts) } else { (&mut two.model, models) };
             if two.hit & LEFT != 0 {
-                two.model = (two.model + models - 1) % models;
+                *choice = (*choice + of - 1) % of;
             }
             if two.hit & RIGHT != 0 {
-                two.model = (two.model + 1) % models;
+                *choice = (*choice + 1) % of;
             }
             two.spin = (two.spin + 24 * dt) & 4095;
-            if two.hit & CROSS != 0 {
+            if two.hit & CROSS != 0 && !two.dressing {
+                two.dressing = true;
+            } else if two.hit & CIRCLE != 0 {
+                two.dressing = false;
+            } else if two.hit & CROSS != 0 {
                 two.choosing = false;
                 two.hit = 0;
                 two.held = 0;
@@ -1697,7 +1740,7 @@ impl Game {
 
     /// What is wrong with a state that is refused
     pub fn nonsense(&self) -> String {
-        let p = self.players.iter().find(|p| !p.makes_sense(5));
+        let p = self.players.iter().find(|p| !p.makes_sense(5, 12));
         let gate = (self.gate as i32, self.gate_time, self.gate_slide, self.round_time);
         let p = p.map(|p| {
             format!(
@@ -1737,7 +1780,6 @@ mod tests {
 
     fn playing() -> Game {
         let mut g = game();
-        press(&mut g, 0, CROSS);
         press(&mut g, 0, CROSS);
         g
     }
@@ -1793,7 +1835,6 @@ mod tests {
         press(&mut g, 0, START);
         assert!(g.state == State::Menu);
         // on the keyboard: Space selects here, without a jump to start with
-        press(&mut g, 0, JUMP);
         press(&mut g, 0, JUMP);
         assert!(g.state == State::Play && g.players[0].jump.is_none());
         press(&mut g, 0, BACK);
@@ -1901,6 +1942,7 @@ mod tests {
         let mut g = playing();
         press(&mut g, 1, START);
         press(&mut g, 1, CROSS);
+        press(&mut g, 1, CROSS);
         press(&mut g, 0, TRIANGLE);
         press(&mut g, 0, CROSS);
         hold(&mut g, 60, [0, 0]);
@@ -1928,6 +1970,7 @@ mod tests {
     fn a_miss_makes_no_cry() {
         let mut g = playing();
         press(&mut g, 1, START);
+        press(&mut g, 1, CROSS);
         press(&mut g, 1, CROSS);
         press(&mut g, 0, TRIANGLE);
         press(&mut g, 0, CROSS);
@@ -1999,6 +2042,7 @@ mod tests {
         let mut g = playing();
         press(&mut g, 1, START);
         press(&mut g, 1, CROSS);
+        press(&mut g, 1, CROSS);
         press(&mut g, 1, SELECT);
         g.set_cheats(false, true);
         press(&mut g, 1, SELECT);
@@ -2013,7 +2057,7 @@ mod tests {
     /// How far the soles are off the floor: the deepest and the highest
     fn soles(g: &Game) -> (i32, i32) {
         let (p, pose) = (&g.players[0], &g.poses[0]);
-        let still = g.data.models[p.model].frame(0);
+        let still = g.data.look(p.model, p.shirt).frame(0);
         let (c, s) = (icos(p.yaw), isin(p.yaw));
         let gaps = pose.body.iter().zip(still).filter(|(_, rest)| rest[1] > -6).map(|(v, _)| {
             let (x, z) = (p.px + ((c * v[0] + s * v[2]) >> 12), p.pz + ((c * v[2] - s * v[0]) >> 12));
@@ -2096,7 +2140,7 @@ mod tests {
         press(&mut g, 0, CIRCLE);
         press(&mut g, 0, DOWN);
         press(&mut g, 0, CROSS);
-        assert!(g.state == State::Select && g.request == Some(Request::Host));
+        assert!(g.state == State::Play && g.request == Some(Request::Host));
         let mut g = game();
         press(&mut g, 0, UP);
         press(&mut g, 0, CROSS);
@@ -2107,6 +2151,7 @@ mod tests {
     fn facing() -> Game {
         let mut g = playing();
         press(&mut g, 1, START);
+        press(&mut g, 1, CROSS);
         press(&mut g, 1, CROSS);
         press(&mut g, 0, TRIANGLE);
         press(&mut g, 0, CROSS);
@@ -2169,5 +2214,52 @@ mod tests {
         assert!(g.heard(Sound::Shot));
         hold(&mut g, 5, [DUCK, 0]);
         assert!(g.players[0].py > height);
+    }
+
+    #[test]
+    fn the_skin_is_chosen_in_its_menu() {
+        let mut g = game();
+        for _ in 0..3 {
+            press(&mut g, 0, DOWN);
+        }
+        press(&mut g, 0, CROSS);
+        assert!(g.state == State::Skin);
+        press(&mut g, 0, LEFT);
+        press(&mut g, 0, CROSS);
+        press(&mut g, 0, RIGHT);
+        press(&mut g, 0, RIGHT);
+        assert!(g.skin == (4, 2) && g.state == State::Skin);
+        press(&mut g, 0, CROSS);
+        assert!(g.state == State::Menu);
+        g.menu_item = 0;
+        press(&mut g, 0, CROSS);
+        let p = &g.players[0];
+        assert!(g.state == State::Play && (p.model, p.shirt) == (4, 2));
+        // the second player still chooses, and then a shirt as well
+        press(&mut g, 1, START);
+        press(&mut g, 1, RIGHT);
+        press(&mut g, 1, CROSS);
+        assert!(g.players[1].choosing && g.players[1].dressing);
+        press(&mut g, 1, LEFT);
+        press(&mut g, 1, CROSS);
+        let p = &g.players[1];
+        assert!(p.is_playing() && (p.model, p.shirt) == (1, 12));
+    }
+
+    #[test]
+    fn shirts_fit_everybody() {
+        let g = game();
+        for model in 0..5 {
+            for shirt in 1..=g.data.wardrobe.shirts() {
+                let look = g.data.look(model, shirt);
+                assert!(look.shirt_tris.len() > 300 && look.verts.len() % look.num_verts == 0);
+                let hidden = g.data.models[model].tris.len() - look.tris.len();
+                assert!(hidden > 60, "only {hidden} triangles under shirt {shirt} on {model}");
+                // no part of it is left hanging somewhere
+                for v in &look.frame(0)[look.body_verts..] {
+                    assert!(v[0].abs() < 110 && (-365..-150).contains(&v[1]) && v[2].abs() < 75, "{v:?}");
+                }
+            }
+        }
     }
 }

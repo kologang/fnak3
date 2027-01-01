@@ -2,7 +2,7 @@
 //! which looks either at the world or at its own little "stage" (character
 //! select and inventory).
 
-use std::f32::consts::TAU;
+use std::{collections::HashMap, f32::consts::TAU};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -19,7 +19,7 @@ use bevy::{
 };
 use bevy_psx::prelude::*;
 
-use crate::data::{MapTri, Texture, UNITS, V3};
+use crate::data::{MapTri, Model, Texture, UNITS, V3};
 use crate::game::{flash_shape, Game, State};
 use crate::pose::place_gun;
 
@@ -54,6 +54,10 @@ pub struct View(usize);
 #[derive(Component)]
 pub struct Body(usize);
 
+/// The shirt over a player's body
+#[derive(Component)]
+pub struct Cloth(usize);
+
 #[derive(Component)]
 pub struct HeldGun(usize);
 
@@ -70,6 +74,7 @@ pub struct GateMesh;
 #[derive(Component, Clone, Copy)]
 pub enum Stage {
     Model(usize, usize), // view, character
+    Shirt(usize),        // view: on the chosen character
     Gun(usize),          // view: the pistol in the middle of the inventory
     EquippedGun,         // the small one in the corner of the full inventory
     Backing(usize),      // view: the dim square behind the pistol
@@ -81,8 +86,14 @@ pub struct Assets3d {
     model_materials: Vec<[Handle<PsxMaterial>; 3]>,
     /// per player: their own, so that a shot can light them up
     body_materials: [Handle<PsxMaterial>; 2],
+    shirt_materials: [Handle<PsxMaterial>; 2],
     model_textures: Vec<Handle<Image>>,
     body_meshes: [Handle<Mesh>; 2],
+    shirt_meshes: [Handle<Mesh>; 2],
+    /// characters standing in their own clothes, and as they are with a shirt on,
+    /// with the shirt: by character and shirt
+    plain: Vec<Handle<Mesh>>,
+    dressed: HashMap<(usize, usize), [Handle<Mesh>; 2]>,
     gun_meshes: [Handle<Mesh>; 2],
     flash_meshes: [Handle<Mesh>; 2],
 }
@@ -147,6 +158,18 @@ fn posed_mesh(verts: &[V3], tris: &[[usize; 3]], uvs: &[[i32; 2]]) -> Mesh {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices));
+    mesh.compute_smooth_normals();
+    mesh
+}
+
+/// A model's shirt, from all of its posed vertices
+fn shirt_mesh(model: &Model, verts: &[V3]) -> Mesh {
+    let positions: Vec<Vec3> = verts[model.body_verts..].iter().map(|&v| local(v)).collect();
+    let indices = model.shirt_tris.iter().flat_map(|t| [t[0] as u32, t[2] as u32, t[1] as u32]).collect();
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, model.shirt_uvs.clone())
         .with_inserted_indices(Indices::U32(indices));
     mesh.compute_smooth_normals();
     mesh
@@ -248,6 +271,20 @@ pub fn setup(
         .map(|t| [128.0, 84.0, 54.0].map(|light| character(t.clone(), light, false)))
         .collect();
     let body_materials = [0, 1].map(|_| character(model_textures[0].clone(), 128.0, true));
+    let shirt_texture = images.add(image(&data.wardrobe.texture, nearest.clone()));
+    let mut cloth = |fog: bool| {
+        let mut m = material(&settings, shirt_texture.clone(), false, true);
+        m.base.fog_enabled = fog;
+        materials.add(m)
+    };
+    let shirt_materials = [0, 1].map(|_| cloth(true));
+    let stage_shirt = cloth(false);
+    let mut character = |texture: Handle<Image>, light: f32, fog: bool| {
+        let mut m = material(&settings, texture, true, false);
+        m.base.fog_enabled = fog;
+        m.base.emissive = glow(light);
+        materials.add(m)
+    };
     let gun_material = character(gun_texture.clone(), 128.0, false);
     let held_gun_material = character(gun_texture.clone(), 128.0, true);
     let flame = Texture {
@@ -264,6 +301,8 @@ pub fn setup(
         posed_mesh(m.frame(0), &m.tris, &m.uvs)
     };
     let body_meshes = [0, 1].map(|_| meshes.add(still(0)));
+    let shirt_meshes = [0, 1].map(|_| meshes.add(still(0)));
+    let plain: Vec<Handle<Mesh>> = (0..MODELS).map(|model| meshes.add(still(model))).collect();
     let gun_verts = place_gun(&data, [0, 0, 0], 2, 0, 0);
     let gun_meshes = [0, 1].map(|_| meshes.add(posed_mesh(&gun_verts, &data.gun.tris, &data.gun.uvs)));
     let dummy = [[[0, 0, 0], [0, 0, 0], [0, 0, 0]]; 10];
@@ -274,6 +313,14 @@ pub fn setup(
             Body(i),
             Mesh3d(body_meshes[i].clone()),
             MeshMaterial3d(body_materials[i].clone()),
+            Visibility::Hidden,
+            NoFrustumCulling,
+            RenderLayers::layer(WORLD),
+        ));
+        commands.spawn((
+            Cloth(i),
+            Mesh3d(shirt_meshes[i].clone()),
+            MeshMaterial3d(shirt_materials[i].clone()),
             Visibility::Hidden,
             NoFrustumCulling,
             RenderLayers::layer(WORLD),
@@ -328,13 +375,21 @@ pub fn setup(
         for model in 0..MODELS {
             commands.spawn((
                 Stage::Model(view, model),
-                Mesh3d(meshes.add(still(model))),
+                Mesh3d(plain[model].clone()),
                 MeshMaterial3d(model_materials[model][0].clone()),
                 Visibility::Hidden,
                 NoFrustumCulling,
                 layer.clone(),
             ));
         }
+        commands.spawn((
+            Stage::Shirt(view),
+            Mesh3d(plain[0].clone()),
+            MeshMaterial3d(stage_shirt.clone()),
+            Visibility::Hidden,
+            NoFrustumCulling,
+            layer.clone(),
+        ));
         for part in [Stage::Gun(view), Stage::Backing(view)] {
             let backing = matches!(part, Stage::Backing(_));
             commands.spawn((
@@ -372,8 +427,12 @@ pub fn setup(
     commands.insert_resource(Assets3d {
         model_materials,
         body_materials,
+        shirt_materials,
         model_textures,
         body_meshes,
+        shirt_meshes,
+        plain,
+        dressed: default(),
         gun_meshes,
         flash_meshes,
     });
@@ -384,7 +443,7 @@ pub fn setup(
 enum Shows {
     Nothing,
     World,
-    Select,
+    Skin,
     Join,
     Inventory,
 }
@@ -392,15 +451,10 @@ enum Shows {
 fn shows(game: &Game, view: usize) -> Shows {
     let p = &game.players[game.viewer(view)];
     match game.state {
-        State::Select if view == 0 => Shows::Select,
+        State::Skin if view == 0 => Shows::Skin,
         State::Play if view == 0 || is_split(game) => {
             if p.choosing {
-                // (as large as at the start, with a screen of one's own)
-                if game.online.is_some() {
-                    Shows::Select
-                } else {
-                    Shows::Join
-                }
+                Shows::Join
             } else if p.inventory {
                 Shows::Inventory
             } else {
@@ -441,7 +495,7 @@ pub fn update_views(
             physical_size: UVec2::new(size.x, height),
             ..default()
         });
-        let background = if matches!(game.state, State::Play | State::Select) {
+        let background = if matches!(game.state, State::Play | State::Skin) {
             Color::BLACK
         } else {
             let c = COLORS[game.color];
@@ -479,13 +533,20 @@ pub fn update_world(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<PsxMaterial>>,
     mut parts: Query<
-        (Option<&Body>, Option<&HeldGun>, Option<&Flash>, &mut Transform, &mut Visibility),
+        (Option<&Body>, Option<&Cloth>, Option<&HeldGun>, Option<&Flash>, &mut Transform, &mut Visibility),
         (Without<MuzzleLight>, Without<GateMesh>),
     >,
     mut lights: Query<(&MuzzleLight, &mut Transform, &mut PointLight)>,
     mut gates: Query<
         &mut Transform,
-        (With<GateMesh>, Without<Body>, Without<HeldGun>, Without<Flash>, Without<MuzzleLight>),
+        (
+            With<GateMesh>,
+            Without<Body>,
+            Without<Cloth>,
+            Without<HeldGun>,
+            Without<Flash>,
+            Without<MuzzleLight>,
+        ),
     >,
 ) {
     let game = &game.0;
@@ -504,9 +565,21 @@ pub fn update_world(
         if pose.body.is_empty() {
             continue;
         }
-        let model = &data.models[p.model];
+        let model = data.look(p.model, p.shirt);
         if let Some(mut mesh) = meshes.get_mut(&assets.body_meshes[i]) {
-            *mesh = posed_mesh(&pose.body, &model.tris, &model.uvs);
+            *mesh = posed_mesh(&pose.body[..model.body_verts], &model.tris, &model.uvs);
+        }
+        if p.shirt > 0 {
+            if let Some(mut mesh) = meshes.get_mut(&assets.shirt_meshes[i]) {
+                *mesh = shirt_mesh(model, &pose.body);
+            }
+            let cloth = &assets.shirt_materials[i];
+            let lit = glow(if pose.firing { 170.0 } else { 128.0 });
+            if materials.get(cloth).is_some_and(|m| m.base.emissive != lit) {
+                if let Some(mut material) = materials.get_mut(cloth) {
+                    material.base.emissive = lit;
+                }
+            }
         }
         let light = if pose.firing { 170.0 } else { 128.0 };
         // (only touched when it changes, as that uploads the material again)
@@ -540,9 +613,11 @@ pub fn update_world(
         let p = &game.players[i];
         Transform::from_translation(world(p.px, p.py, p.pz)).with_rotation(turn(p.yaw))
     };
-    for (body, gun, flash, mut transform, mut visibility) in &mut parts {
+    for (body, cloth, gun, flash, mut transform, mut visibility) in &mut parts {
         let (i, visible) = if let Some(body) = body {
             (body.0, true)
+        } else if let Some(cloth) = cloth {
+            (cloth.0, game.players[cloth.0].shirt > 0)
         } else if let Some(gun) = gun {
             (gun.0, !game.poses[gun.0].gun.is_empty())
         } else if let Some(flash) = flash {
@@ -569,8 +644,15 @@ pub fn update_world(
 /// The character select and inventory screens
 pub fn update_stage(
     game: Res<crate::Running>,
-    assets: Res<Assets3d>,
-    mut parts: Query<(&Stage, &mut Transform, &mut Visibility, Option<&mut MeshMaterial3d<PsxMaterial>>)>,
+    mut assets: ResMut<Assets3d>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut parts: Query<(
+        &Stage,
+        &mut Transform,
+        &mut Visibility,
+        &mut Mesh3d,
+        Option<&mut MeshMaterial3d<PsxMaterial>>,
+    )>,
 ) {
     let game = &game.0;
     let split = is_split(game);
@@ -582,17 +664,33 @@ pub fn update_stage(
         Vec3::new((sx - 160.0) * distance / focal, -(sy - middle) * distance / focal, -distance) / UNITS
     };
 
-    for (part, mut transform, mut visibility, material) in &mut parts {
+    // Whoever is being dressed, as they are then
+    for view in 0..2 {
+        let p = &game.players[game.viewer(view)];
+        if p.shirt > 0 && matches!(shows(game, view), Shows::Skin | Shows::Join) {
+            assets.dressed.entry((p.model, p.shirt)).or_insert_with(|| {
+                let look = game.data.look(p.model, p.shirt);
+                let still = look.frame(0);
+                let body = posed_mesh(&still[..look.body_verts], &look.tris, &look.uvs);
+                [meshes.add(body), meshes.add(shirt_mesh(look, still))]
+            });
+        }
+    }
+    const CHOSEN: (f32, f32) = (160.0, 97.0); // and 900 units away
+
+    for (part, mut transform, mut visibility, mut mesh, material) in &mut parts {
         let mut placed = None;
         match *part {
             Stage::Model(view, model) => {
                 let p = &game.players[game.viewer(view)];
+                let worn = assets.dressed.get(&(model, p.shirt)).filter(|_| model == p.model);
+                mesh.set_if_neq(Mesh3d(worn.map_or(&assets.plain[model], |worn| &worn[0]).clone()));
                 match shows(game, view) {
                     // The chosen character large and turning in the middle, the
                     // others smaller and darker behind, two on each side
-                    Shows::Select => {
+                    Shows::Skin => {
                         const PLACE: [(f32, f32, f32, usize); 5] = [
-                            (160.0, 112.0, 800.0, 0),
+                            (CHOSEN.0, CHOSEN.1, 900.0, 0),
                             (244.0, 106.0, 1400.0, 1),
                             (295.0, 100.0, 2000.0, 2),
                             (25.0, 100.0, 2000.0, 2),
@@ -617,6 +715,18 @@ pub fn update_stage(
                         placed = Some(Transform::from_translation(at).with_rotation(turn(p.spin)));
                     }
                     _ => {}
+                }
+            }
+            Stage::Shirt(view) => {
+                let p = &game.players[game.viewer(view)];
+                let at = match shows(game, view) {
+                    Shows::Skin => Some(on_screen(CHOSEN.0, CHOSEN.1, 900.0) - Vec3::Y * (200.0 / UNITS)),
+                    Shows::Join => Some(on_screen(160.0, middle, 960.0) - Vec3::Y * (140.0 / UNITS)),
+                    _ => None,
+                };
+                if let (Some(at), Some([_, shirt])) = (at, assets.dressed.get(&(p.model, p.shirt))) {
+                    mesh.set_if_neq(Mesh3d(shirt.clone()));
+                    placed = Some(Transform::from_translation(at).with_rotation(turn(p.spin)));
                 }
             }
             Stage::Gun(view) => {

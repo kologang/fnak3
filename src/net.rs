@@ -37,8 +37,8 @@ const AHEAD: usize = 20;
 type Turn = [i32; 2];
 
 enum Message {
-    /// what the other side is
-    Hello(String),
+    /// what the other side is, and their character and shirt
+    Hello(String, (usize, usize)),
     /// not letting them in, and why
     Refuse(String),
     /// nothing to show yet
@@ -57,7 +57,7 @@ wire_enum!(Sound { Shot, Hurt, Boom, Crash });
 impl Wire for Message {
     fn put(&self, out: &mut Vec<u8>) {
         match self {
-            Message::Hello(text) => (0u8, text.clone()).put(out),
+            Message::Hello(text, skin) => (0u8, text.clone(), *skin).put(out),
             Message::Refuse(text) => (1u8, text.clone()).put(out),
             Message::Wait => 2u8.put(out),
             Message::Buttons(number, held, turn) => {
@@ -76,7 +76,8 @@ impl Wire for Message {
 
     fn get(from: &mut &[u8]) -> Option<Self> {
         Some(match u8::get(from)? {
-            0 => Message::Hello(Wire::get(from)?),
+            // (older versions said no more than what they are)
+            0 => Message::Hello(Wire::get(from)?, Wire::get(from).unwrap_or_default()),
             1 => Message::Refuse(Wire::get(from)?),
             2 => Message::Wait,
             3 => Message::Buttons(Wire::get(from)?, Wire::get(from)?, Wire::get(from)?),
@@ -157,6 +158,7 @@ struct Guest {
     link: Link,
     /// whether they have said what they are
     known: bool,
+    skin: (usize, usize),
     queue: VecDeque<(u32, u32, Turn)>,
     /// the last buttons used
     last: (u32, u32),
@@ -280,7 +282,7 @@ impl Net {
             Side::Connecting(result) => match result.get_mut().unwrap().try_recv() {
                 Ok(Ok(stream)) => match Link::new(stream, MOST[0]) {
                     Ok(link) => {
-                        link.send(Message::Hello(HELLO.into()));
+                        link.send(Message::Hello(HELLO.into(), game.skin));
                         self.side = Side::Joined {
                             link,
                             number: 0,
@@ -311,8 +313,14 @@ impl Net {
             if guest.is_some() {
                 link.send(Message::Refuse("THE SERVER IS FULL".into()));
             } else {
-                *guest =
-                    Some(Guest { link, known: false, queue: default(), last: (0, 0), sounds: Vec::new() });
+                *guest = Some(Guest {
+                    link,
+                    known: false,
+                    skin: (0, 0),
+                    queue: default(),
+                    last: (0, 0),
+                    sounds: Vec::new(),
+                });
             }
         }
         let Some(them) = guest else { return };
@@ -320,12 +328,12 @@ impl Net {
             match them.link.next() {
                 Err(()) => break true,
                 Ok(None) => break false,
-                Ok(Some(Message::Hello(hello))) if !them.known => {
+                Ok(Some(Message::Hello(hello, skin))) if !them.known => {
                     if hello != HELLO {
                         them.link.send(Message::Refuse(format!("THE HOST HAS {HELLO}")));
                         break true;
                     }
-                    them.known = true;
+                    (them.known, them.skin) = (true, skin);
                 }
                 Ok(Some(Message::Buttons(number, held, turn))) if them.known => {
                     // (at most a whole turn)
@@ -347,7 +355,7 @@ impl Net {
             game.part();
             game.notice = waiting_notice();
         } else if them.known && game.state == State::Play && !game.players[1].active {
-            game.join();
+            game.arrive(them.skin);
             game.notice.clear();
         }
     }
@@ -454,7 +462,6 @@ impl Net {
                 *before = own;
                 let me = &game.players[1];
                 let leave = match game.state {
-                    State::Play if me.choosing => BACK | START | CIRCLE,
                     State::Play if !me.inventory => BACK | START,
                     State::Play => 0,
                     _ => BACK | START | CIRCLE,
@@ -551,23 +558,18 @@ mod tests {
         let mut host = Computer::new(0);
         host.game.host();
         host.frame(0);
-        assert!(host.game.online == Some(0) && host.game.state == State::Select, "{}", host.game.notice);
+        assert!(host.game.online == Some(0) && host.game.state == State::Play, "{}", host.game.notice);
         host
     }
 
     fn playing() -> (Computer, Computer) {
         let mut host = hosting();
         let mut guest = Computer::join(host.net.port);
-        // the host is still choosing
-        run(&mut host, &mut guest, [0, 0], |_, g| g.notice == "WAITING FOR THE HOST");
-        run_for(&mut host, &mut guest, [0, 0], 10);
-        assert!(guest.game.state == State::Waiting);
-        run(&mut host, &mut guest, [CROSS, 0], |h, _| h.state == State::Play);
-        run(&mut host, &mut guest, [0, 0], |_, g| g.state == State::Play && g.players[1].choosing);
-        let first = guest.game.players[1].model;
-        run(&mut host, &mut guest, [0, RIGHT], |h, _| h.players[1].model != first);
-        run_for(&mut host, &mut guest, [0, 0], 5);
-        run(&mut host, &mut guest, [0, CROSS], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
+        guest.game.skin = (3, 7);
+        run(&mut host, &mut guest, [0, 0], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
+        for g in [&host.game, &guest.game] {
+            assert_eq!((g.players[1].model, g.players[1].shirt), (3, 7));
+        }
         run_for(&mut host, &mut guest, [0, 0], 10);
         (host, guest)
     }
@@ -659,7 +661,7 @@ mod tests {
         assert!(host.game.state == State::Play && guest.game.online.is_none());
         // and the host is ready for the next
         let mut next = Computer::join(host.net.port);
-        run(&mut host, &mut next, [0, 0], |h, g| h.players[1].choosing && g.state == State::Play);
+        run(&mut host, &mut next, [0, 0], |h, g| h.players[1].is_playing() && g.state == State::Play);
         // the host goes back to the menu
         run(&mut host, &mut next, [BACK, 0], |h, g| h.state == State::Menu && g.state == State::Join);
         assert_eq!(next.game.notice, "THE HOST HAS GONE");
@@ -683,7 +685,7 @@ mod tests {
             thread::sleep(Duration::from_millis(3));
         }
         let Side::Host { guest, .. } = &host.net.side else { panic!() };
-        assert!(guest.is_none() && host.game.state == State::Select);
+        assert!(guest.is_none() && host.game.state == State::Play);
         let port = host.net.port;
         drop(host);
         let mut alone = Computer::join(port);

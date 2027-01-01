@@ -127,8 +127,11 @@ and a new round clears them away.
 
 ## Settings
 
-The background colour chosen in the options, the gamepads' players and the address
-last joined are saved in
+SKIN in the main menu is where one chooses a character and a T-shirt, for playing
+alone, as player 1 and online. In split screen player 2 chooses both when joining.
+
+That, the background colour chosen in the options, the gamepads' players and the
+address last joined are saved in
 `~/.config/fnak3/settings.txt`.
 
 ## Layout
@@ -160,9 +163,11 @@ loader (`src/load`) still expects things about them:
   scenery one walks through are told apart by material name; the playable area and spawn point
   are set at the top of `map.rs`.
 - `psx_characters_pack.glb`: one mesh for each character, standing in a T-pose.
-  The character select screen shows five.
+  The skin menu shows five.
 - `renault.glb`: the body and wheels hang from a node called `Car`, and the wheels'
   names start with `Tire`. How it drives is set in `src/car.rs`.
+- `drip.glb`: the T-shirts are the objects called `t_shirt`, each around its own
+  middle. `src/load/shirts.rs` fits them on the characters.
 - `usp.glb`: the slide is found by how many triangles its pieces have.
 
 The models are the source now: changes to the PS1 game's code or converters need

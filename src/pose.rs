@@ -24,6 +24,7 @@ pub struct Pose {
 /// The parts of a player's state that decide the pose
 pub struct PoseInput {
     pub model: usize,
+    pub shirt: usize,
     pub frame: i32,
     pub sprint: bool,
     pub anim: i32,
@@ -219,7 +220,7 @@ impl Pose {
 }
 
 pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
-    let model = &data.models[p.model];
+    let model = data.look(p.model, p.shirt);
     let walk_length = (NUM_FRAMES - 1) * 18;
     let mut out = Pose {
         body: if let Some((leap, at)) = p.jump {
