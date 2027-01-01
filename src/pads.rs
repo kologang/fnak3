@@ -167,6 +167,19 @@ impl Pads {
         self.menu.is_none().then_some(players)
     }
 
+    /// Open the menu without holding Select, or close it
+    pub fn toggle_menu(&mut self) {
+        self.menu = if self.menu.is_none() && !self.pads.is_empty() { Some(0) } else { None };
+    }
+
+    /// Give the gamepad of a row to a player
+    pub fn click(&mut self, row: usize, player: usize) {
+        if let Some(id) = self.pads.get(row).map(|pad| pad.id) {
+            self.menu = Some(row);
+            self.choose(id, player);
+        }
+    }
+
     fn use_menu(&mut self, pressed: u32) {
         let (Some(row), count) = (self.menu, self.pads.len()) else { return };
         if pressed & (CROSS | CIRCLE | SELECT | BACK) != 0 {

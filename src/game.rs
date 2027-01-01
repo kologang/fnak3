@@ -20,7 +20,7 @@ pub const CROSS: u32 = 1 << 4;
 pub const CIRCLE: u32 = 1 << 5;
 pub const SQUARE: u32 = 1 << 6;
 pub const TRIANGLE: u32 = 1 << 7;
-pub const R2: u32 = 1 << 8;
+pub const R2: u32 = 1 << 8; // and the right mouse button: aims
 pub const L1: u32 = 1 << 9;
 pub const SELECT: u32 = 1 << 10;
 pub const START: u32 = 1 << 11;
@@ -33,6 +33,7 @@ pub const DOOR: u32 = 1 << 18; // F: in and out of cars
 pub const RUN: u32 = 1 << 19; // Shift: as SQUARE, but never a car's brake
 pub const R1: u32 = 1 << 20;
 pub const NOCLIP: u32 = 1 << 21; // V, for those who may
+pub const DUCK: u32 = 1 << 22; // Ctrl: flies down in noclip, and aims otherwise
 pub const INFO: u32 = 1 << 16; // H on the keyboard: as SELECT, but never noclip
 
 pub const DT: i32 = 2; // 60ths of a second per tick
@@ -43,9 +44,13 @@ const CAM_HEIGHT: i32 = 450;
 const CAR_CAM_DIST: i32 = 1180;
 const CAR_CAM_HEIGHT: i32 = 440;
 const CAR_CAM_DROP: i32 = 290; // how far down it looks, over its distance
-const SIGHT_DIST: i32 = 520; // how far behind the camera is while aiming
-const SIGHT_DROP: i32 = 140; // how far down it looks (less = more level)
-const SIGHT_RISE: i32 = 110; // and how much higher it sits
+const SIGHT_DIST: i32 = 400; // how far behind the camera is while aiming
+const SIGHT_SIDE: i32 = 62; // how far past the pistol, to keep the arm in view
+const SIGHT_HEIGHT: i32 = 400; // and how far over the floor it turns up and down
+/// Aiming up or down, until it is moved: the crosshair is then on somebody's chest
+const REST_PITCH: i32 = -28;
+pub const MAX_PITCH: i32 = 600; // about 53 degrees
+const SHOT_RANGE: f32 = 9000.0;
 const BODY: i32 = 30; // how far the player stays from walls
 pub const BLOCKED: i32 = -128;
 const FIRE_DELAY: i32 = 20;
@@ -165,6 +170,8 @@ pub struct Player {
     pub equipped: bool,
     pub cock: i32,
     pub aim: i32,
+    /// how far up the aim is, in the game's angles
+    pub pitch: i32,
     pub fire_time: i32,
     look: i32, // 0 = usual camera, 256 = sighting along the pistol
     pub hearts: i32,
@@ -219,12 +226,18 @@ impl Player {
             && (0..(NUM_FRAMES - 1) * 18).contains(&self.anim)
             && (0..=MAX_HEARTS).contains(&self.hearts)
             && (-1..=1).contains(&self.fall_dir)
+            && (-MAX_PITCH..=MAX_PITCH).contains(&self.pitch)
             && [self.cock, self.aim, self.fire_time, self.look, self.ease, self.safe_time]
                 .iter()
                 .all(|v| (0..1000).contains(v))
             && self.jump.is_none_or(|j| {
                 (0..1000).contains(&j.time) && (1..1000).contains(&j.up) && (0..1000).contains(&j.speed)
             })
+    }
+
+    /// Whether the crosshair is up
+    pub fn sighting(&self) -> bool {
+        self.equipped && self.look > 160 && self.hearts > 0
     }
 
     /// Standing or walking, with their hands free
@@ -293,6 +306,7 @@ wire!(Player {
     equipped,
     cock,
     aim,
+    pitch,
     fire_time,
     look,
     hearts,
@@ -333,7 +347,10 @@ pub struct Game {
     pub round_time: Option<i32>,
     pub poses: [Pose; 2],
     /// sounds started during the last tick
-    pub sounds: Vec<Sound>,
+    /// and where
+    pub sounds: Vec<(Sound, V3)>,
+    /// how far each player turns their aim in the next tick, to the right and up
+    pub turned: [[i32; 2]; 2],
     /// "sv_cheats 1": everybody can cheat, for themselves
     pub sv_cheats: bool,
     /// "host_cheats 1": only the host (player 1) can
@@ -365,6 +382,7 @@ impl Game {
             round_time: None,
             poses: Default::default(),
             sounds: Vec::new(),
+            turned: [[0; 2]; 2],
             sv_cheats: false,
             host_cheats: false,
             cars: Vec::new(),
@@ -673,11 +691,13 @@ impl Game {
     }
 
     /// Noclip's movement: through everything, up with the jump button and down
-    /// with the aim button or circle
+    /// with Ctrl or circle
     fn fly(&self, p: &mut Player, held: u32, walk: i32, dt: i32) {
         let m = &self.data.map;
         let speed = if held & (SQUARE | RUN) != 0 { FLY_FAST } else { FLY };
-        let rise = (held & (CROSS | JUMP) != 0) as i32 - (held & (R2 | CIRCLE) != 0) as i32;
+        // (while aiming, the button that fires does only that)
+        let up = if p.aim > 0 { JUMP } else { CROSS | JUMP };
+        let rise = (held & up != 0) as i32 - (held & (DUCK | CIRCLE) != 0) as i32;
         let (x1, z1) =
             (m.grid_x0 + m.grid_w * m.grid_cell_mm / 16, m.grid_z0 + m.grid_h * m.grid_cell_mm / 16);
         p.fx = (p.fx - isin(p.yaw) * walk * speed * dt)
@@ -731,6 +751,7 @@ impl Game {
         p.equipped = false;
         p.swing = 0;
         p.aim = 0;
+        p.pitch = REST_PITCH;
         p.cock = COCK_TIME;
         p.fire_time = 100;
         p.look = 0;
@@ -770,47 +791,78 @@ impl Game {
         ((icos(yaw) * side) >> 12, -(isin(yaw) * side) >> 12)
     }
 
-    /// The shot goes where the shooter faces. It hits the other player if they
-    /// are close enough to that line and nothing solid is in between
+    /// What is under the crosshair: from the camera through the middle of the view
+    fn sight_line(&self, p: &Player) -> (Vec3, Vec3) {
+        let orbit = (2048 - p.view) & 4095;
+        let way = Vec3::new(
+            (-isin(orbit) * p.tilt_c / 4096) as f32,
+            p.tilt_s as f32,
+            (-icos(orbit) * p.tilt_c / 4096) as f32,
+        );
+        (Vec3::new(p.cam_x as f32, p.cam_y as f32, p.cam_z as f32), way.normalize_or(Vec3::X))
+    }
+
+    /// Whether nothing solid is between two places
+    pub fn clear(&self, from: Vec3, to: Vec3) -> bool {
+        let steps = (from.distance(to) / 50.0) as i32 + 1;
+        (1..steps).all(|i| {
+            let p = from.lerp(to, i as f32 / steps as f32);
+            self.open_at(p.x as i32, p.z as i32, (-p.y / self.data.map.height_unit as f32).floor() as i32)
+        })
+    }
+
+    /// How far along a line somebody standing with their feet at (x, y, z) is hit
+    fn hit_along(from: Vec3, way: Vec3, feet: [i32; 3]) -> Option<f32> {
+        let [x, y, z] = feet.map(|v| v as f32);
+        let to = Vec3::new(x, y - 200.0, z) - from;
+        let flat = Vec3::new(way.x, 0.0, way.z);
+        let along = to.dot(flat) / flat.length_squared().max(1e-4);
+        let miss = from + way * along - Vec3::new(x, y, z);
+        let near = miss.x.hypot(miss.z) < 62.0 && miss.y > -410.0 && miss.y < 5.0;
+        (near && along > 0.0 && along < SHOT_RANGE).then_some(along)
+    }
+
+    /// Shoot at what is under the crosshair, if nothing solid is in between
     fn shoot(&mut self, index: usize) {
         let p = self.players[index].clone();
-        let other = index ^ 1;
-        let target = self.players[other].clone();
-        if !target.is_playing() || target.hearts <= 0 || self.round_time.is_some() {
+        if self.round_time.is_some() {
             return;
         }
+        let (eye, way) = self.sight_line(&p);
+        let chest = Vec3::new(p.px as f32, (p.py - 300) as f32, p.pz as f32);
+        // Until the aim is moved up or down the pistol is level, which has to do
+        // for those who cannot, or do not care to
+        let level = p.pitch == REST_PITCH;
 
+        let other = index ^ 1;
+        let target = &self.players[other];
+        if target.is_playing() && target.hearts > 0 {
+            let feet = [target.px, target.py, target.pz];
+            let middle = Vec3::new(feet[0] as f32, (feet[1] - 250) as f32, feet[2] as f32);
+            let direct =
+                Self::hit_along(eye, way, feet).is_some_and(|along| self.clear(chest, eye + way * along));
+            if direct || level && self.level_shot(index, feet) && self.clear(chest, middle) {
+                self.hurt(other, 1, (p.px, p.pz));
+            }
+        }
+    }
+
+    /// Whether a shot straight ahead passes close enough to somebody
+    fn level_shot(&self, index: usize, feet: [i32; 3]) -> bool {
+        let p = &self.players[index];
         let (dx, dz) = (-isin(p.yaw), -icos(p.yaw));
         let (side_x, side_z) = self.gun_offset(index);
-        let mut rx = target.px - p.px - side_x;
-        let mut rz = target.pz - p.pz - side_z;
+        let (rx, rz) = (feet[0] - p.px - side_x, feet[2] - p.pz - side_z);
         // (64 bit, as the PS1's numbers only just fit)
         let along = ((rx as i64 * dx as i64 + rz as i64 * dz as i64) >> 12) as i32;
         let beside = ((rx as i64 * dz as i64 - rz as i64 * dx as i64).abs() >> 12) as i32;
-        // (some leeway up and down, as the pistol cannot be tilted)
-        if along <= 0 || along > 8000 || beside > 90 || (target.py - p.py).abs() > 460 {
-            return;
-        }
-
-        // from chest to chest, a step at a time
-        rx += side_x;
-        rz += side_z;
-        let height_unit = self.data.map.height_unit;
-        let from = -p.py / height_unit + 12;
-        let to = -target.py / height_unit + 12;
-        let steps = along / 60;
-        for i in 1..steps {
-            if !self.open_at(p.px + rx * i / steps, p.pz + rz * i / steps, from + (to - from) * i / steps) {
-                return;
-            }
-        }
-
-        self.hurt(other, 1, (p.px, p.pz));
+        along > 0 && along <= 8000 && beside <= 90 && (feet[1] - p.py).abs() <= 460
     }
 
     /// Take hearts from a player, for something that came from "from"
     pub fn hurt(&mut self, index: usize, hearts: i32, from: (i32, i32)) {
-        self.sounds.push(Sound::Hurt);
+        let p = &self.players[index];
+        self.sounds.push((Sound::Hurt, [p.px, p.py - 300, p.pz]));
         let left = (self.players[index].hearts - hearts).max(0);
         self.players[index].hearts = left;
         if left > 0 {
@@ -899,7 +951,8 @@ impl Game {
         let mut walk = (held & UP != 0) as i32 - (held & DOWN != 0) as i32;
 
         // Holding aim raises the pistol: no running, only careful steps
-        let aiming = p.equipped && held & R2 != 0 && p.cock >= COCK_TIME && p.jump.is_none() && !p.noclip;
+        let wants = held & R2 != 0 || held & DUCK != 0 && !p.noclip;
+        let aiming = p.equipped && wants && p.cock >= COCK_TIME && p.jump.is_none();
         p.frame = 0; // standing
         p.sprint = walk > 0 && held & (SQUARE | RUN) != 0 && !aiming;
 
@@ -937,6 +990,13 @@ impl Game {
         }
 
         p.yaw = (p.yaw + turn * 32 * dt) & 4095;
+        if aiming {
+            let [right, up] = self.turned[index];
+            p.yaw = (p.yaw + right) & 4095;
+            p.pitch = (p.pitch + up).clamp(-MAX_PITCH, MAX_PITCH);
+        } else if p.aim == 0 {
+            p.pitch = REST_PITCH;
+        }
 
         // No walking in mid air
         p.falling = p.fall_speed > 0 && p.jump.is_none();
@@ -1015,7 +1075,7 @@ impl Game {
         let fired = aiming && p.aim == 256 && hit & CROSS != 0 && p.fire_time >= FIRE_DELAY;
         if fired {
             p.fire_time = 0;
-            self.sounds.push(Sound::Shot);
+            self.sounds.push((Sound::Shot, [p.px, p.py - 300, p.pz]));
             self.players[index] = p.clone();
             self.shoot(index);
             // shooting closes inventories when it kills
@@ -1095,8 +1155,7 @@ impl Game {
         p.cam_dist += (room - p.cam_dist) / if room < p.cam_dist { 2 } else { 8 };
 
         // Holding aim brings the camera in behind the pistol
-        let sighting =
-            p.equipped && held & R2 != 0 && !cocking && !p.falling && p.jump.is_none() && !p.noclip;
+        let sighting = p.equipped && wants && !cocking && !p.falling && p.jump.is_none();
         if sighting {
             p.look = (p.look + 28 * dt).min(256);
         } else {
@@ -1131,29 +1190,40 @@ impl Game {
         if p.look != 0 {
             let off = ((p.yaw - orbit + 2048) & 4095) - 2048;
             orbit = (orbit + ((off * p.look) >> 8)) & 4095;
-            if dist > SIGHT_DIST {
-                dist -= ((dist - SIGHT_DIST) * p.look) >> 8;
-            }
             self.players[index].yaw = p.yaw;
-            (side_x, side_z) = self.gun_offset(index);
+            let side = self.poses[index].hand[0];
+            // (not into a wall)
+            let across = |side: i32| ((icos(p.yaw) * side) >> 12, -(isin(p.yaw) * side) >> 12);
+            (side_x, side_z) = across(side - SIGHT_SIDE);
+            let (x, z) = across(side - SIGHT_SIDE - 40);
+            if !p.noclip && !self.can_step(p.px + x, p.pz + z, p.height) {
+                (side_x, side_z) = across(side);
+            }
             side_x = (side_x * p.look) >> 8;
             side_z = (side_z * p.look) >> 8;
         }
 
-        p.cam_x = p.px + side_x + ((isin(orbit) * dist) >> 12);
-        p.cam_z = p.pz + side_z + ((icos(orbit) * dist) >> 12);
-        // (and higher, to see over the shoulder)
-        p.cam_y = p.cam_h - CAM_HEIGHT - ((SIGHT_RISE * p.look) >> 8);
+        // (it goes round the shoulder as the aim goes up and down)
+        let sighted = |usual: i32, sighted: i32| usual + (((sighted - usual) * p.look) >> 8);
+        let behind = dist.min(SIGHT_DIST);
+        let (pitch_c, pitch_s) = (icos(p.pitch), isin(p.pitch));
+        let back = sighted(dist, (behind * pitch_c) >> 12);
+        let level_y = p.cam_h - CAM_HEIGHT;
+        let sight_y = (p.cam_h - SIGHT_HEIGHT + ((behind * pitch_s) >> 12)).min(p.py - 50);
+        let cam_y = sighted(level_y, sight_y);
+        p.cam_x = p.px + side_x + ((isin(orbit) * back) >> 12);
+        p.cam_z = p.pz + side_z + ((icos(orbit) * back) >> 12);
 
         // Aim at a point a little below the character's chest, so that the view
         // tilts down when the camera is higher than usual
-        let mut drop = (p.py - p.cam_y - if dead { 130 } else { 200 }).clamp(250, 1000);
-        // (and looks further ahead while sighting)
-        drop -= ((drop - SIGHT_DROP) * p.look) >> 8;
+        let drop = (p.py - level_y - if dead { 130 } else { 200 }).clamp(250, 1000);
         let reach_to = if dist < 500 && p.swing == 0 && p.look == 0 { 710 } else { dist };
         let length = isqrt(drop * drop + reach_to * reach_to);
-        p.tilt_c = reach_to * 4096 / length;
-        p.tilt_s = drop * 4096 / length;
+        let (c, s) = (sighted(reach_to * 4096 / length, pitch_c), sighted(drop * 4096 / length, -pitch_s));
+        let length = isqrt(c * c + s * s).max(1);
+        p.cam_y = cam_y;
+        p.tilt_c = c * 4096 / length;
+        p.tilt_s = s * 4096 / length;
 
         // The camera has its own floor, found the same way as the player's
         let under = self.floor_from(p.cam_x, p.cam_z, p.cam_level);
@@ -1331,6 +1401,7 @@ impl Game {
                 equipped: p.equipped,
                 cock: p.cock,
                 aim: p.aim,
+                pitch: p.pitch,
                 fire_time: p.fire_time,
                 death,
             },
@@ -1390,6 +1461,11 @@ impl Game {
             hit = swap(hit, FIRE, CROSS);
             self.players[i].hit = hit;
         }
+        self.advance(dt);
+        self.turned = [[0; 2]; 2];
+    }
+
+    fn advance(&mut self, dt: i32) {
         let hit = self.players[0].hit;
         let models = self.data.models.len();
 
@@ -1615,6 +1691,10 @@ pub fn flash_shape(data: &GameData, pose: &Pose, turn: i32) -> Vec<[V3; 3]> {
 
 #[cfg(test)]
 impl Game {
+    pub fn heard(&self, sound: Sound) -> bool {
+        self.sounds.iter().any(|s| s.0 == sound)
+    }
+
     /// What is wrong with a state that is refused
     pub fn nonsense(&self) -> String {
         let p = self.players.iter().find(|p| !p.makes_sense(5));
@@ -1782,7 +1862,7 @@ mod tests {
         hold(&mut g, 60, [R2, 0]);
         for button in [CROSS, FIRE] {
             g.tick([R2 | button, 0]);
-            assert!(g.sounds.contains(&Sound::Shot) && g.players[0].jump.is_none());
+            assert!(g.heard(Sound::Shot) && g.players[0].jump.is_none());
             hold(&mut g, 30, [R2, 0]);
         }
     }
@@ -1830,8 +1910,8 @@ mod tests {
         hold(&mut g, 20, [R2, 0]);
         for shot in 1..=5 {
             g.tick([R2 | CROSS, 0]);
-            assert!(g.sounds.contains(&Sound::Shot));
-            assert!(g.sounds.contains(&Sound::Hurt), "shot {shot} missed");
+            assert!(g.heard(Sound::Shot));
+            assert!(g.heard(Sound::Hurt), "shot {shot} missed");
             assert_eq!(g.players[1].hearts, MAX_HEARTS - shot);
             hold(&mut g, 14, [R2, 0]);
         }
@@ -1853,7 +1933,7 @@ mod tests {
         press(&mut g, 0, CROSS);
         hold(&mut g, 60, [R2, 0]);
         g.tick([R2 | CROSS, 0]);
-        assert_eq!(g.sounds, vec![Sound::Shot]);
+        assert!(g.sounds.len() == 1 && g.heard(Sound::Shot));
         assert_eq!(g.players[1].hearts, MAX_HEARTS);
     }
 
@@ -1865,7 +1945,7 @@ mod tests {
         let p = &g.players[0];
         assert!(p.px < g.data.map.gate_x0 && p.py < -1000 && p.jump.is_none());
         // far outside the map, it cannot drop where it is
-        hold(&mut g, 2000, [UP | SQUARE | R2, 0]);
+        hold(&mut g, 2000, [UP | SQUARE | DUCK, 0]);
         assert!(g.column_at(g.players[0].px, g.players[0].pz).is_none());
         g.set_noclip(0, false);
         hold(&mut g, 100, [0, 0]);
@@ -1905,7 +1985,7 @@ mod tests {
 
     #[test]
     fn circle_flies_down() {
-        for button in [CIRCLE, R2] {
+        for button in [CIRCLE, DUCK] {
             let mut g = playing();
             g.set_noclip(0, true);
             hold(&mut g, 10, [CROSS, 0]);
@@ -2021,5 +2101,73 @@ mod tests {
         press(&mut g, 0, UP);
         press(&mut g, 0, CROSS);
         assert!(g.state == State::Credits);
+    }
+
+    /// Two players with a pistol in the first one's hand, who faces the second
+    fn facing() -> Game {
+        let mut g = playing();
+        press(&mut g, 1, START);
+        press(&mut g, 1, CROSS);
+        press(&mut g, 0, TRIANGLE);
+        press(&mut g, 0, CROSS);
+        hold(&mut g, 60, [0, 0]);
+        hold(&mut g, 16, [RIGHT, 0]);
+        hold(&mut g, 40, [R2, 0]);
+        g
+    }
+
+    #[test]
+    fn the_mouse_aims_up_and_down_and_round() {
+        let mut g = facing();
+        let hand = g.poses[0].hand[1];
+        let shoot = |g: &mut Game| {
+            g.tick([R2 | FIRE, 0]);
+            let hit = g.heard(Sound::Hurt);
+            hold(g, 14, [R2, 0]);
+            hit
+        };
+        // over their head, and the hand goes up with it
+        g.turned[0] = [0, 400];
+        hold(&mut g, 10, [R2, 0]);
+        assert!(g.poses[0].hand[1] < hand - 40 && g.players[0].sighting());
+        assert!(!shoot(&mut g));
+        g.turned[0] = [0, -5000];
+        hold(&mut g, 10, [R2, 0]);
+        assert!(g.players[0].pitch == -MAX_PITCH && g.poses[0].hand[1] > hand + 40);
+        // put the crosshair right on them
+        let aim_at = |g: &mut Game, height: i32| {
+            for _ in 0..12 {
+                let (eye, way) = g.sight_line(&g.players[0]);
+                let t = &g.players[1];
+                let to = Vec3::new(t.px as f32, (t.py - height) as f32, t.pz as f32) - eye;
+                let angle = |v: Vec3| v.normalize().y.asin() * 4096.0 / std::f32::consts::TAU;
+                let round = |v: Vec3| v.x.atan2(-v.z) * 4096.0 / std::f32::consts::TAU;
+                g.turned[0] = [(round(way) - round(to)) as i32, (angle(way) - angle(to)) as i32];
+                g.tick([R2, 0]);
+            }
+        };
+        for (height, hits) in [(250, true), (40, true), (380, true), (470, false)] {
+            aim_at(&mut g, height);
+            assert_eq!(shoot(&mut g), hits, "at {height}");
+        }
+        // and beside them
+        aim_at(&mut g, 250);
+        g.turned[0] = [400, 0];
+        g.tick([R2, 0]);
+        assert!(!shoot(&mut g));
+    }
+
+    #[test]
+    fn aims_while_flying() {
+        let mut g = facing();
+        g.set_noclip(0, true);
+        hold(&mut g, 10, [JUMP, 0]);
+        let height = g.players[0].py;
+        hold(&mut g, 30, [R2, 0]);
+        assert!(g.players[0].aim == 256 && g.players[0].sighting() && g.players[0].py == height);
+        g.tick([R2 | FIRE, 0]);
+        assert!(g.heard(Sound::Shot));
+        hold(&mut g, 5, [DUCK, 0]);
+        assert!(g.players[0].py > height);
     }
 }

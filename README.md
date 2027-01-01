@@ -28,7 +28,8 @@ Ubuntu, Bevy needs these to build:
 | Inventory           | Triangle / Y | Tab                    |
 | Get in or out of a car | Triangle / Y | F                   |
 | Noclip, if allowed  | Select       | V                      |
-| Aim                 | R2 / RT      | Ctrl (or right click)  |
+| Aim                 | R2 / RT      | Right mouse button (or Ctrl) |
+| Turn the aim, also up and down | Right stick | Mouse |
 | Quick camera        | L1 / LB      | Q                      |
 | Coordinates and FPS | Select       | H                      |
 | Main menu, in game  | Start        | Esc or Backspace       |
@@ -41,6 +42,9 @@ Ubuntu, Bevy needs these to build:
 Near the closed gate there is no jumping: Cross opens it instead.
 
 The left stick does the same as the D-pad.
+
+While aiming, the shot goes where the crosshair is. All menus can be used with the
+mouse too.
 
 The first gamepad is player 1's and the second is player 2's. To change that, hold
 Select on any gamepad: up and down choose a gamepad, and left and right give it to
@@ -74,7 +78,7 @@ Select is `noclip` for oneself, for whoever may use it: both players under
 `sv_cheats 1`, and only player 1 under `host_cheats 1`. So is V on the keyboard. Player 1's Select shows the
 coordinates again once cheats are off; H on the keyboard always does.
 
-Flying: Cross / Space goes up, Circle, R2 / Ctrl down, and Square / Shift is faster.
+Flying: Cross / Space goes up, Circle / Ctrl down, and Square / Shift is faster.
 Stopping inside a wall puts one back at the last place with room to stand. Turning
 both cheats off stops everybody's noclip.
 
@@ -82,7 +86,8 @@ both cheats off stops everybody's noclip.
 
 Two can play over a network, each on their own computer with the whole screen. One
 picks MULTIPLAYER, then HOST SERVER: the screen shows the address of their computer
-on its own network. The other picks JOIN SERVER and types that address. The port is
+on its own network. The other picks JOIN SERVER and types that address, or pastes it
+with Ctrl+V; it is remembered for the next time. The port is
 always 6969 (TCP). To play over the internet, the host has to let that port through
 their firewall and forward it on their router, and the other types the host's
 public address. Both need the same version of the game.
@@ -122,7 +127,8 @@ and a new round clears them away.
 
 ## Settings
 
-The background colour chosen in the options and the gamepads' players are saved in
+The background colour chosen in the options, the gamepads' players and the address
+last joined are saved in
 `~/.config/fnak3/settings.txt`.
 
 ## Layout
@@ -135,6 +141,7 @@ The background colour chosen in the options and the gamepads' players are saved 
 - `src/hud.rs`: text, hearts, menus, the console's looks
 - `src/net.rs`: hosting and joining servers
 - `src/wire.rs`: the game's state as bytes, for sending
+- `src/sound.rs`: sounds, heard from where they are
 - `src/pads.rs`: which gamepad is whose, and the menu for it
 - `src/console.rs`: the console's typing, sliding and commands
 - `src/main.rs`: app, input, sound

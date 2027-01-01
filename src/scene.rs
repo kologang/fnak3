@@ -633,7 +633,7 @@ pub fn update_stage(
             }
             Stage::EquippedGun => {
                 if !split && shows(game, 0) == Shows::Inventory && game.players[game.viewer(0)].equipped {
-                    let at = on_screen(264.0, 40.0, 1500.0);
+                    let at = on_screen(264.0, 52.0, 1700.0);
                     placed = Some(Transform::from_translation(at).with_rotation(turn(3072)));
                 }
             }

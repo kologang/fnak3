@@ -2,6 +2,7 @@
 //! hud.rs draws it.
 
 use bevy::{
+    clipboard::{Clipboard, ClipboardRead},
     input::{
         keyboard::{Key, KeyboardInput},
         ButtonState,
@@ -20,6 +21,7 @@ pub const PROMPT_LENGTH: usize = PROMPTS[0].len();
 const SLIDE: f32 = 0.25; // seconds to open or close
 const MAX_LINES: usize = 100;
 const MAX_INPUT: usize = 200;
+const MAX_ADDRESS: usize = 40;
 /// The player who types here, and hosts
 const HOST: usize = 0;
 
@@ -40,6 +42,10 @@ pub struct Line {
 }
 
 impl Line {
+    fn new(text: &str) -> Line {
+        Line { text: text.into(), cursor: text.chars().count() }
+    }
+
     /// Where the letter at the cursor, or "before" letters earlier, starts
     fn byte(&self, before: usize) -> usize {
         let letter = self.text.char_indices().nth(self.cursor - before);
@@ -48,6 +54,14 @@ impl Line {
 
     fn end(&self) -> usize {
         self.text.chars().count()
+    }
+
+    /// Put some text in at the cursor, without what is not "allowed"
+    fn insert(&mut self, text: &str, most: usize, allowed: fn(char) -> bool) {
+        for c in text.chars().filter(|&c| allowed(c)).take(most.saturating_sub(self.end())) {
+            self.text.insert(self.byte(0), c);
+            self.cursor += 1;
+        }
     }
 
     /// Type a key's letters, those "allowed", or move about
@@ -64,13 +78,7 @@ impl Line {
             Key::ArrowRight => self.cursor = (self.cursor + 1).min(self.end()),
             Key::Home => self.cursor = 0,
             Key::End => self.cursor = self.end(),
-            _ if !ctrl => {
-                let text = event.text.as_deref().unwrap_or_default();
-                for c in text.chars().filter(|&c| allowed(c)).take(most.saturating_sub(self.end())) {
-                    self.text.insert(self.byte(0), c);
-                    self.cursor += 1;
-                }
-            }
+            _ if !ctrl => self.insert(event.text.as_deref().unwrap_or_default(), most, allowed),
             _ => {}
         }
     }
@@ -98,6 +106,11 @@ pub struct Console {
 }
 
 impl Console {
+    /// With the address that was joined last time
+    pub fn with_address(address: &str) -> Console {
+        Console { address: Line::new(address), ..default() }
+    }
+
     /// How much of it is on screen, 0 to 1
     pub fn shown(&self) -> f32 {
         self.slide * self.slide * (3.0 - 2.0 * self.slide)
@@ -154,6 +167,18 @@ impl Console {
         self.input.cursor = self.input.end();
     }
 
+    /// What was copied elsewhere goes where one types
+    fn paste(&mut self, text: &str) {
+        self.blink = 0.0;
+        // (only the first line of it)
+        let line = text.trim().lines().next().unwrap_or_default();
+        if self.open {
+            self.input.insert(line, MAX_INPUT, can_draw);
+        } else if self.typing {
+            self.address.insert(line, MAX_ADDRESS, in_address);
+        }
+    }
+
     fn key(&mut self, event: &KeyboardInput, ctrl: bool, game: &mut Game) {
         // (F12 is Yakuake's, and the other one Counter-Strike's)
         if matches!(event.key_code, KeyCode::F12 | KeyCode::Backquote) {
@@ -171,9 +196,7 @@ impl Console {
                         game.notice.clear();
                     }
                     Key::Enter => game.request = Some(Request::Join),
-                    _ => {
-                        self.address.edit(event, ctrl, 40, |c| c.is_ascii_alphanumeric() || ".:-".contains(c))
-                    }
+                    _ => self.address.edit(event, ctrl, MAX_ADDRESS, in_address),
                 }
             }
             return;
@@ -188,25 +211,44 @@ impl Console {
     }
 }
 
+/// What an address can have in it
+fn in_address(c: char) -> bool {
+    c.is_ascii_alphanumeric() || ".:-".contains(c)
+}
+
 /// Take the keyboard while the console is open, and move it along
 pub fn update(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut events: MessageReader<KeyboardInput>,
+    clipboard: Option<ResMut<Clipboard>>,
+    mut pasting: Local<Option<ClipboardRead>>,
     mut console: ResMut<Console>,
     mut game: ResMut<Running>,
 ) {
     console.taken.retain(|&code| keys.pressed(code));
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let mut paste = false;
     for event in events.read().filter(|event| event.state == ButtonState::Pressed) {
         console.typing = game.0.state == State::Join;
         let was_open = console.has_keyboard();
+        paste |= ctrl && !event.repeat && event.key_code == KeyCode::KeyV && was_open;
         console.key(event, ctrl, &mut game.0);
         if was_open && !console.taken.contains(&event.key_code) {
             console.taken.push(event.key_code);
         }
     }
     console.typing = game.0.state == State::Join;
+    if let Some(mut clipboard) = clipboard.filter(|_| paste) {
+        *pasting = Some(clipboard.fetch_text());
+    }
+    if let Some(result) = pasting.as_mut().and_then(|read| read.poll_result()) {
+        *pasting = None;
+        match result {
+            Ok(text) => console.paste(&text),
+            Err(error) => warn!("nothing to paste: {error}"),
+        }
+    }
     let step = time.delta_secs() / SLIDE;
     console.slide = (console.slide + if console.open { step } else { -step }).clamp(0.0, 1.0);
     console.blink += time.delta_secs();
@@ -519,6 +561,10 @@ mod tests {
         assert_eq!(console.address.text, "192.168.1.7");
         // Backspace does not leave the menu, nor do the letters steer
         assert!(console.took(KeyCode::KeyW) && console.input.text.is_empty());
+        // and it can be pasted, with what does not belong left out
+        app.world_mut().resource_mut::<Console>().address = Line::default();
+        app.world_mut().resource_mut::<Console>().paste(" 10.0.0.5:6969\nmore");
+        assert_eq!(app.world().resource::<Console>().address.text, "10.0.0.5:6969");
         tap(&mut app, KeyCode::Enter, Key::Enter, Some("\r"));
         assert_eq!(app.world().resource::<Running>().0.request, Some(Request::Join));
         tap(&mut app, KeyCode::Escape, Key::Escape, None);

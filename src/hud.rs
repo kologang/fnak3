@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 
 use crate::console::{Console, Ink, Line, PROMPT_LENGTH};
-use crate::game::{Game, State, MAX_HEARTS};
+use crate::game::{Game, State, CIRCLE, CROSS, LEFT, MAX_HEARTS, RIGHT};
 use crate::pads::Pads;
 use crate::scene::is_split;
 
@@ -160,6 +160,7 @@ fn glyph(c: char) -> [u8; 7] {
         'S' => [15, 16, 16, 14, 1, 1, 30],
         'T' => [31, 4, 4, 4, 4, 4, 4],
         'U' => [17, 17, 17, 17, 17, 17, 14],
+        'Ü' => [10, 0, 17, 17, 17, 17, 14],
         'V' => [17, 17, 17, 17, 17, 10, 4],
         'W' => [17, 17, 17, 21, 21, 27, 17],
         'X' => [17, 17, 10, 4, 10, 17, 17],
@@ -245,10 +246,10 @@ impl Names {
 }
 
 fn centred(c: &mut Canvas, y: i32, text: &str) {
-    c.text(160 - text.len() as i32 * 4, y, text);
+    c.text(160 - text.chars().count() as i32 * 4, y, text);
 }
 
-const CREDITS: [&str; 12] = [
+const CREDITS: [&str; 16] = [
     "MADE WITH BEVY",
     "",
     "AUTHOR - XAR",
@@ -259,6 +260,10 @@ const CREDITS: [&str; 12] = [
     "DeathMatch Map - Elbolillo",
     "USP Gun - Iron Minecart2",
     "Renault Car - korkskrew2000",
+    "Lambo Car - Namahoi",
+    "BMW Car - shinpansen",
+    "T-Shirt - OldTÜRK34",
+    "Enemy 1 - Jellypack",
     "",
     "THANKS FOR PLAYING!",
 ];
@@ -274,12 +279,118 @@ fn items(c: &mut Canvas, items: &[&str], chosen: usize) {
     }
 }
 
+/// What a click of the mouse does
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Touch {
+    /// choose a menu's item and press it
+    Item(usize),
+    /// as these buttons
+    Press(u32),
+    /// give the gamepad of a row to a player
+    Pad(usize, usize),
+    /// open or close the gamepads' menu
+    Pads,
+}
+
+/// A place to click: x, y, width and height on the overlay
+pub type Zone = ([i32; 4], Touch);
+
+/// Everything one can click now
+pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
+    let (width, height) = (size.x as i32, size.y as i32);
+    let mut out = Vec::new();
+    let mut add =
+        |left: i32, top: i32, [x, y, w, h]: [i32; 4], touch| out.push(([left + x, top + y, w, h], touch));
+    if pads.menu().is_some() {
+        let rows = pads.owners().count() as i32;
+        let high = 84 + rows * 20;
+        let (left, top) = ((width - W) / 2, (height - high) / 2);
+        for row in 0..rows {
+            for player in 0..2 {
+                let at = [150 + player * 66, 33 + row * 20, 62, 13];
+                add(left, top, at, Touch::Pad(row as usize, player as usize));
+            }
+        }
+        add(left, top, [184, high - 24, 64, 14], Touch::Pads);
+        return out;
+    }
+    let (left, top) = ((width - W) / 2, (height - H) / 2);
+    let mut here = |at, touch| add(left, top, at, touch);
+    let mut items = |items: &[&str]| {
+        for (i, item) in items.iter().enumerate() {
+            let w = item.len() as i32 * 8 + 16;
+            here([160 - w / 2, 86 + i as i32 * 20, w, 19], Touch::Item(i));
+        }
+    };
+    const BACK_AT: [i32; 4] = [246, 8, 60, 16];
+    match game.state {
+        State::Menu => {
+            items(&MAIN_MENU);
+            if pads.owners().next().is_some() {
+                here([72, 210, 176, 14], Touch::Pads);
+            }
+        }
+        State::Multiplayer => items(&MULTIPLAYER),
+        State::Join => here([128, 124, 64, 14], Touch::Press(CROSS)),
+        State::Options => {
+            here([160, 96, 20, 16], Touch::Press(LEFT));
+            here([182, 96, 64, 16], Touch::Press(RIGHT));
+        }
+        State::Select => {
+            here([104, 192, 20, 14], Touch::Press(LEFT));
+            here([194, 192, 20, 14], Touch::Press(RIGHT));
+            here([116, 206, 88, 12], Touch::Press(CROSS));
+        }
+        State::Play => {
+            let me = game.viewer(0);
+            let p = &game.players[me];
+            if is_split(game) {
+                let top = (height / 2 - H / 2) / 2;
+                if p.inventory {
+                    add(left, top, [116, 94, 88, 12], Touch::Press(CROSS));
+                }
+            } else if p.choosing {
+                here([104, 192, 20, 14], Touch::Press(LEFT));
+                here([194, 192, 20, 14], Touch::Press(RIGHT));
+                here([116, 206, 88, 12], Touch::Press(CROSS));
+            } else if p.inventory {
+                here([116, 188, 88, 14], Touch::Press(CROSS));
+            }
+        }
+        _ => {}
+    }
+    if has_back(game) {
+        add(left, top, BACK_AT, Touch::Press(CIRCLE));
+    }
+    out
+}
+
+/// The zone at a place
+pub fn touched(zones: &[Zone], at: IVec2) -> Option<Zone> {
+    let inside = |[x, y, w, h]: [i32; 4]| at.x >= x && at.x < x + w && at.y >= y && at.y < y + h;
+    zones.iter().find(|zone| inside(zone.0)).copied()
+}
+
+/// Whether there is a button to go back, in the top right corner
+fn has_back(game: &Game) -> bool {
+    match game.state {
+        State::Menu => false,
+        State::Play => {
+            let p = &game.players[game.viewer(0)];
+            (p.inventory || p.choosing) && !is_split(game)
+        }
+        _ => true,
+    }
+}
+
+const MAIN_MENU: [&str; 4] = ["SINGLE PLAYER / SPLIT SCREEN", "MULTIPLAYER", "OPTIONS", "CREDITS"];
+const MULTIPLAYER: [&str; 2] = ["JOIN SERVER", "HOST SERVER"];
+
 fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
     match game.state {
         State::Menu => {
             centred(c, 50, "FNAK 3");
-            let all = ["SINGLE PLAYER / SPLIT SCREEN", "MULTIPLAYER", "OPTIONS", "CREDITS"];
-            items(c, &all, game.menu_item);
+            items(c, &MAIN_MENU, game.menu_item);
             centred(c, 200, names.pick("D-PAD: MOVE   X: SELECT", "ARROWS: MOVE   SPACE: SELECT"));
             if names.pad {
                 centred(c, 214, "HOLD SELECT: GAMEPADS");
@@ -287,7 +398,7 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
         }
         State::Multiplayer => {
             centred(c, 50, "MULTIPLAYER");
-            items(c, &["JOIN SERVER", "HOST SERVER"], game.menu_item);
+            items(c, &MULTIPLAYER, game.menu_item);
             centred(c, 150, &game.notice);
             centred(c, 200, names.pick("X: SELECT   O: BACK", "SPACE: SELECT   ESC: BACK"));
         }
@@ -297,7 +408,10 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
             c.solid(64, 98, 192, 18, [10, 12, 18]);
             c.frame(64, 98, 192, 18, 150);
             c.line(70, 103, &console.address, 21, console.cursor_lit());
+            c.solid(128, 124, 64, 14, [60, 0, 0]);
+            centred(c, 128, "JOIN");
             centred(c, 150, &game.notice);
+            centred(c, 186, "CTRL+V: PASTE");
             centred(c, 200, names.pick("X: JOIN   O: BACK", "ENTER: JOIN   ESC: BACK"));
         }
         State::Waiting => {
@@ -305,15 +419,17 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
             centred(c, 200, names.pick("O: BACK", "ESC: BACK"));
         }
         State::Options => {
-            c.text(80, 100, "BACKGROUND: ");
-            c.text(176, 100, ["BLUE", "RED", "GREEN"][game.color]);
+            c.text(72, 100, "BACKGROUND:");
+            c.text(168, 100, "<");
+            c.text(184, 100, ["BLUE", "RED", "GREEN"][game.color]);
+            c.text(232, 100, ">");
             centred(c, 200, names.pick("LEFT/RIGHT: CHANGE  O: BACK", "LEFT/RIGHT: CHANGE  ESC: BACK"));
         }
         State::Credits => {
             for (i, line) in CREDITS.iter().enumerate() {
-                centred(c, 48 + i as i32 * 12, line);
+                centred(c, 30 + i as i32 * 11, line);
             }
-            centred(c, 200, names.pick("O: BACK", "ESC: BACK"));
+            centred(c, 222, names.pick("O: BACK", "ESC: BACK"));
         }
         _ => {}
     }
@@ -337,10 +453,10 @@ fn select(c: &mut Canvas, game: &Game, names: &Names) {
 /// chosen one and what you can do with it underneath
 fn inventory(c: &mut Canvas, equipped: bool, names: &Names) {
     c.text(16, 12, "ITEMS");
-    c.frame(216, 8, 96, 52, 70);
-    c.text(232, 12, "EQUIPPED");
+    c.frame(216, 26, 96, 42, 70);
+    c.text(232, 30, "EQUIPPED");
     if !equipped {
-        c.text(248, 36, "NONE");
+        c.text(248, 48, "NONE");
     }
     // Empty places on both sides of the chosen item
     for side in [false, true] {
@@ -389,6 +505,22 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     } else {
         108
     };
+    if p.sighting() {
+        // the middle of the view is where the shot goes
+        (c.left, c.top) = (c.width / 2, top + real_h / 2);
+        for (grow, colour) in [(1, [10, 10, 10]), (0, [90, 255, 110])] {
+            for [x, y, w, h] in [[-8, 0, 5, 1], [4, 0, 5, 1], [0, -8, 1, 5], [0, 4, 1, 5], [0, 0, 1, 1]] {
+                c.rect(
+                    x - grow,
+                    y - grow,
+                    w + 2 * grow,
+                    h + 2 * grow,
+                    colour,
+                    if grow == 1 { 110 } else { 255 },
+                );
+            }
+        }
+    }
     (c.left, c.top) = (0, bottom);
     c.hearts(heart_y, p.hearts);
 
@@ -445,7 +577,10 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         return;
     }
 
-    // Button legend, bottom right
+    // Button legend, bottom right (out of the way of the aim)
+    if p.sighting() && !p.show_info {
+        return;
+    }
     c.left = right;
     let driving = p.car.is_some();
     if driving && names.pad {
@@ -462,7 +597,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         } else {
             c.text(176, 200, "X:JUMP TRI:ITEMS");
         }
-        if p.equipped && !p.noclip && !driving {
+        if p.equipped && !driving {
             c.text(168, 188, "R2:AIM  R2+X:FIRE");
         }
         if !driving {
@@ -480,8 +615,8 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         } else {
             c.text(144, 200, "SPACE:JUMP TAB:ITEMS");
         }
-        if p.equipped && !p.noclip && !driving {
-            c.text(136, 188, "CTRL:AIM  +CLICK:FIRE");
+        if p.equipped && !driving {
+            c.text(72, 188, "RIGHT MOUSE:AIM  +CLICK:FIRE");
         }
         if !driving {
             c.text(120, 212, "ARROWS:MOVE  SHIFT:RUN");
@@ -597,6 +732,7 @@ pub fn draw(
     pads: &Pads,
     fps: u32,
     pad: bool,
+    pointer: Option<IVec2>,
 ) {
     pixels.fill(0);
     let names = Names { pad };
@@ -645,6 +781,42 @@ pub fn draw(
             c.solid(0, height / 2, width, 1, [90; 3]);
         }
     }
+    if has_back(game) && pads.menu().is_none() {
+        (c.left, c.top) = (left, (height - H) / 2);
+        c.text(252, 12, "< BACK");
+    }
     gamepads(c, pads);
+    // what the mouse is over
+    (c.left, c.top) = (0, 0);
+    if let Some(([x, y, w, h], touch)) = pointer.and_then(|at| touched(&zones(size, game, pads), at)) {
+        if !matches!(touch, Touch::Item(_)) {
+            c.frame(x - 1, y - 1, w + 2, h + 2, 170);
+        }
+    }
     terminal(c, console);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::GameData;
+
+    #[test]
+    fn menus_can_be_clicked() {
+        let mut g = Game::new(GameData::shared());
+        let pads = Pads::default();
+        for size in [UVec2::new(320, 240), UVec2::new(427, 240), UVec2::new(320, 480)] {
+            g.state = State::Menu;
+            let middle = size.as_ivec2() / 2;
+            let at = |x: i32, y: i32| middle + IVec2::new(x - 160, y - 120);
+            let touch = |g: &Game, x, y| touched(&zones(size, g, &pads), at(x, y)).map(|z| z.1);
+            assert_eq!(touch(&g, 160, 96), Some(Touch::Item(0)));
+            assert_eq!(touch(&g, 160, 116), Some(Touch::Item(1)));
+            assert_eq!(touch(&g, 10, 96), None);
+            assert_eq!(touch(&g, 270, 14), None);
+            g.state = State::Join;
+            assert_eq!(touch(&g, 160, 130), Some(Touch::Press(CROSS)));
+            assert_eq!(touch(&g, 270, 14), Some(Touch::Press(CIRCLE)));
+        }
+    }
 }

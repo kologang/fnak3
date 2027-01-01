@@ -32,6 +32,8 @@ pub struct PoseInput {
     pub equipped: bool,
     pub cock: i32,
     pub aim: i32,
+    /// how far up it points
+    pub pitch: i32,
     pub fire_time: i32,
     /// ticks since this player died, and which way they fall
     pub death: Option<(i32, i32)>,
@@ -257,6 +259,7 @@ pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
         tilt = -(isin(phase) * if p.sprint { 300 } else { 140 }) >> 12;
         tilt = (tilt * (256 - p.aim)) >> 8;
     }
+    tilt -= (p.pitch * p.aim) >> 8;
     if p.fire_time < 16 {
         tilt -= (16 - p.fire_time) * 9;
     }

@@ -2,7 +2,7 @@
 
 use bevy::{
     asset::RenderAssetUsages,
-    audio::Volume,
+    audio::{SpatialAudioSink, Volume},
     camera::visibility::RenderLayers,
     image::ImageSamplerDescriptor,
     mesh::{Indices, PrimitiveTopology},
@@ -14,6 +14,7 @@ use crate::car::{Car, BLAST_TIME, FUSE};
 use crate::data::{CarPart, Texture};
 use crate::game::{Game, State};
 use crate::scene::{glow, image, material, WORLD};
+use crate::sound::heard;
 use crate::Running;
 
 /// Where the exhausts end, between the two
@@ -336,31 +337,38 @@ pub fn update_engines(
     game: Res<Running>,
     pads: Res<crate::pads::Pads>,
     assets: Res<CarAssets>,
-    mut engines: Query<(Entity, &Engine, Option<&mut AudioSink>)>,
+    mut engines: Query<(Entity, &Engine, &mut Transform, Option<&mut SpatialAudioSink>)>,
 ) {
     let game = &game.0;
     let waiting = (pads.menu().is_some() && game.online.is_none())
         || (game.players[0].inventory && !game.players[1].active);
     let running = |car: &&Car| game.state == State::Play && !waiting && !car.wreck && car.driver().is_some();
-    for (entity, engine, sink) in &mut engines {
+    for (entity, engine, mut transform, sink) in &mut engines {
         match game.cars.iter().filter(running).find(|car| car.id == engine.0) {
             None => commands.entity(entity).despawn(),
             Some(car) => {
+                let (place, near) = heard(game, car.pos, 12.0);
+                *transform = place;
                 if let Some(mut sink) = sink {
                     // (nitro makes it scream)
                     let boost = if car.burning { 1.25 } else { 1.0 };
                     sink.set_speed((0.6 + 1.5 * car.revs) * boost);
-                    sink.set_volume(Volume::Linear(0.22 + 0.25 * car.revs));
+                    sink.set_volume(Volume::Linear((0.22 + 0.25 * car.revs) * near));
                 }
             }
         }
     }
     for car in game.cars.iter().filter(running) {
         if engines.iter().all(|e| e.1 .0 != car.id) {
+            let (place, near) = heard(game, car.pos, 12.0);
             commands.spawn((
                 Engine(car.id),
+                place,
                 AudioPlayer::new(assets.engine.clone()),
-                PlaybackSettings::LOOP.with_volume(Volume::Linear(0.22)).with_speed(0.6),
+                PlaybackSettings::LOOP
+                    .with_spatial(true)
+                    .with_volume(Volume::Linear(0.22 * near))
+                    .with_speed(0.6),
             ));
         }
     }

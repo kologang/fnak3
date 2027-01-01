@@ -13,6 +13,7 @@ mod pads;
 mod pose;
 mod scene;
 mod settings;
+mod sound;
 mod wire;
 
 use std::sync::Arc;
@@ -20,14 +21,16 @@ use std::sync::Arc;
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
+    input::mouse::AccumulatedMouseMotion,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    window::{MonitorSelection, WindowMode, WindowResolution},
+    window::{CursorGrabMode, CursorOptions, MonitorSelection, PrimaryWindow, WindowMode, WindowResolution},
 };
 use bevy_psx::prelude::*;
 
 use crate::console::Console;
-use crate::game::*;
+use crate::game::{State, *};
+use crate::hud::Touch;
 use crate::net::Net;
 use crate::pads::Pads;
 use crate::settings::Settings;
@@ -49,6 +52,8 @@ struct Clock {
     owed: f32,
     /// buttons pressed since the last tick, so that a quick tap is not lost
     tapped: [u32; 2],
+    /// how far each player's aim has turned since then, to the right and up
+    turn: [Vec2; 2],
     frames: u32,
     second: f32,
     fps: u32,
@@ -59,12 +64,48 @@ struct Clock {
     pad_last: Option<bool>,
 }
 
-#[derive(Resource)]
-struct Sounds {
-    shot: Handle<AudioSource>,
-    hurt: Handle<AudioSource>,
-    boom: Handle<AudioSource>,
-    crash: Handle<AudioSource>,
+/// The game's angles for each pixel the mouse moves, and for each second the right
+/// stick is all the way over
+const MOUSE_SPEED: f32 = 0.7;
+const STICK_SPEED: f32 = 1300.0;
+
+/// The mouse in the menus. In the world it is caught, to aim with
+#[derive(Resource, Default)]
+struct Pointer {
+    caught: bool,
+    /// where it is on the overlay, and what can be clicked there
+    at: Option<IVec2>,
+    over: Option<hud::Zone>,
+    moved: bool,
+}
+
+/// Find what the mouse is over, and hide it in the world
+fn point(
+    game: Res<Running>,
+    console: Res<Console>,
+    pads: Res<Pads>,
+    render: Res<PsxRenderSettings>,
+    mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+    mut pointer: ResMut<Pointer>,
+) {
+    let Ok((window, mut cursor)) = windows.single_mut() else { return };
+    let game = &game.0;
+    let me = &game.players[game.viewer(0)];
+    let in_world = game.state == State::Play && !me.inventory && !me.choosing;
+    pointer.caught = in_world && !console.open && pads.menu().is_none() && window.focused;
+    let mode = if pointer.caught { CursorGrabMode::Locked } else { CursorGrabMode::None };
+    if cursor.grab_mode != mode {
+        cursor.grab_mode = mode;
+        cursor.visible = !pointer.caught;
+    }
+    let size = render.render_resolution;
+    let at = window.cursor_position().filter(|_| !pointer.caught).map(|at| {
+        let scale = upscale(window.size(), size);
+        ((at - window.size() / 2.0) / scale + size.as_vec2() / 2.0).floor().as_ivec2()
+    });
+    pointer.moved = at != pointer.at;
+    pointer.at = at;
+    pointer.over = at.and_then(|at| hud::touched(&hud::zones(size, game, &pads), at));
 }
 
 #[derive(Component)]
@@ -103,16 +144,18 @@ fn main() {
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(Running(game))
         .init_resource::<Clock>()
-        .init_resource::<Console>()
+        .init_resource::<Pointer>()
+        .insert_resource(Console::with_address(&settings.address))
         .init_resource::<Net>()
         .insert_resource(Pads::new(settings.pads.clone()))
         .insert_resource(Saved(settings))
-        .add_systems(Startup, (scene::setup, carview::setup, setup_overlay_and_sounds))
+        .add_systems(Startup, (scene::setup, carview::setup, sound::setup, setup_overlay))
         .add_systems(PreUpdate, fit_resolution)
         .add_systems(
             Update,
             (
                 console::update,
+                point,
                 run_game,
                 save_settings,
                 (scene::update_views, scene::update_world, scene::update_stage, draw_overlay),
@@ -136,24 +179,19 @@ fn overlay_image(size: UVec2) -> Image {
     image
 }
 
-fn setup_overlay_and_sounds(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    asset_server: Res<AssetServer>,
-) {
+fn setup_overlay(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let image = images.add(overlay_image(UVec2::new(320, 240)));
     // in front of bevy_psx's picture of the world
     commands.spawn((Sprite::from_image(image.clone()), Transform::from_xyz(0.0, 0.0, 1.0), Overlay(image)));
-
-    commands.insert_resource(Sounds {
-        shot: asset_server.load("sounds/shot.wav"),
-        hurt: asset_server.load("sounds/hurt.wav"),
-        boom: asset_server.load("sounds/boom.wav"),
-        crash: asset_server.load("sounds/crash.wav"),
-    });
 }
 
-fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, console: &Console) -> (u32, u32) {
+/// Buttons down and just pressed on the keyboard and, in the world, the mouse
+fn keyboard(
+    keys: &ButtonInput<KeyCode>,
+    mouse: &ButtonInput<MouseButton>,
+    console: &Console,
+    in_world: bool,
+) -> (u32, u32) {
     use KeyCode::*;
     let map: &[(&[KeyCode], u32)] = &[
         (&[ArrowUp, KeyW], UP),
@@ -167,7 +205,7 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, conso
         (&[KeyF], DOOR),
         (&[KeyV], NOCLIP),
         (&[KeyE], USE),
-        (&[ControlLeft, ControlRight], R2),
+        (&[ControlLeft, ControlRight], DUCK),
         (&[KeyQ], L1),
         (&[KeyH], INFO),
         (&[Enter], FIRE),
@@ -183,7 +221,7 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, conso
             tapped |= button;
         }
     }
-    if console.has_keyboard() {
+    if console.has_keyboard() || !in_world {
         return (held, tapped);
     }
     // and the mouse: right to aim, left to fire
@@ -236,9 +274,17 @@ fn kind_of(pad: &Gamepad, name: Option<&Name>) -> String {
 }
 
 /// Write the settings down when one has changed
-fn save_settings(game: Res<Running>, mut pads: ResMut<Pads>, mut saved: ResMut<Saved>) {
+fn save_settings(
+    game: Res<Running>,
+    console: Res<Console>,
+    mut pads: ResMut<Pads>,
+    mut saved: ResMut<Saved>,
+) {
     let chosen = pads.bypass_change_detection().changes().unwrap_or_else(|| saved.0.pads.clone());
-    let now = Settings { color: game.0.color, pads: chosen };
+    // (an address once it is used, not while it is being typed)
+    let used = game.0.state == State::Waiting;
+    let address = if used { console.address.text.clone() } else { saved.0.address.clone() };
+    let now = Settings { color: game.0.color, pads: chosen, address };
     if now == saved.0 {
         return;
     }
@@ -276,7 +322,9 @@ fn run_game(
     mouse: Res<ButtonInput<MouseButton>>,
     gamepads: Query<(Entity, &Gamepad, Option<&Name>)>,
     mut pads: ResMut<Pads>,
-    sounds: Res<Sounds>,
+    sounds: Res<sound::Sounds>,
+    motion: Res<AccumulatedMouseMotion>,
+    pointer: Res<Pointer>,
     mut console: ResMut<Console>,
     mut net: ResMut<Net>,
     mut clock: ResMut<Clock>,
@@ -294,12 +342,42 @@ fn run_game(
     }
     clock.sticks = sticks;
     pads.connect(&now, |id| gamepads.get(id).map_or_else(|_| default(), |(_, pad, name)| kind_of(pad, name)));
-    let buttons = pads.update(time.delta_secs(), &now, keyboard(&keys, &mouse, &console));
+    let buttons = pads.update(time.delta_secs(), &now, keyboard(&keys, &mouse, &console, pointer.caught));
     let mut held = [0u32; 2];
     if let Some(buttons) = buttons {
         for (i, (h, t)) in buttons.into_iter().enumerate() {
             held[i] = h;
             clock.tapped[i] |= t;
+        }
+    }
+
+    // The mouse turns player 1's aim, and the right sticks those of their owners
+    if pointer.caught && buttons.is_some() {
+        clock.turn[0] += motion.delta * Vec2::new(1.0, -1.0) * MOUSE_SPEED;
+    }
+    for player in 0..2 {
+        if let Some((_, pad, _)) = pads.of_player(player).and_then(|id| gamepads.get(id).ok()) {
+            let tilt = pad.right_stick();
+            if tilt.length() > 0.15 && buttons.is_some() {
+                clock.turn[player] += tilt * tilt.length() * STICK_SPEED * time.delta_secs();
+            }
+        }
+    }
+    // and clicks on what is in the menus
+    if let Some((_, touch)) = pointer.over.filter(|_| !console.open) {
+        if let (Touch::Item(item), true) = (touch, pointer.moved) {
+            game.0.menu_item = item;
+        }
+        if mouse.just_pressed(MouseButton::Left) {
+            match touch {
+                Touch::Item(item) => {
+                    game.0.menu_item = item;
+                    clock.tapped[0] |= CROSS;
+                }
+                Touch::Press(buttons) => clock.tapped[0] |= buttons,
+                Touch::Pad(row, player) => pads.click(row, player),
+                Touch::Pads => pads.toggle_menu(),
+            }
         }
     }
 
@@ -324,14 +402,13 @@ fn run_game(
     while clock.owed >= TICK {
         clock.owed -= TICK;
         let tapped = std::mem::take(&mut clock.tapped);
-        for sound in net.tick(&mut game.0, [held[0] | tapped[0], held[1] | tapped[1]]) {
-            let source = match sound {
-                Sound::Shot => &sounds.shot,
-                Sound::Hurt => &sounds.hurt,
-                Sound::Boom => &sounds.boom,
-                Sound::Crash => &sounds.crash,
-            };
-            commands.spawn((AudioPlayer::new(source.clone()), PlaybackSettings::DESPAWN));
+        // (what is less than a whole step is kept for the next tick)
+        let turns = clock.turn.map(|t| [t.x as i32, t.y as i32]);
+        for (left, [x, y]) in clock.turn.iter_mut().zip(turns) {
+            *left -= Vec2::new(x as f32, y as f32);
+        }
+        for sound in net.tick(&mut game.0, [held[0] | tapped[0], held[1] | tapped[1]], turns) {
+            sound::play(&mut commands, &sounds, &game.0, sound);
         }
     }
 
@@ -379,6 +456,7 @@ fn draw_overlay(
     render: Res<PsxRenderSettings>,
     clock: Res<Clock>,
     pads: Res<Pads>,
+    pointer: Res<Pointer>,
     windows: Query<&Window>,
     mut images: ResMut<Assets<Image>>,
     mut overlay: Query<(&mut Overlay, &mut Sprite, &mut Transform)>,
@@ -394,7 +472,7 @@ fn draw_overlay(
         if let Some(pixels) = image.data.as_mut() {
             // before anything is pressed, go by whether player 1 has a gamepad
             let pad = pads.of_player(0).is_some() && clock.pad_last.unwrap_or(true);
-            hud::draw(pixels, size, &game.0, &console, &pads, clock.fps, pad);
+            hud::draw(pixels, size, &game.0, &console, &pads, clock.fps, pad, pointer.at);
         }
     }
     // Fill the window the way bevy_psx fits the picture underneath

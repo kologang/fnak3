@@ -630,7 +630,8 @@ impl Game {
             car.quiet -= TICK;
             if hit > 3.5 && car.quiet <= 0.0 {
                 car.quiet = 0.4;
-                self.sounds.push(Sound::Crash);
+                let at = in_units(car.pos);
+                self.sounds.push((Sound::Crash, [at.0, at.1, at.2]));
             }
             if car.wreck {
                 continue;
@@ -659,7 +660,8 @@ impl Game {
         let Some(at) = self.car_index(id) else { return };
         let middle = self.cars[at].pos;
         let riders = self.cars[at].seats;
-        self.sounds.push(Sound::Boom);
+        let from = in_units(middle);
+        self.sounds.push((Sound::Boom, [from.0, from.1, from.2]));
         self.blasts.push((middle, 0.0));
         let car = &mut self.cars[at];
         car.wreck = true;
@@ -679,7 +681,6 @@ impl Game {
 
         // Once somebody has won, nobody else dies
         let over = self.round_time.is_some();
-        let from = in_units(middle);
         for i in 0..2 {
             let inside = riders.contains(&Some(i));
             if !self.players[i].is_playing() || self.players[i].hearts <= 0 {
@@ -1104,7 +1105,7 @@ mod tests {
         let mut crash = false;
         for _ in 0..240 {
             g.tick([UP, 0]);
-            crash |= g.sounds.contains(&Sound::Crash);
+            crash |= g.heard(Sound::Crash);
         }
         let car = &g.cars[0];
         assert!(crash && car.pos.x > edge && car.pos.y.abs() < 1.5, "{} {edge}", car.pos);

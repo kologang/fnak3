@@ -1,10 +1,10 @@
 [package]
 name = "fnak3"
-version = "0.0.12"
+version = "0.0.13"
 edition = "2021"
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["wav"] }
+bevy = { version = "0.20.1", features = ["wav", "system_clipboard"] }
 bevy_psx = { path = "bevy_psx" }
 # to read the models (see src/load)
 gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_pbrSpecularGlossiness"] }

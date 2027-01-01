@@ -18,6 +18,7 @@ use std::{
 use bevy::prelude::Resource;
 
 use crate::console::{self, Console, Ink};
+use crate::data::V3;
 use crate::game::{Game, Request, Sound, State, BACK, CIRCLE, START};
 use crate::wire::{wire_enum, Wire};
 
@@ -32,6 +33,9 @@ const MOST: [usize; 2] = [1 << 18, 1 << 10];
 const QUEUE: usize = 3;
 const AHEAD: usize = 20;
 
+/// How far the aim turned in a tick, to the right and up
+type Turn = [i32; 2];
+
 enum Message {
     /// what the other side is
     Hello(String),
@@ -39,13 +43,13 @@ enum Message {
     Refuse(String),
     /// nothing to show yet
     Wait,
-    /// a tick's buttons, numbered
-    Buttons(u32, u32),
+    /// a tick's buttons, numbered, and how the aim turned
+    Buttons(u32, u32, Turn),
     /// typed in the console, and what came of it
     Command(String),
     Reply(bool, String),
     /// the number of the last buttons that went into it, sounds, and the game
-    World(u32, Vec<Sound>, Vec<u8>),
+    World(u32, Vec<(Sound, V3)>, Vec<u8>),
 }
 
 wire_enum!(Sound { Shot, Hurt, Boom, Crash });
@@ -56,7 +60,10 @@ impl Wire for Message {
             Message::Hello(text) => (0u8, text.clone()).put(out),
             Message::Refuse(text) => (1u8, text.clone()).put(out),
             Message::Wait => 2u8.put(out),
-            Message::Buttons(number, held) => (3u8, *number, *held).put(out),
+            Message::Buttons(number, held, turn) => {
+                (3u8, *number, *held).put(out);
+                turn.put(out);
+            }
             Message::Command(text) => (4u8, text.clone()).put(out),
             Message::Reply(good, text) => (5u8, *good, text.clone()).put(out),
             Message::World(number, sounds, state) => {
@@ -72,7 +79,7 @@ impl Wire for Message {
             0 => Message::Hello(Wire::get(from)?),
             1 => Message::Refuse(Wire::get(from)?),
             2 => Message::Wait,
-            3 => Message::Buttons(Wire::get(from)?, Wire::get(from)?),
+            3 => Message::Buttons(Wire::get(from)?, Wire::get(from)?, Wire::get(from)?),
             4 => Message::Command(Wire::get(from)?),
             5 => Message::Reply(Wire::get(from)?, Wire::get(from)?),
             6 => Message::World(Wire::get(from)?, Wire::get(from)?, Wire::get(from)?),
@@ -150,11 +157,11 @@ struct Guest {
     link: Link,
     /// whether they have said what they are
     known: bool,
-    queue: VecDeque<(u32, u32)>,
+    queue: VecDeque<(u32, u32, Turn)>,
     /// the last buttons used
     last: (u32, u32),
     /// sounds they have not been sent
-    sounds: Vec<Sound>,
+    sounds: Vec<(Sound, V3)>,
 }
 
 enum Side {
@@ -168,9 +175,9 @@ enum Side {
         link: Link,
         number: u32,
         /// buttons the host has not had yet, as far as is known
-        ahead: VecDeque<(u32, u32)>,
+        ahead: VecDeque<(u32, u32, Turn)>,
         before: u32,
-        sounds: Vec<Sound>,
+        sounds: Vec<(Sound, V3)>,
     },
 }
 
@@ -320,8 +327,9 @@ impl Net {
                     }
                     them.known = true;
                 }
-                Ok(Some(Message::Buttons(number, held))) if them.known => {
-                    them.queue.push_back((number, held));
+                Ok(Some(Message::Buttons(number, held, turn))) if them.known => {
+                    // (at most a whole turn)
+                    them.queue.push_back((number, held, turn.map(|t| t.clamp(-4096, 4096))));
                 }
                 Ok(Some(Message::Command(line))) if them.known => {
                     let (good, text) = match console::run(game, 1, &line) {
@@ -383,7 +391,8 @@ impl Net {
                 game.notice.clear();
                 // Catch up with what this player has done since
                 ahead.retain(|buttons| buttons.0 > number);
-                for &(_, held) in ahead.iter() {
+                for &(_, held, turn) in ahead.iter() {
+                    game.turned[1] = turn;
                     game.tick([game.last_held(0), held]);
                 }
             } else {
@@ -397,11 +406,15 @@ impl Net {
     }
 
     /// Move the game on by a tick, here or there. Gives the sounds to play
-    pub fn tick(&mut self, game: &mut Game, held: [u32; 2]) -> Vec<Sound> {
+    pub fn tick(&mut self, game: &mut Game, held: [u32; 2], turns: [Turn; 2]) -> Vec<(Sound, V3)> {
         // (each computer has one player, who may use either gamepad)
         let own = held[0] | held[1];
+        let own_turn = [0, 1].map(|k| turns[0][k] + turns[1][k]);
         match &mut self.side {
-            Side::Off => game.tick(held),
+            Side::Off => {
+                game.turned = turns;
+                game.tick(held);
+            }
             Side::Connecting(_) => game.tick([own, 0]),
             Side::Host { guest, .. } => {
                 let mut theirs = 0;
@@ -410,11 +423,18 @@ impl Net {
                     while them.queue.len() > QUEUE {
                         let skipped = them.queue.pop_front().unwrap();
                         them.queue[0].1 |= skipped.1;
+                        for k in 0..2 {
+                            them.queue[0].2[k] += skipped.2[k];
+                        }
                     }
-                    them.last = them.queue.pop_front().unwrap_or(them.last);
+                    if let Some((number, held, turn)) = them.queue.pop_front() {
+                        them.last = (number, held);
+                        game.turned[1] = turn;
+                    }
                     // (they come and go by their connection)
                     theirs = them.last.1 & !START;
                 }
+                game.turned[0] = own_turn;
                 game.tick([own, theirs]);
                 if let Some(them) = guest.as_mut().filter(|them| them.known) {
                     if game.state == State::Play && game.players[1].active {
@@ -446,11 +466,12 @@ impl Net {
                 }
                 let buttons = own & !START;
                 *number += 1;
-                link.send(Message::Buttons(*number, buttons));
+                link.send(Message::Buttons(*number, buttons, own_turn));
                 if game.state == State::Play {
                     // (without news for long, wait for it)
                     if ahead.len() < AHEAD {
-                        ahead.push_back((*number, buttons));
+                        ahead.push_back((*number, buttons, own_turn));
+                        game.turned[1] = own_turn;
                         game.tick([game.last_held(0), buttons]);
                     }
                 }
@@ -470,23 +491,29 @@ fn default<T: Default>() -> T {
 mod tests {
     use super::*;
     use crate::data::GameData;
-    use crate::game::{CROSS, JUMP, RIGHT, UP};
+    use crate::game::{CROSS, JUMP, R2, RIGHT, UP};
 
     struct Computer {
         net: Net,
         game: Game,
         console: Console,
+        turn: [Turn; 2],
     }
 
     impl Computer {
         fn new(port: u16) -> Computer {
             let game = Game::new(GameData::shared());
-            Computer { net: Net { side: Side::Off, port }, game, console: Console::default() }
+            Computer {
+                net: Net { side: Side::Off, port },
+                game,
+                console: Console::default(),
+                turn: [[0; 2]; 2],
+            }
         }
 
-        fn frame(&mut self, held: u32) -> Vec<Sound> {
+        fn frame(&mut self, held: u32) -> Vec<(Sound, V3)> {
             self.net.poll(&mut self.game, &mut self.console);
-            self.net.tick(&mut self.game, [held, 0])
+            self.net.tick(&mut self.game, [held, 0], self.turn)
         }
 
         fn join(port: u16) -> Computer {
@@ -566,6 +593,25 @@ mod tests {
     }
 
     #[test]
+    fn the_guest_aims_with_the_mouse() {
+        use crate::game::TRIANGLE;
+        let (mut host, mut guest) = playing();
+        run_for(&mut host, &mut guest, [0, TRIANGLE], 3);
+        run_for(&mut host, &mut guest, [0, 0], 8);
+        run_for(&mut host, &mut guest, [0, CROSS], 3);
+        run_for(&mut host, &mut guest, [0, 0], 50);
+        run_for(&mut host, &mut guest, [0, R2], 20);
+        let (yaw, pitch) = (host.game.players[1].yaw, host.game.players[1].pitch);
+        guest.turn[0] = [20, 10];
+        run_for(&mut host, &mut guest, [0, R2], 10);
+        guest.turn[0] = [0, 0];
+        run_for(&mut host, &mut guest, [0, R2], 15);
+        for g in [&host.game, &guest.game] {
+            assert_eq!((g.players[1].yaw, g.players[1].pitch), ((yaw + 200) & 4095, pitch + 100));
+        }
+    }
+
+    #[test]
     fn the_guest_feels_no_delay() {
         let (_host, mut guest) = playing();
         // with no word from the host, one's own buttons still work at once
@@ -574,7 +620,7 @@ mod tests {
         guest.frame(UP);
         assert!(guest.game.players[1].px < before);
         for _ in 0..100 {
-            guest.net.tick(&mut guest.game, [UP, 0]);
+            guest.net.tick(&mut guest.game, [UP, 0], [[0; 2]; 2]);
         }
         let Side::Joined { ahead, .. } = &guest.net.side else { panic!() };
         assert_eq!(ahead.len(), AHEAD);
