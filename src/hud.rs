@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 
 use crate::car::in_metres;
-use crate::console::{Console, Ink, Line, PROMPT_LENGTH};
+use crate::console::{Console, Ink, Line, PROMPT};
 use crate::controls::{self, Controls, Do};
 use crate::game::{Game, Player, State, CIRCLE, CROSS, ITEM_NAMES, LEFT, MAX_HEARTS, RIGHT};
 use crate::pads::Pads;
@@ -199,7 +199,7 @@ impl Canvas<'_> {
         }
     }
 
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3], alpha: u8) {
+    pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3], alpha: u8) {
         let (x, y) = (x + self.left, y + self.top);
         let a = alpha as u32;
         for py in y.max(0)..(y + h).min(self.height) {
@@ -862,6 +862,9 @@ fn seen_at(p: &Player, at: Vec3, focal: f32) -> Option<(i32, i32)> {
     (far > 0.5 && x.abs() < 4000.0 && y.abs() < 4000.0).then_some((x as i32, y as i32))
 }
 
+/// How many pixels the radar is from its middle to its edge
+const RADAR: i32 = 27;
+
 /// A little monitor over an arrow that points down at where it is
 fn marker(c: &mut Canvas) {
     let colour = [255, 214, 90];
@@ -993,18 +996,26 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         (c.left, c.top) = (c.width / 2, top + real_h / 2);
         game.crosshair.draw(c);
     }
+    // the radar, upper left
+    let radius = if split { RADAR - 8 } else { RADAR };
+    let radar = radius * 2 + 12;
+    (c.left, c.top) = (radius + 8, top + radius + 8);
+    crate::radar::draw(c, game, p, radius);
     // where the PC is that was there from the start, also behind walls
-    let first = game.desks.first().filter(|desk| !desk.own);
-    if let Some((at, x, y)) = first.and_then(|desk| {
-        let at = desk.at + Vec3::Y * 0.55;
+    let wide = c.width;
+    for (at, x, y) in game.markers().filter_map(|at| {
+        let at = at + Vec3::Y * 0.55;
         let (x, y) = seen_at(p, at, focal(split))?;
-        Some((at, c.width / 2 + x, top + real_h / 2 + y))
+        Some((at, wide / 2 + x, top + real_h / 2 + y))
     }) {
         let away = in_metres(p.px, p.py, p.pz).distance(at) as i32;
         if away >= 4 {
             // (at the edge when it is past that, clear of what is written there)
             let low = top + real_h - if split { 30 } else { 84 };
-            (c.left, c.top) = (x.clamp(36, c.width - 36), y.clamp(top + 26, low));
+            let x = x.clamp(36, c.width - 36);
+            // (and below the radar)
+            let high = if x < radar + 30 { radar + 26 } else { 26 };
+            (c.left, c.top) = (x, y.clamp(top + high.min(low - top), low));
             marker(c);
             let text = format!("PC {away}M");
             c.text_in(-(text.len() as i32) * 4, -23, &text, [255, 214, 90]);
@@ -1096,8 +1107,8 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         if p.show_info {
             c.top = top;
             c.text(248, 14, &format!("FPS:{fps:3}"));
-            c.left = 0;
-            c.text(8, 14, &format!("X:{x} Y:{y} Z:{z}"));
+            c.left = radar;
+            c.text(0, 14, &format!("X:{x} Y:{y} Z:{z}"));
         }
         return;
     }
@@ -1116,10 +1127,11 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     }
     if p.show_info {
         (c.left, c.top) = (0, top);
-        c.text(8, 16, &format!("X: {x}"));
-        c.text(8, 26, &format!("Y: {y}"));
-        c.text(8, 36, &format!("Z: {z}"));
-        c.left = right;
+        c.top += radar;
+        c.text(8, 4, &format!("X: {x}"));
+        c.text(8, 14, &format!("Y: {y}"));
+        c.text(8, 24, &format!("Z: {z}"));
+        (c.left, c.top) = (right, top);
         c.text(256, 16, &format!("FPS:{fps:3}"));
     }
 }
@@ -1183,9 +1195,11 @@ fn terminal(c: &mut Canvas, console: &Console) {
     // What is being typed, its end if it is too long, and the output above it
     let columns = ((w - 8) / 8) as usize;
     let y = bar - LINE - 2;
-    c.text_in(4, y, console.prompt(), GREEN);
-    let room = columns - PROMPT_LENGTH - 1;
-    c.line(4 + PROMPT_LENGTH as i32 * 8, y, &console.input, room, console.cursor_lit());
+    let prompt = console.prompt();
+    let long = prompt.chars().count();
+    c.text_in(4, y, &prompt, GREEN);
+    let room = columns - long - 1;
+    c.line(4 + long as i32 * 8, y, &console.input, room, console.cursor_lit());
     let (rows, fit) = console_rows(console, UVec2::new(c.width as u32, c.height as u32));
     if rows > fit {
         // where in all of it one is
@@ -1215,7 +1229,8 @@ fn terminal(c: &mut Canvas, console: &Console) {
             };
             c.text_in(4, y, &row, colour);
             if *ink == Ink::Typed && i == 0 {
-                c.text_in(4, y, &row[..PROMPT_LENGTH], GREEN);
+                let prompt = row.find(PROMPT).map_or(0, |at| at + PROMPT.len());
+                c.text_in(4, y, &row[..prompt], GREEN);
             }
         }
     }

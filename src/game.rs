@@ -2157,6 +2157,16 @@ impl Game {
         }
     }
 
+    /// What is marked for everybody: the PC that was there from the start
+    pub fn markers(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.desks.first().filter(|desk| !desk.own).map(|desk| desk.at).into_iter()
+    }
+
+    /// Which player somebody is
+    pub fn number_of(&self, p: &Player) -> usize {
+        self.players.iter().position(|other| std::ptr::eq(other, p)).unwrap_or(0)
+    }
+
     /// The menu on the screen: over the world there can be one too
     pub fn shown(&self) -> State {
         self.over.unwrap_or(self.state)

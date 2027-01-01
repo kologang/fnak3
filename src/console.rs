@@ -14,14 +14,13 @@ use bevy_psx::prelude::PsxRenderSettings;
 
 use crate::car::{CAR_NAMES, FOUR_WHEELED};
 use crate::controls::{types_nothing, Do};
-use crate::game::{Game, State, MAX_NAME};
+use crate::game::{Game, Player, State, MAX_NAME};
 use crate::hud::{can_draw, console_rows};
 use crate::paint::{colour, COLOURS};
 use crate::Running;
 
-/// For the player who types. Both are as long
-const PROMPTS: [&str; 2] = ["p1@fnak3:~$ ", "p2@fnak3:~$ "];
-pub const PROMPT_LENGTH: usize = PROMPTS[0].len();
+/// After the name of the player who types
+pub const PROMPT: &str = "@fnak3:~$ ";
 const SLIDE: f32 = 0.25; // seconds to open or close
 const MAX_LINES: usize = 500;
 /// Rows for each step of the mouse wheel
@@ -99,6 +98,8 @@ pub struct Console {
     slide: f32,
     blink: f32,
     pub input: Line,
+    /// the nickname of whoever types here, if there is one
+    name: String,
     /// the host to join, typed in the menu for it
     pub address: Line,
     typing: bool,
@@ -137,8 +138,9 @@ impl Console {
     }
 
     /// What is before the line one types
-    pub fn prompt(&self) -> &'static str {
-        PROMPTS[self.remote as usize]
+    pub fn prompt(&self) -> String {
+        let number = ["p1", "p2"][self.remote as usize];
+        format!("{}{PROMPT}", if self.name.is_empty() { number } else { &self.name })
     }
 
     /// Whether the keyboard is for typing now
@@ -285,6 +287,9 @@ pub fn update(
     mut game: ResMut<Running>,
 ) {
     console.taken.retain(|&code| keys.pressed(code));
+    if console.name != game.0.name {
+        console.name = game.0.name.clone();
+    }
     let turned = wheels.read().map(|wheel| match wheel.unit {
         MouseScrollUnit::Line => wheel.y * WHEEL,
         MouseScrollUnit::Pixel => wheel.y / 16.0,
@@ -329,7 +334,7 @@ const HELP: [(&str, &str); 9] = [
     ("help", "this list. \"help spawn\" for one command"),
     ("sv_cheats 0/1", "host: cheats for everybody"),
     ("host_cheats 0/1", "host: cheats for the host only"),
-    ("noclip [p1/p2]", "cheat: fly through walls"),
+    ("noclip [player]", "cheat: fly through walls. A player is a nickname, p1 or p2"),
     (
         "spawn <what>",
         "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy, pc or skibidi-virus",
@@ -364,9 +369,11 @@ fn vehicle(words: &[&str]) -> Option<usize> {
     CAR_NAMES.iter().position(|name| *name == kind)
 }
 
-/// The player called "name"
-fn find_player(name: &str) -> Option<usize> {
-    ["p1", "p2"].iter().position(|p| p.eq_ignore_ascii_case(name))
+/// The player called "name", by number or nickname
+fn find_player(game: &Game, name: &str) -> Option<usize> {
+    let called = |p: &Player| !p.name.is_empty() && p.name.to_lowercase() == name.to_lowercase();
+    let number = ["p1", "p2"].iter().position(|p| p.eq_ignore_ascii_case(name));
+    number.or_else(|| game.players.iter().position(called))
 }
 
 /// Carry out a command from player "who": what it answers, or what is wrong
@@ -430,8 +437,12 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
         "noclip" => {
             let target = match args {
                 [] => who,
-                [player] => find_player(player).ok_or_else(|| format!("No player called {player}"))?,
-                _ => return Err("Usage: noclip or noclip p2".into()),
+                // (a nickname can have spaces)
+                _ => {
+                    let player = args.join(" ");
+                    find_player(game, &player)
+                        .ok_or_else(|| format!("No player called {player}. Usage: noclip or noclip p2"))?
+                }
             };
             if !game.may_cheat(who, target) {
                 return Err(if who == HOST {
@@ -442,8 +453,8 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
                     "Can't use cheat command noclip unless sv_cheats is 1".into()
                 });
             }
-            let label = format!("p{}", target + 1);
             let player = &game.players[target];
+            let label = if player.name.is_empty() { format!("p{}", target + 1) } else { player.name.clone() };
             if game.state != State::Play {
                 return Err("Can't use noclip outside a game".into());
             }
@@ -531,7 +542,7 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             game.spawn_car(who, kind)?;
             Ok(format!("Spawned {}", CAR_NAMES[kind]))
         }
-        _ => Err(format!("Unknown command: {name}")),
+        _ => Err(format!("Unknown command: {name}. Type \"help\" to see all commands")),
     }
 }
 
@@ -685,6 +696,21 @@ mod tests {
             assert!(run(&mut g, 0, line).is_err(), "{line}");
         }
         assert_eq!(run(&mut g, 0, "sv_cheats").unwrap(), "sv_cheats = 1");
+        assert!(run(&mut g, 0, "fly").unwrap_err().contains("\"help\""));
+    }
+
+    #[test]
+    fn players_go_by_their_nicknames() {
+        let mut g = playing();
+        run(&mut g, 0, "sv_cheats 1").unwrap();
+        assert_eq!(run(&mut g, 0, "noclip").unwrap(), "noclip ON for p1");
+        g.players[0].name = "Big Zosia".into();
+        assert_eq!(run(&mut g, 0, "noclip big zosia").unwrap(), "noclip OFF for Big Zosia");
+        assert!(run(&mut g, 0, "noclip p1").is_ok() && run(&mut g, 0, "noclip zosia").is_err());
+        let mut console = Console::default();
+        assert_eq!(console.prompt(), "p1@fnak3:~$ ");
+        console.name = "Big Zosia".into();
+        assert_eq!(console.prompt(), "Big Zosia@fnak3:~$ ");
     }
 
     /// Press a key and let it go again, as the keyboard would

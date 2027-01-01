@@ -21,6 +21,7 @@ mod pads;
 mod paint;
 mod pc;
 mod pose;
+mod radar;
 mod rocket;
 mod scene;
 mod settings;

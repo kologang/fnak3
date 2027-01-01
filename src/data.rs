@@ -184,6 +184,8 @@ pub struct Map {
     pub fog: [(f32, f32); 2],
     /// how large the parts are that it is drawn in, in metres, if not whole
     pub chunk: Option<f32>,
+    /// as the radar shows it
+    pub overview: crate::radar::Overview,
 }
 
 /// The enemies' frames: a round of walking, the same with the gun up, standing with

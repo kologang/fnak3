@@ -73,6 +73,10 @@ gamepad's buttons stay as they are.
 The items are in a ring, as in Silent Hill: the next ones turn smaller and darker on both sides
 of the chosen one, and the ring slides along with left and right.
 
+The radar in the upper left corner shows the map from above, turned with the view, as in GTA San
+Andreas; it shows more of it the faster one drives. The white arrow is oneself, vehicles are blue, the
+other player is green, and N is north. The PC's marker stays at its edge when it is further away.
+
 In the world the screen only says what can be done right there, such as opening the gate or getting
 into a car. L shows what all the other buttons do in the bottom right corner, and hides it again.
 
@@ -124,7 +128,7 @@ right move the cursor. The mouse wheel scrolls through what is there.
 | `sv_cheats 1`    | Lets everybody cheat (`0`: no longer)                       |
 | `host_cheats 1`  | Lets only the host, player 1, cheat (`0`: no longer)        |
 | `noclip`         | Fly through everything, or stop. Needs one of the above     |
-| `noclip p2`      | The same for player 2. Only the host can do it for others   |
+| `noclip p2`      | The same for player 2, or a nickname. Only the host can do it for others |
 | `help`           | Lists all commands and how they are used. `help spawn`: just that one |
 | `respray purple` | Paints the vehicle you are in. Anybody may, without cheats. Any of 64 colours, `#ff8000` or `default`; `respray` alone lists them |
 | `map city`       | Goes to another map: `city`, `city2`, or `deathmatch` (or `dm`), the first one. Needs no cheats |
@@ -294,6 +298,7 @@ All of that, the controls, the gamepads' players and the address last joined are
 - `src/car.rs`: cars: driving, crashes, explosions, getting in and out
 - `src/guns.rs`: the gun truck's guns, and what bullets do to cars
 - `src/maps.rs`: changing the map
+- `src/radar.rs`: the radar, and the picture of a map from above
 - `src/rocket.rs`: the RPG's rockets
 - `src/desk.rs`: where the PCs are
 - `src/virus.rs`, `src/virusview.rs`: the skibidi virus and its explosion

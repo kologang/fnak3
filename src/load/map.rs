@@ -3,11 +3,15 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use bevy::math::{DVec2, DVec3};
+use bevy::{
+    math::{DVec2, DVec3},
+    utils::default,
+};
 use image::RgbaImage;
 
 use super::{fifteen_bit, resize, Glb, Prim};
 use crate::data::{FencePanel, Map, MapTri, Texture, GROUND_CELL};
+use crate::radar::Overview;
 
 const S: f64 = 229.0; // PS1 units per metre
                       // playable area in map metres
@@ -621,7 +625,7 @@ pub fn load(glb: &Glb, site: &Site) -> Map {
     }
     let top = bounds(drawn.iter().flat_map(|t| &t.v)).1.y - grid.start;
 
-    Map {
+    let mut map = Map {
         tris: drawn.iter().map(|t| finish(t, true)).collect(),
         gate: moving.iter().map(|t| finish(t, false)).collect(),
         fences: panels
@@ -657,5 +661,8 @@ pub fn load(glb: &Glb, site: &Site) -> Map {
         sky: if site.chunk.is_some() { ((top + 15.0) * S) as i32 } else { 127 * 23 + 4000 },
         fog: site.fog,
         chunk: site.chunk,
-    }
+        overview: default(),
+    };
+    map.overview = Overview::of(&map);
+    map
 }
