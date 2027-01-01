@@ -12,8 +12,8 @@ use bevy::{
 };
 use bevy_psx::prelude::*;
 
-use crate::car::{Car, BLAST_TIME, FUSE};
-use crate::data::{CarPart, Texture};
+use crate::car::{Car, BIKE_HEAD, BLAST_TIME, FUSE};
+use crate::data::{CarPart, Texture, FORK};
 use crate::game::{Game, State};
 use crate::guns::TRACER_TIME;
 use crate::paint::repaint;
@@ -300,7 +300,8 @@ pub fn update_cars(
         let model = &game.data.cars[car.kind];
         let flap = panel.1.checked_sub(model.body.len()).map(|i| &model.flaps[i]);
         if let Some(flap) = flap {
-            transform.rotation = Quat::from_scaled_axis(flap.turn * car.open[flap.which]);
+            let angle = if flap.which == FORK { car.bars() } else { car.open[flap.which] };
+            transform.rotation = Quat::from_scaled_axis(flap.turn * angle);
         }
         if panel.2 != car.dents {
             panel.2 = car.dents;
@@ -376,13 +377,16 @@ fn coat(car: &Car, sprayed: bool) -> Coat {
 }
 
 fn wheel_place(game: &Game, car: &Car, i: usize) -> Transform {
-    let mut wheel = car.wheels[i];
+    let wheel = car.wheels[i];
     let mut hub = game.data.cars[car.kind].hubs[i];
     if car.handling().two_wheels {
-        // between the two that it has for the springs. (Its fork does not turn)
+        // between the two that it has for the springs, and the front one in its fork
         hub.x = 0.0;
-        wheel.offset = (wheel.offset + car.wheels[i ^ 1].offset) / 2.0;
-        wheel.turn *= 0.5;
+        hub.y += (wheel.offset + car.wheels[i ^ 1].offset) / 2.0;
+        let [head, axis] = BIKE_HEAD;
+        let turn = Quat::from_scaled_axis(axis * if i < 2 { car.bars() } else { 0.0 });
+        return Transform::from_translation(head + turn * (hub - head))
+            .with_rotation(turn * Quat::from_rotation_x(wheel.roll));
     }
     Transform::from_translation(hub + Vec3::Y * wheel.offset)
         .with_rotation(Quat::from_rotation_y(wheel.turn) * Quat::from_rotation_x(wheel.roll))

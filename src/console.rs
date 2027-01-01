@@ -325,7 +325,7 @@ pub fn update(
 }
 
 /// Every command: how it is used, and what it does
-const HELP: [(&str, &str); 10] = [
+const HELP: [(&str, &str); 9] = [
     ("help", "this list. \"help spawn\" for one command"),
     ("sv_cheats 0/1", "host: cheats for everybody"),
     ("host_cheats 0/1", "host: cheats for the host only"),
@@ -338,7 +338,6 @@ const HELP: [(&str, &str); 10] = [
     ("flip", "cheat: turn your car over"),
     ("respray <colour>", "paint your vehicle: a name, #ff8000 or default. \"respray\" lists them"),
     ("clear", "empty the console"),
-    ("keys", "up/down: earlier commands, mouse wheel: scroll, ctrl+v: paste, esc: close"),
 ];
 
 /// What can be spawned with wheels, in the words it is asked for

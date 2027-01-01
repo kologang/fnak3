@@ -102,9 +102,12 @@ pub struct CarPart {
     pub tex: usize,
 }
 
+/// A motorbike's fork and handlebars, among the flaps
+pub const FORK: usize = 4;
+
 /// A door or lid
 pub struct Flap {
-    /// 0 = left door, 1 = right door, 2 = boot, 3 = bonnet
+    /// 0 = left door, 1 = right door, 2 = boot, 3 = bonnet, or FORK
     pub which: usize,
     /// what it turns about, which the part's vertices are around
     pub hinge: Vec3,

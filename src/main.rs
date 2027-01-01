@@ -315,6 +315,7 @@ fn gamepad(pad: &Gamepad) -> (u32, u32) {
         (West, SQUARE),
         (North, TRIANGLE),
         (RightTrigger2, R2),
+        (LeftThumb, BACKWARD),
         (LeftTrigger, L1),
         (RightTrigger, R1),
         (Select, SELECT),
@@ -405,6 +406,9 @@ fn stick(pad: &Gamepad) -> u32 {
         } else if along < -0.38 {
             held |= less;
         }
+    }
+    if held & DOWN != 0 {
+        held |= BACKWARD;
     }
     held
 }
@@ -737,7 +741,7 @@ mod tests {
         assert_eq!(tilt(0.2, -0.3), 0);
         assert_eq!(tilt(0.1, 0.9), UP);
         assert_eq!(tilt(-0.8, 0.2), LEFT);
-        assert_eq!(tilt(0.7, -0.7), RIGHT | DOWN);
+        assert_eq!(tilt(0.7, -0.7), RIGHT | DOWN | BACKWARD);
     }
 
     #[test]

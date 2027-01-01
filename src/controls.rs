@@ -55,7 +55,7 @@ const ACTIONS: [(Do, &str, u32, [Option<Input>; SLOTS]); COUNT] = [
     (Do::Jump, "JUMP/BRAKE", JUMP, [Some(Key(Space)), None, None]),
     (Do::Run, "RUN/NITRO", RUN, [Some(Key(ShiftLeft)), Some(Key(ShiftRight)), None]),
     (Do::Fire, "FIRE", FIRE, [Some(Mouse(MouseButton::Left)), Some(Key(Enter)), None]),
-    (Do::Aim, "AIM", R2, [Some(Mouse(MouseButton::Right)), None, None]),
+    (Do::Aim, "AIM/WHEELIE", AIM, [Some(Mouse(MouseButton::Right)), None, None]),
     (Do::Down, "FLY DOWN/AIM", DUCK, [Some(Key(ControlLeft)), Some(Key(ControlRight)), None]),
     (Do::Items, "ITEMS", ITEMS, [Some(Key(Tab)), None, None]),
     (Do::Door, "CAR DOOR", DOOR, [Some(Key(KeyF)), None, None]),
@@ -299,6 +299,8 @@ impl Controls {
 
     /// Read one of those lines. What it does not know stays empty
     pub fn load(&mut self, action: &str, keys: &str) {
+        // (that one had a shorter name at first)
+        let action = if action == "aim" { "aim/wheelie" } else { action };
         let Some(row) = ACTIONS.iter().position(|a| a.1.to_lowercase() == action) else { return };
         self.keys[row] = [None; SLOTS];
         for (slot, name) in keys.split('|').take(SLOTS).enumerate() {

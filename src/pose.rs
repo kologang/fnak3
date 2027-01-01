@@ -77,6 +77,10 @@ pub struct PoseInput {
     pub sit: Option<i32>,
     /// with both hands on a motorbike's handlebars
     pub riding: bool,
+    /// where those are, for the right hand and the left one, and how far it leans to
+    /// the left
+    pub grips: [V3; 2],
+    pub sway: i32,
     /// knocked over
     pub down: Option<Lying>,
     pub equipped: bool,
@@ -283,22 +287,38 @@ fn hold_rpg(model: &Model, blended: &mut [V3], drawn: i32, angle: i32) -> V3 {
     turned([x, y + (256 - drawn) / 3, z])
 }
 
-/// Both hands out in front, apart, as on handlebars
-fn hold_bars(model: &Model, blended: &mut [V3]) {
+/// On a motorbike in a bend the body goes further into it than the bike, from the
+/// hips up, also forwards, and the knee on that side comes out
+fn sway(verts: &mut [V3], angle: i32) {
+    for v in verts {
+        let up = (-v[1] - 185).max(0);
+        v[0] += (up * isin(angle / 2)) >> 12;
+        v[2] -= up / 5;
+        let knee = (60 - (v[2] + 75).abs()).clamp(0, 40);
+        if up == 0 && v[0] * angle > 0 {
+            v[0] += (knee * 3 / 2 * isin(angle)) >> 12;
+        }
+    }
+}
+
+/// Both hands, the right one first, on what there is to hold on a motorbike
+fn hold_on(model: &Model, blended: &mut [V3], grips: [V3; 2]) {
     let still = model.frame(0);
     let chest: V3 = std::array::from_fn(|k| blended[model.chest][k] - still[model.chest][k]);
     let total = model.arm_verts.len();
-    for i in 0..total {
-        let ready = model.arm_poses[ARM_READY * total + i];
-        let v = &mut blended[model.arm_verts[i]];
-        // (the further forward, the further apart)
-        let side = if i >= model.arm_right { 1 } else { -1 };
-        let out = (-ready[2]).max(0) * 40 / 100 * side;
-        // (and further down)
-        let low = (-ready[2]).max(0) * 55 / 100;
-        let to = [ready[0] + chest[0] + out, ready[1] + chest[1] + low, ready[2] * 5 / 4 + chest[2]];
-        for k in 0..3 {
-            v[k] += (to[k] - v[k]) * model.arm_weights[i] / 255;
+    let ready = &model.arm_poses[ARM_READY * total..][..total];
+    for (arm, to) in [0..model.arm_right, model.arm_right..total].into_iter().zip(grips) {
+        // as with the RPG: the hand goes there, and the rest of the arm follows it
+        let tip = ready[arm.clone()].iter().map(|v| v[2]).min().unwrap_or(-1).min(-1);
+        let hand: Vec<&V3> = ready[arm.clone()].iter().filter(|v| v[2] < tip + 26).collect();
+        let middle: V3 = std::array::from_fn(|k| hand.iter().map(|v| v[k]).sum::<i32>() / hand.len() as i32);
+        for i in arm {
+            let part = (ready[i][2] * 256 / middle[2].min(-1)).clamp(0, 256);
+            let v = &mut blended[model.arm_verts[i]];
+            for k in 0..3 {
+                let at = ready[i][k] + chest[k] + (((to[k] - middle[k] - chest[k]) * part) >> 8);
+                v[k] += (at - v[k]) * model.arm_weights[i] / 255;
+            }
         }
     }
 }
@@ -390,7 +410,8 @@ pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
         turn_legs(model, &mut out.body, p.legs, lean);
     }
     if p.riding {
-        hold_bars(model, &mut out.body);
+        sway(&mut out.body, p.sway);
+        hold_on(model, &mut out.body, p.grips);
     }
     if !p.equipped {
         if let Some((t, dir)) = p.death {

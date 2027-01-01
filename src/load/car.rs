@@ -8,8 +8,8 @@ use bevy::{
 use image::{imageops::FilterType, Rgba, RgbaImage};
 
 use super::{resize, solid_texture, Glb, Prim};
-use crate::car::BIKE_TRACK;
-use crate::data::{CarModel, CarPart, Flap, Texture};
+use crate::car::{BIKE_HEAD, BIKE_TRACK};
+use crate::data::{CarModel, CarPart, Flap, Texture, FORK};
 
 enum Wheels {
     /// how their names start
@@ -175,6 +175,10 @@ pub fn load(glb: &Glb, name: &str) -> CarModel {
             .into_iter()
             .flat_map(|(hub, part)| {
                 let none = CarPart { tex: part.tex, ..default() };
+                // (drawn in the bike's middle, with what is not the same on both its sides)
+                let aside = hub.x - if hub.z > 0.0 { FORK_ASIDE } else { 0.0 };
+                let mut part = part;
+                part.pos.iter_mut().for_each(|p| p.x += aside);
                 [(hub.with_x(BIKE_TRACK), part), (hub.with_x(-BIKE_TRACK), none)]
             })
             .collect();
@@ -201,6 +205,13 @@ pub fn load(glb: &Glb, name: &str) -> CarModel {
     }
     let mut body: Vec<CarPart> =
         rest.iter().filter(|p| flap_of(p).is_none()).map(|p| part(p, kind.place, Vec3::ZERO)).collect();
+    if two_wheels {
+        for (part, prim) in body.iter_mut().zip(&rest) {
+            let (front, others) = fork(part, prim.node == "Part_2");
+            *part = others;
+            flaps.push(Flap { which: FORK, hinge: BIKE_HEAD[0], turn: BIKE_HEAD[1], part: front });
+        }
+    }
     if let Flaps::Cut([door, boot, bonnet], upwards) = kind.flaps {
         let other = door.map(|[lo, hi]| [lo.with_x(-hi.x), hi.with_x(-lo.x)]);
         for (which, within) in [door, other, boot, bonnet].into_iter().enumerate() {
@@ -287,6 +298,57 @@ fn shade(name: &str, material: usize, size: u32, [x, y]: [u32; 2], p: &Rgba<u8>)
         _ => return -1.0,
     };
     part.max(0.0)
+}
+
+/// How far the motocross bike's front wheel and the lower half of its fork are to one
+/// side of everything else in its model
+const FORK_ASIDE: f32 = 0.028;
+
+/// What of a motorbike turns with its handlebars, around the point they turn about, and
+/// the rest. The "lower" half of the fork is put under the upper one
+fn fork(part: &CarPart, lower: bool) -> (CarPart, CarPart) {
+    // Everything that hangs together
+    let mut group: Vec<usize> = (0..part.pos.len()).collect();
+    fn first(group: &[usize], mut i: usize) -> usize {
+        while group[i] != i {
+            i = group[i];
+        }
+        i
+    }
+    let mut places = std::collections::HashMap::new();
+    for (i, p) in part.pos.iter().enumerate() {
+        let same = *places.entry((*p * 1000.0).round().as_ivec3()).or_insert(i);
+        group[i] = first(&group, same);
+    }
+    for t in &part.tris {
+        for i in 1..3 {
+            let (a, b) = (first(&group, t[0]), first(&group, t[i]));
+            group[b] = a;
+        }
+    }
+    let mut boxes = std::collections::HashMap::new();
+    for &i in part.tris.iter().flatten() {
+        let (lo, hi) = boxes.entry(first(&group, i)).or_insert((Vec3::MAX, Vec3::MIN));
+        (*lo, *hi) = (lo.min(part.pos[i]), hi.max(part.pos[i]));
+    }
+    // (what is not far behind the line that the fork is on, or is right at the front)
+    let turns = |i: usize| {
+        let (lo, hi) = boxes[&first(&group, i)];
+        let middle = (lo + hi) / 2.0;
+        middle.z + (middle.y - 0.543) * 0.48 - 0.444 > -0.045 || middle.z > 0.45
+    };
+    let new = || CarPart { tex: part.tex, ..default() };
+    let (mut front, mut rest) = (new(), new());
+    for t in &part.tris {
+        let moves = turns(t[0]);
+        let to = if moves { &mut front } else { &mut rest };
+        let first = to.pos.len();
+        let shift = BIKE_HEAD[0] + if lower { Vec3::X * FORK_ASIDE } else { Vec3::ZERO };
+        to.pos.extend(t.map(|i| part.pos[i] - if moves { shift } else { Vec3::ZERO }));
+        to.uv.extend(t.map(|i| part.uv[i]));
+        to.tris.push([first, first + 1, first + 2]);
+    }
+    (front, rest)
 }
 
 /// What of a part is between two corners, and the rest of it

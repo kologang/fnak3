@@ -70,6 +70,9 @@ key that did something else before no longer does. RESET ALL goes back to those 
 the arrows, Space, Enter and Esc always work too, and Esc always opens the pause menu. The
 gamepad's buttons stay as they are.
 
+The items are in a ring, as in Silent Hill: the next ones turn smaller and darker on both sides
+of the chosen one, and the ring slides along with left and right.
+
 In the world the screen only says what can be done right there, such as opening the gate or getting
 into a car. L shows what all the other buttons do in the bottom right corner, and hides it again.
 
@@ -196,6 +199,7 @@ eight at a time.
 | Handbrake                    | R1 / RB               | Space            |
 | Roll over, in the air or flipped | D-pad left and right | Left/right, A/D |
 | Nose up or down, in the air  | D-pad up and down     | Up/down, W/S     |
+| Wheelie, on the motocross bike | Left stick back (or pressed in) on the gas | Right mouse button |
 | Look behind                  | L1 / LB               | Q                |
 | The gun truck's guns         | Circle / B            | Left click (hold) or Enter |
 | Get in or out                | Triangle / Y          | F                |
@@ -214,7 +218,9 @@ The gun truck's guns fire straight ahead for as long as the button is held, one 
 and turn a little towards whoever is nearly in front of them. They hurt enemies, the
 other player and vehicles.
 
-The bike stays upright by itself and leans into bends. Whoever hits something with it
+The bike stays upright by itself and leans into bends a little, with its handlebars and
+front wheel turned. A wheelie lasts for as long as its button is held: it needs a little
+speed, and the bike can be steered during it. The stick back without any gas is the brake. Whoever hits something with it
 at more than 9 metres a second goes on without it.
 
 The first to get in drives, and others are passengers. Next to a car or in one,
@@ -226,8 +232,8 @@ seconds and fills up again in twelve.
 They drive as in GTA San Andreas: gears, tyres that grip up to a limit, steering
 that closes with speed and a handbrake (Space, or R1) that lets the
 rear slide. After three
-seconds upside down a car explodes. That kills everybody in it or within 5 metres,
-hurts those within 9, and sets off other cars close by. A car knocks over
+seconds upside down a car explodes. That kills everybody in it or within about 4 metres,
+hurts those within 7.5, and sets off other cars close by. A car knocks over
 whoever it hits: that costs one to three hearts, and from 13 metres a second on it
 kills. They get up again by themselves, unless a car stands on them, which takes a
 heart every two seconds. The wire mesh fence holds a car that only rolls against

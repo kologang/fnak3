@@ -92,7 +92,7 @@ pub struct FenceMesh(usize);
 pub enum Stage {
     Model(usize, usize), // view, character
     Shirt(usize),        // view: on the chosen character
-    Gun(usize),          // view: the pistol in the middle of the inventory
+    Item(usize, i32),    // view, place in the ring: 0 is the middle of the inventory
     EquippedGun,         // the small one in the corner of the full inventory
     Backing(usize),      // view: the dim square behind the pistol
 }
@@ -115,8 +115,8 @@ pub struct Assets3d {
     dressed: HashMap<(usize, usize), [Handle<Mesh>; 2]>,
     gun_meshes: [Handle<Mesh>; 2],
     flash_meshes: [Handle<Mesh>; 2],
-    /// each item as the inventory shows it, and what it is made of in the world
-    items: [(Handle<Mesh>, Handle<PsxMaterial>); 2],
+    /// each item as the inventory shows it: in the middle, and darker further back
+    items: [(Handle<Mesh>, [Handle<PsxMaterial>; 3]); 2],
     held_materials: [Handle<PsxMaterial>; 2],
 }
 
@@ -393,11 +393,12 @@ pub fn setup(
         m.base.emissive = glow(light);
         materials.add(m)
     };
-    let gun_material = character(gun_texture.clone(), 128.0, false);
+    const LIGHTS: [f32; 3] = [128.0, 96.0, 58.0];
+    let gun_material = LIGHTS.map(|light| character(gun_texture.clone(), light, false));
     let held_gun_material = character(gun_texture.clone(), 128.0, true);
     let rpg_texture = images.add(image(&data.rpg.tex, nearest.clone()));
     let held_materials = [held_gun_material.clone(), character(rpg_texture.clone(), 128.0, true)];
-    let rpg_material = character(rpg_texture, 128.0, false);
+    let rpg_material = LIGHTS.map(|light| character(rpg_texture.clone(), light, false));
     let flame = Texture {
         size: 3,
         rgba: [[255, 240, 180, 255], [220, 110, 10, 255], [90, 20, 0, 255]].concat().repeat(3),
@@ -521,12 +522,13 @@ pub fn setup(
             NoFrustumCulling,
             layer.clone(),
         ));
-        for part in [Stage::Gun(view), Stage::Backing(view)] {
+        let places = (-PLACES..=PLACES).map(|place| Stage::Item(view, place));
+        for part in places.chain([Stage::Backing(view)]) {
             let backing = matches!(part, Stage::Backing(_));
             commands.spawn((
                 part,
                 Mesh3d(if backing { square.clone() } else { full_gun.clone() }),
-                MeshMaterial3d(if backing { dim.clone() } else { gun_material.clone() }),
+                MeshMaterial3d(if backing { dim.clone() } else { gun_material[0].clone() }),
                 Visibility::Hidden,
                 NoFrustumCulling,
                 layer.clone(),
@@ -550,7 +552,7 @@ pub fn setup(
     commands.spawn((
         Stage::EquippedGun,
         Mesh3d(full_gun),
-        MeshMaterial3d(gun_material),
+        MeshMaterial3d(gun_material[0].clone()),
         Visibility::Hidden,
         NoFrustumCulling,
         RenderLayers::layer(1),
@@ -885,6 +887,19 @@ fn dressing(game: &Game, view: usize) -> (usize, usize, i32) {
     (p.model, p.shirt, p.spin)
 }
 
+/// How many places of the ring of items there are on each side of the chosen one. (The
+/// last is only there to come from, or go to)
+const PLACES: i32 = 3;
+
+/// How far to the side something in the ring is on the screen, and how large: those
+/// places are where hud.rs draws their frames
+fn in_ring(at: f32) -> (f32, f32) {
+    const RING: [(f32, f32); 4] = [(0.0, 1.0), (96.0, 0.34), (140.0, 0.22), (172.0, 0.0)];
+    let far = at.abs().min(2.999);
+    let (a, b, t) = (RING[far as usize], RING[far as usize + 1], far.fract());
+    ((a.0 + (b.0 - a.0) * t) * at.signum(), a.1 + (b.1 - a.1) * t)
+}
+
 /// The character select and inventory screens
 pub fn update_stage(
     game: Res<crate::Running>,
@@ -923,7 +938,7 @@ pub fn update_stage(
     const CHOSEN: (f32, f32) = (160.0, 97.0); // and 900 units away
 
     for (part, mut transform, mut visibility, mut mesh, mut material) in &mut parts {
-        let (mut placed, mut shown) = (None, None::<usize>);
+        let (mut placed, mut shown) = (None, None::<(usize, usize)>);
         match *part {
             Stage::Model(view, model) => {
                 let (chosen, shirt, spin) = dressing(game, view);
@@ -973,23 +988,27 @@ pub fn update_stage(
                     placed = Some(Transform::from_translation(at).with_rotation(turn(spin)));
                 }
             }
-            Stage::Gun(view) => {
+            Stage::Item(view, place) => {
                 if shows(game, view) == Shows::Inventory {
                     let p = &game.players[game.viewer(view)];
-                    let spin = turn(p.spin);
-                    shown = Some(p.item);
+                    let count = crate::game::ITEM_NAMES.len() as i32;
+                    let item = (p.item as i32 + place).rem_euclid(count) as usize;
+                    let at = place as f32 + p.glide as f32 / 256.0;
+                    shown = Some((item, (at.abs().round() as usize).min(2)));
+                    let (aside, size) = in_ring(at);
                     let at = if split {
                         let top = if view == 1 { 4.0 } else { 12.0 };
-                        on_screen(160.0, top + 39.0, 900.0 * focal / 320.0)
+                        on_screen(160.0 + aside * 0.9, top + 39.0, 900.0 * focal / 320.0 / size)
                     } else {
-                        on_screen(160.0, 119.0, 560.0)
+                        on_screen(160.0 + aside, 119.0, 560.0 / size)
                     };
-                    placed = Some(Transform::from_translation(at).with_rotation(spin));
+                    placed =
+                        (size > 0.0).then(|| Transform::from_translation(at).with_rotation(turn(p.spin)));
                 }
             }
             Stage::EquippedGun => {
                 if !split && shows(game, 0) == Shows::Inventory && game.players[game.viewer(0)].equipped {
-                    shown = Some(game.players[game.viewer(0)].weapon);
+                    shown = Some((game.players[game.viewer(0)].weapon, 0));
                     let at = on_screen(264.0, 52.0, 1700.0);
                     placed = Some(Transform::from_translation(at).with_rotation(turn(3072)));
                 }
@@ -1006,10 +1025,10 @@ pub fn update_stage(
                 }
             }
         }
-        if let (Some(item), Some(material)) = (shown, &mut material) {
+        if let (Some((item, back)), Some(material)) = (shown, &mut material) {
             let (look, paint) = &assets.items[item];
             mesh.set_if_neq(Mesh3d(look.clone()));
-            material.set_if_neq(MeshMaterial3d(paint.clone()));
+            material.set_if_neq(MeshMaterial3d(paint[back].clone()));
         }
         *visibility = if placed.is_some() { Visibility::Inherited } else { Visibility::Hidden };
         if let Some(t) = placed {

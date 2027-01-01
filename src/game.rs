@@ -29,7 +29,7 @@ pub const CROSS: u32 = 1 << 4;
 pub const CIRCLE: u32 = 1 << 5;
 pub const SQUARE: u32 = 1 << 6;
 pub const TRIANGLE: u32 = 1 << 7;
-pub const R2: u32 = 1 << 8; // and the right mouse button: aims
+pub const R2: u32 = 1 << 8; // aims, and the gas in a car
 pub const L1: u32 = 1 << 9;
 pub const SELECT: u32 = 1 << 10;
 pub const START: u32 = 1 << 11;
@@ -44,6 +44,8 @@ pub const R1: u32 = 1 << 20; // the handbrake in a car, and fires on foot
 pub const NOCLIP: u32 = 1 << 21; // V, for those who may
 pub const DUCK: u32 = 1 << 22; // Ctrl: flies down in noclip, and aims otherwise
 pub const VIEW: u32 = 1 << 23; // C, or both sticks pressed: first person or not
+pub const AIM: u32 = 1 << 25; // the right mouse button: aims, and lifts a motorbike's front wheel
+pub const BACKWARD: u32 = 1 << 26; // the left stick back or pressed in: that too, on the gas
 pub const LEGEND: u32 = 1 << 24; // L: whether the screen names the buttons
 pub const INFO: u32 = 1 << 16; // H on the keyboard: as SELECT, but never noclip
 
@@ -74,6 +76,8 @@ const FIRE_DELAY: i32 = 20;
 /// What can be held: the numbers of the items
 pub const PISTOL: usize = 0;
 pub const RPG: usize = 1;
+/// (two places, if somebody is that quick)
+const MOST_GLIDE: i32 = 512;
 pub const ITEM_NAMES: [&str; 2] = ["HANDGUN", "RPG"];
 /// Ticks until the RPG has its next rocket, and when that is taken
 pub const RELOAD: i32 = 132;
@@ -310,6 +314,9 @@ pub struct Player {
     /// which of the items is in their hands when one is, and which they look at
     pub weapon: usize,
     pub item: usize,
+    /// how far the ring of them still has to turn until that is in the middle, in 256ths
+    /// of a place
+    pub glide: i32,
     pub cock: i32,
     pub aim: i32,
     /// how far up the aim is, in the game's angles
@@ -384,6 +391,7 @@ impl Player {
             && self.shirt <= shirts
             && self.weapon < ITEM_NAMES.len()
             && self.item < ITEM_NAMES.len()
+            && self.glide.abs() <= MOST_GLIDE
             && places.into_iter().chain(others).chain(angles).chain(self.slope).all(small)
             && [self.fx >> 12, self.fz >> 12].into_iter().all(small)
             && [self.safe.0, self.safe.1, self.tilt_c, self.tilt_s].into_iter().all(small)
@@ -481,13 +489,17 @@ impl Player {
     }
 
     /// Down in the car's driver's seat, what the buttons do
-    pub fn controls(&self) -> Controls {
+    pub fn controls(&self, bike: bool) -> Controls {
         if self.inventory {
             return Controls::default();
         }
         let held = |buttons: u32| (self.held & buttons != 0) as i32 as f32;
+        // (the stick back is the brake too, without any gas)
+        let back = bike && self.held & BACKWARD != 0 && self.held & (CROSS | R2 | RUN) != 0;
+        let down = if back { 0.0 } else { held(DOWN) };
         Controls {
-            pedal: held(CROSS | UP | R2 | RUN) - held(SQUARE | DOWN),
+            pedal: held(CROSS | UP | R2 | RUN) - held(SQUARE).max(down),
+            wheelie: back || bike && self.held & AIM != 0,
             steer: held(RIGHT) - held(LEFT),
             handbrake: self.held & (R1 | JUMP) != 0,
             nitro: self.held & (CROSS | RUN) != 0,
@@ -562,6 +574,7 @@ wire!(Player {
     equipped,
     weapon,
     item,
+    glide,
     cock,
     aim,
     pitch,
@@ -1182,7 +1195,7 @@ impl Game {
         let m = &self.map;
         let speed = if held & (SQUARE | RUN) != 0 { FLY_FAST } else { FLY };
         // (while aiming, the button that fires does only that)
-        let up = if p.equipped && held & R2 != 0 { JUMP } else { CROSS | JUMP };
+        let up = if p.equipped && held & (R2 | AIM) != 0 { JUMP } else { CROSS | JUMP };
         let (x, z) = way.unwrap_or((0, 0));
         let rise = (held & up != 0) as i32 - (held & (DUCK | CIRCLE) != 0) as i32;
         let (x1, z1) =
@@ -1428,6 +1441,9 @@ impl Game {
 
         if p.inventory {
             p.spin = (p.spin + 16 * dt) & 4095;
+            // (quick at first, and then slower and slower)
+            let most = p.glide.abs();
+            p.glide -= p.glide.signum() * (most * dt / 9).max(4 * dt).min(most);
             if hit & (TRIANGLE | ITEMS | CIRCLE) != 0 {
                 p.inventory = false;
             } else if hit & CROSS != 0 {
@@ -1441,6 +1457,8 @@ impl Game {
             } else if hit & (LEFT | RIGHT) != 0 {
                 let step = if hit & RIGHT != 0 { 1 } else { ITEM_NAMES.len() - 1 };
                 p.item = (p.item + step) % ITEM_NAMES.len();
+                let way = if hit & RIGHT != 0 { 256 } else { -256 };
+                p.glide = (p.glide + way).clamp(-MOST_GLIDE, MOST_GLIDE);
             }
             p.frame = 0;
             p.sprint = false;
@@ -1458,7 +1476,7 @@ impl Game {
         if p.car.is_some() {
             if hit & ITEMS != 0 {
                 p.inventory = true;
-                p.spin = 3072;
+                (p.spin, p.glide) = (3072, 0);
             }
             if hit & (SELECT | INFO) != 0 && (index == 0 || self.online.is_some()) {
                 p.show_info = !p.show_info;
@@ -1475,7 +1493,7 @@ impl Game {
         let mut walk = (held & UP != 0) as i32 - (held & DOWN != 0) as i32;
 
         // Holding aim raises the pistol: no running, only careful steps
-        let wants = held & R2 != 0 || held & DUCK != 0 && !p.noclip;
+        let wants = held & (R2 | AIM) != 0 || held & DUCK != 0 && !p.noclip;
         let aiming = p.equipped && wants && p.cock >= COCK_TIME && p.jump.is_none();
         p.frame = 0; // standing
         let run = held & (SQUARE | RUN) != 0 && !aiming;
@@ -1799,7 +1817,7 @@ impl Game {
         let items = hit & ITEMS != 0 || hit & TRIANGLE != 0 && !self.at_car(&p);
         if items && !cocking && !p.falling && p.jump.is_none() {
             p.inventory = true;
-            p.spin = 3072;
+            (p.spin, p.glide) = (3072, 0);
         }
         if hit & (SELECT | INFO) != 0 && (index == 0 || self.online.is_some()) {
             p.show_info = !p.show_info; // first player only
@@ -2020,6 +2038,10 @@ impl Game {
         let entry = self.entry_place(index);
         let p = &self.players[index];
         let riding = entry.is_none() && self.car_of(p).is_some_and(|car| car.handling().two_wheels);
+        let bike = self.car_of(p).filter(|_| riding);
+        let turn = |angle: f32| (angle * 4096.0 / std::f32::consts::TAU) as i32;
+        let grips = bike.map_or([[0; 3]; 2], |car| car.grips(index));
+        let sway = bike.map_or(0, |car| turn(car.lean()));
         let death = (p.hearts <= 0).then(|| (p.dead_time, p.fall_dir));
         let jump = p.jump.filter(|_| p.hearts > 0).map(|j| (j.leap, j.progress(p.fall_speed)));
         let mut posed = pose::pose(
@@ -2033,6 +2055,8 @@ impl Game {
                 legs: if entry.is_some() || riding { 0 } else { p.legs },
                 sit: entry.map(|e| e.sit).or(riding.then_some(256)),
                 riding,
+                grips,
+                sway,
                 down: p.down.map(|d| d.lying()),
                 anim: p.anim,
                 jump,
@@ -3295,6 +3319,25 @@ mod tests {
         assert!(g.menu_item == 5 && !g.closing);
         press(&mut g, 0, CROSS);
         assert!(g.closing);
+    }
+
+    #[test]
+    fn the_ring_of_items_turns_smoothly() {
+        let mut g = playing();
+        press(&mut g, 0, ITEMS);
+        for (button, way) in [(RIGHT, 1), (LEFT, -1)] {
+            let item = g.players[0].item;
+            g.tick([button, 0]);
+            assert!(g.players[0].item != item && g.players[0].glide == 256 * way);
+            let mut last = 256;
+            for _ in 0..14 {
+                g.tick([0; 2]);
+                let now = g.players[0].glide * way;
+                assert!((0..=last).contains(&now) && last - now < 70, "{last} {now}");
+                last = now;
+            }
+            assert_eq!(last, 0);
+        }
     }
 
     #[test]
