@@ -198,6 +198,15 @@ impl Canvas<'_> {
         self.solid(x + w - 1, y, 1, h, c);
     }
 
+    /// One that what is behind shows through
+    fn frame_in(&mut self, x: i32, y: i32, w: i32, h: i32, grey: u8, alpha: u8) {
+        for [x, y, w, h] in
+            [[x, y, w, 1], [x, y + h - 1, w, 1], [x, y + 1, 1, h - 2], [x + w - 1, y + 1, 1, h - 2]]
+        {
+            self.rect(x, y, w, h, [grey; 3], alpha);
+        }
+    }
+
     fn text(&mut self, x: i32, y: i32, text: &str) {
         self.text_in(x, y, text, [255; 3]);
     }
@@ -258,10 +267,9 @@ impl Canvas<'_> {
         }
     }
 
-    /// "YOU WON" or "YOU LOST" in big letters, "alpha" from 0 to 255
-    fn title(&mut self, won: bool, mid: i32, alpha: u8) {
-        let text = if won { "YOU WON" } else { "YOU LOST" };
-        let colour = if won { [40, 225, 70] } else { [235, 30, 30] };
+    /// "YOU LOST" in big letters, "alpha" from 0 to 255
+    fn title(&mut self, mid: i32, alpha: u8) {
+        let (text, colour) = ("YOU LOST", [235, 30, 30]);
         let start = 160 - (text.len() as i32 * 6 - 1) * 5 / 2;
         // the shadow first, then the letters
         for (offset, colour) in [(3, [0, 0, 0]), (0, colour)] {
@@ -680,10 +688,10 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     let right = c.width - W;
     let middle = right / 2;
     let p = &game.players[index];
-    let alpha = game.title_alpha();
+    let alpha = p.title_alpha();
     if alpha > 0 {
         (c.left, c.top) = (middle, top);
-        c.title(p.hearts > 0, real_h / 3 + 2, alpha as u8);
+        c.title(real_h / 3 + 2, alpha as u8);
     }
     let heart_y = if !split {
         222
@@ -720,8 +728,9 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         let colour = if car.burning { [150, 215, 255] } else { [40, 120, 235] };
         c.solid(9, heart_y - 8, (car.tank * 57.0) as i32, 3, colour);
     }
-    // position in game units; Y is the height, upwards
-    let (x, y, z) = (p.px, -p.py, p.pz);
+    // position in game units, from where player 1 starts; Y is the height, upwards
+    let map = &game.data.map;
+    let (x, y, z) = (p.px - map.spawn_x, -p.py, p.pz - map.spawn_z);
     if split {
         c.left = right;
         if (index == 1 || names.pad) && game.may_cheat(index, index) {
@@ -918,12 +927,20 @@ pub fn draw(
     let c = &mut Canvas { pixels, width, height, left, top: (height - H) / 2 };
 
     match game.state {
-        _ if game.shown() == State::Skin => skin(c, game, &names),
+        _ if game.shown() == State::Skin => {
+            if game.over.is_some() {
+                // (the world is behind it, under the names)
+                c.rect(68, 172, 184, 64, [8, 12, 24], 130);
+            }
+            skin(c, game, &names);
+        }
         // over the world, which shows through
         State::Play if game.over.is_some() => {
             (c.left, c.top) = (0, 0);
-            c.rect(0, 0, width, height, [0; 3], 155);
+            c.rect(0, 0, width, height, [0; 3], 70);
             (c.left, c.top) = (left, (height - H) / 2);
+            c.rect(40, 36, 240, 184, [8, 12, 24], 110);
+            c.frame_in(40, 36, 240, 184, 150, 90);
             menu(c, game, console, &names);
         }
         State::Play if !is_split(game) => {

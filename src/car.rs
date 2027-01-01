@@ -864,8 +864,6 @@ impl Game {
 
         self.blast_enemies(middle, DEADLY, HARMFUL);
 
-        // Once somebody has won, nobody else dies
-        let over = self.round_time.is_some();
         for i in 0..2 {
             let inside = riders.contains(&Some(i));
             if !self.players[i].is_playing() || self.players[i].hearts <= 0 {
@@ -875,9 +873,6 @@ impl Game {
             let distance = in_metres(p.px, p.py, p.pz).distance(middle);
             if inside {
                 self.leave_car(i, true);
-            }
-            if over {
-                continue;
             }
             if inside || distance < DEADLY {
                 self.hurt(i, MAX_HEARTS, (from.0, from.2));
@@ -1218,7 +1213,7 @@ impl Game {
             let squeezed = self.car_on_top(&mut down, at, &mut y);
             let p = &mut self.players[index];
             (p.down, p.py) = (Some(down), y);
-            if squeezed && p.hearts > 0 && self.round_time.is_none() {
+            if squeezed && p.hearts > 0 {
                 let from = (p.px, p.pz);
                 self.hurt(index, 1, from);
             }
@@ -1233,7 +1228,7 @@ impl Game {
             let car = &self.cars[i];
             let Some((hit, ways)) = Self::touched(car, at) else { continue };
             let (from, height) = (in_units(car.pos), p.height);
-            if hit > KNOCKS_OVER && p.safe_time == 0 && self.round_time.is_none() {
+            if hit > KNOCKS_OVER && p.safe_time == 0 {
                 let (down, yaw) = Self::thrown(Self::throw(car, at, hit), p.yaw);
                 self.cars[i].vel *= 0.95;
                 self.knock_over(index, down, yaw);
@@ -1547,9 +1542,9 @@ mod tests {
         assert!(g.cars[0].wreck && g.blasts.len() == 1);
         assert!(g.players[0].hearts == 0 && g.players[0].car.is_none());
         assert_eq!(g.players[1].hearts, MAX_HEARTS, "far enough away");
-        assert!(g.round_time.is_some());
         hold(&mut g, 200, [0; 2]);
-        assert!(g.round_time.is_none() && g.cars.is_empty() && g.players[0].hearts == MAX_HEARTS);
+        // they are back, and the wreck is still there
+        assert!(g.cars.len() == 1 && g.players[0].hearts == MAX_HEARTS);
     }
 
     #[test]
@@ -1839,7 +1834,7 @@ mod tests {
                 g.cars[0].vel *= 0.8;
                 highest = highest.max(-g.players[1].py);
                 assert!(!g.poses[1].body.is_empty());
-                if g.round_time.is_some_and(|t| t > 200) {
+                if g.players[1].dead_time > 200 {
                     break;
                 }
             }

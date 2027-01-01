@@ -87,7 +87,7 @@ pub const MAX_HEARTS: i32 = 5;
 const TITLE_START: i32 = 30; // the body gets a moment before the title
 const TITLE_FADE: i32 = 45;
 const TITLE_STAY: i32 = 180; // 3 seconds, from when it starts to appear
-const ROUND_END: i32 = TITLE_START + TITLE_STAY + TITLE_FADE;
+const TITLE_END: i32 = TITLE_START + TITLE_STAY + TITLE_FADE;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
@@ -275,6 +275,8 @@ pub struct Player {
     pub fire_time: i32,
     look: i32, // 0 = usual camera, 256 = sighting along the pistol
     pub hearts: i32,
+    /// ticks since they died
+    pub dead_time: i32,
     fall_dir: i32,
     death_swing: i32,
     pub show_info: bool,
@@ -342,14 +344,33 @@ impl Player {
             && (0..=MAX_HEARTS).contains(&self.hearts)
             && (-1..=1).contains(&self.fall_dir)
             && (-MAX_LOOK..=MAX_LOOK).contains(&self.pitch)
-            && [self.cock, self.aim, self.fire_time, self.look, self.ease, self.safe_time, self.look_time]
-                .iter()
-                .all(|v| (0..1000).contains(v))
+            && [
+                self.cock,
+                self.aim,
+                self.fire_time,
+                self.look,
+                self.ease,
+                self.safe_time,
+                self.look_time,
+                self.dead_time,
+            ]
+            .iter()
+            .all(|v| (0..1000).contains(v))
             && self
                 .entry
                 .is_none_or(|e| (0..1000).contains(&e.time) && e.from.into_iter().all(small) && small(e.yaw))
             && self.down.is_none_or(|d| d.makes_sense())
             && self.jump.is_none_or(|j| (0..1000).contains(&j.time) && (1..1000).contains(&j.up))
+    }
+
+    /// How solid the "lost" title is, 0-255
+    pub fn title_alpha(&self) -> i32 {
+        if self.hearts > 0 {
+            return 0;
+        }
+        let fade_in = ramp(self.dead_time, TITLE_START, TITLE_START + TITLE_FADE);
+        let fade_out = ramp(self.dead_time, TITLE_START + TITLE_STAY, TITLE_END);
+        (fade_in - fade_out).clamp(0, 255)
     }
 
     /// Whether the crosshair is up
@@ -488,6 +509,7 @@ wire!(Player {
     fire_time,
     look,
     hearts,
+    dead_time,
     fall_dir,
     death_swing,
     show_info,
@@ -538,8 +560,6 @@ pub struct Game {
     pub gate: Gate,
     pub gate_time: i32,
     pub gate_slide: i32,
-    /// ticks since somebody died, None while all live
-    pub round_time: Option<i32>,
     pub poses: [Pose; 2],
     /// sounds started during the last tick
     /// and where
@@ -590,7 +610,6 @@ impl Game {
             gate: Gate::Closed,
             gate_time: 0,
             gate_slide: 0,
-            round_time: None,
             poses: Default::default(),
             sounds: Vec::new(),
             turned: [[0; 2]; 2],
@@ -634,7 +653,7 @@ impl Game {
         let mut out = Vec::new();
         self.players.put(&mut out);
         (self.gate, self.gate_time, self.gate_slide).put(&mut out);
-        (self.round_time, self.sv_cheats, self.host_cheats).put(&mut out);
+        (self.sv_cheats, self.host_cheats).put(&mut out);
         self.cars.put(&mut out);
         (self.blasts.clone(), self.next_car, self.previous).put(&mut out);
         // (only those that are not as they were built)
@@ -647,7 +666,7 @@ impl Game {
     /// Take over what "snapshot" gave there. False, and nothing changes, if it
     /// makes no sense
     pub fn restore(&mut self, mut from: &[u8]) -> bool {
-        type State = ([Player; 2], (Gate, i32, i32), (Option<i32>, bool, bool));
+        type State = ([Player; 2], (Gate, i32, i32), (bool, bool));
         let Some((players, gate, rules)) = State::get(&mut from) else { return false };
         let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
@@ -667,8 +686,8 @@ impl Game {
                 && enemies.len() <= MAX_ENEMIES
                 && enemies.iter().all(Enemy::makes_sense)
                 && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
-                && (0..=self.data.map.gate_slide).contains(&gate.2)
-                && rules.0.is_none_or(|t| (0..=ROUND_END).contains(&t));
+                && (0..=self.data.map.gate_slide).contains(&gate.2);
+
         if !sound || !from.is_empty() {
             return false;
         }
@@ -680,7 +699,7 @@ impl Game {
         }
         self.players = players;
         (self.gate, self.gate_time, self.gate_slide) = gate;
-        (self.round_time, self.sv_cheats, self.host_cheats) = rules;
+        (self.sv_cheats, self.host_cheats) = rules;
         self.cars = cars;
         (self.blasts, self.next_car, self.previous) = (blasts, next_car, previous);
         self.fences = fences;
@@ -708,7 +727,6 @@ impl Game {
         two.model = model % self.data.models.len();
         two.shirt = shirt % (self.data.wardrobe.shirts() + 1);
         self.spawn(1);
-        self.players[0].hearts = MAX_HEARTS;
     }
 
     /// Other clothes, or another character altogether
@@ -723,8 +741,6 @@ impl Game {
     pub fn part(&mut self) {
         self.unseat(1);
         self.players[1].active = false;
-        self.players[0].hearts = MAX_HEARTS;
-        self.round_time = None;
     }
 
     /// The server is over, or was not there
@@ -1060,6 +1076,7 @@ impl Game {
         p.look = 0;
         p.show_info = false;
         p.hearts = MAX_HEARTS;
+        p.dead_time = 0;
         self.poses[index] = Pose::default();
     }
 
@@ -1128,9 +1145,6 @@ impl Game {
     /// Shoot at what is under the crosshair, if nothing solid is in between
     fn shoot(&mut self, index: usize) {
         let p = self.players[index].clone();
-        if self.round_time.is_some() {
-            return;
-        }
         let (eye, way) = self.sight_line(&p);
         let chest = Vec3::new(p.px as f32, (p.py - 300) as f32, p.pz as f32);
         // Until the aim is moved up or down the pistol is level, which has to do
@@ -1220,9 +1234,7 @@ impl Game {
         let t = &mut self.players[index];
         t.fall_dir = if !room[0] && room[1] { -dir } else { dir };
         t.death_swing = swing;
-        self.round_time.get_or_insert(0);
-        self.players[0].inventory = false;
-        self.players[1].inventory = false;
+        t.inventory = false;
     }
 
     /// One player's controls, movement, pistol and camera
@@ -1256,7 +1268,7 @@ impl Game {
 
         // Somebody in a car goes where it goes: see car.rs
         if p.car.is_some() {
-            if hit & ITEMS != 0 && self.round_time.is_none() {
+            if hit & ITEMS != 0 {
                 p.inventory = true;
                 p.spin = 3072;
             }
@@ -1584,7 +1596,7 @@ impl Game {
 
         // (next to a car Triangle is for its doors)
         let items = hit & ITEMS != 0 || hit & TRIANGLE != 0 && !self.at_car(&p);
-        if items && !cocking && !p.falling && p.jump.is_none() && self.round_time.is_none() {
+        if items && !cocking && !p.falling && p.jump.is_none() {
             p.inventory = true;
             p.spin = 3072;
         }
@@ -1804,7 +1816,7 @@ impl Game {
         self.feel_slope(index);
         let entry = self.entry_place(index);
         let p = &self.players[index];
-        let death = (p.hearts <= 0).then(|| (self.round_time.unwrap_or(0), p.fall_dir));
+        let death = (p.hearts <= 0).then(|| (p.dead_time, p.fall_dir));
         let jump = p.jump.filter(|_| p.hearts > 0).map(|j| (j.leap, j.progress(p.fall_speed)));
         let mut posed = pose::pose(
             &self.data,
@@ -1848,23 +1860,10 @@ impl Game {
         self.players[index].entry.map_or(0, |e| e.time / 3 % (NUM_FRAMES - 1))
     }
 
-    /// How solid the "won" or "lost" title is, 0-255
-    pub fn title_alpha(&self) -> i32 {
-        match self.round_time {
-            Some(t) if t >= TITLE_START => {
-                let fade_in = ramp(t, TITLE_START, TITLE_START + TITLE_FADE);
-                let fade_out = ramp(t, TITLE_START + TITLE_STAY, ROUND_END);
-                (fade_in - fade_out).min(255)
-            }
-            _ => 0,
-        }
-    }
-
     fn reset_world(&mut self) {
         self.gate = Gate::Closed;
         self.gate_slide = 0;
         self.gate_time = 0;
-        self.round_time = None;
         self.cars.clear();
         self.blasts.clear();
         self.enemies.clear();
@@ -2149,21 +2148,19 @@ impl Game {
                 two.hit = 0;
                 two.held = 0;
                 self.spawn(1);
-                self.players[0].hearts = MAX_HEARTS;
             }
         }
 
-        // Once the title has gone, everything starts over
-        if let Some(t) = self.round_time {
-            if t + dt >= ROUND_END {
-                self.reset_world();
-                for i in 0..2 {
-                    let show = self.players[i].show_info;
+        // Once the title has gone, whoever died starts again, and the world goes on
+        for i in 0..2 {
+            let p = &mut self.players[i];
+            if p.is_playing() && p.hearts <= 0 {
+                p.dead_time += dt;
+                if p.dead_time >= TITLE_END {
+                    let show = p.show_info;
                     self.spawn(i);
                     self.players[i].show_info = show;
                 }
-            } else {
-                self.round_time = Some(t + dt);
             }
         }
 
@@ -2282,7 +2279,7 @@ impl Game {
     /// What is wrong with a state that is refused
     pub fn nonsense(&self) -> String {
         let p = self.players.iter().find(|p| !p.makes_sense(5, 12));
-        let gate = (self.gate as i32, self.gate_time, self.gate_slide, self.round_time);
+        let gate = (self.gate as i32, self.gate_time, self.gate_slide);
         let p = p.map(|p| {
             format!(
                 "{:?}",
@@ -2651,8 +2648,12 @@ mod tests {
     }
 
     #[test]
-    fn five_hits_end_the_round_and_it_restarts() {
+    fn five_hits_kill_and_only_the_dead_start_again() {
         let mut g = playing();
+        // (things that stay as they are)
+        g.gate = Gate::Open;
+        let data = g.data.clone();
+        crate::fence::blow_down(&mut g.fences, &data.map.fences, data.map.fences[3].base, 1.0);
         press(&mut g, 1, START);
         press(&mut g, 1, CROSS);
         press(&mut g, 1, CROSS);
@@ -2669,13 +2670,17 @@ mod tests {
             assert_eq!(g.players[1].hearts, MAX_HEARTS - shot);
             hold(&mut g, 14, [R2, 0]);
         }
-        assert!(g.round_time.is_some());
+        g.players[0].hearts = 2;
+        let fell = (g.players[1].px, g.players[1].pz);
         hold(&mut g, 40, [0, 0]);
-        assert!(g.title_alpha() > 0);
+        assert!(g.players[1].title_alpha() > 0 && g.players[0].title_alpha() == 0);
+        g.players[1].move_to(fell.0 + 300, fell.1, g.players[1].height);
+        let (x, z) = (g.players[0].px, g.players[0].pz);
         hold(&mut g, 120, [0, 0]);
-        assert!(g.round_time.is_none());
-        assert_eq!(g.players[1].hearts, MAX_HEARTS);
-        assert!(!g.players[0].equipped);
+        let [one, two] = &g.players;
+        assert!(two.hearts == MAX_HEARTS && (two.px, two.pz) == fell && two.title_alpha() == 0);
+        assert!(one.equipped && one.hearts == 2 && (one.px, one.pz) == (x, z));
+        assert!(g.fences[3] != Fence::default());
     }
 
     #[test]

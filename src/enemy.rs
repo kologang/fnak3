@@ -483,9 +483,8 @@ impl Game {
     /// Look and listen
     fn notice(&mut self, e: &mut Enemy, noises: &[V3], dt: i32) {
         e.alert = (e.alert - dt).max(0);
-        let over = self.round_time.is_some();
         let mut nearest: Option<(f32, V3)> = None;
-        for p in self.players.iter().filter(|p| p.is_playing() && p.hearts > 0 && !over) {
+        for p in self.players.iter().filter(|p| p.is_playing() && p.hearts > 0) {
             let at = [p.px, p.py, p.pz];
             let chest = vector([p.px, p.py - 290, p.pz]);
             let away = e.eyes().distance(chest);
@@ -513,7 +512,7 @@ impl Game {
         }
         let heard = noises.iter().copied().filter(|n| vector(*n).distance(e.eyes()) < HEARING);
         let loudest = heard.min_by_key(|n| vector(*n).distance(e.eyes()) as i32);
-        if let Some(noise) = loudest.filter(|_| !over && e.mode != Mode::Chase) {
+        if let Some(noise) = loudest.filter(|_| e.mode != Mode::Chase) {
             // (roughly where it was)
             let near = [noise[0] + self.roll(400) - 200, noise[1] + 300, noise[2] + self.roll(400) - 200];
             (e.mode, e.goal, e.rethink, e.alert) = (Mode::Chase, near, 0, 600);
@@ -682,9 +681,6 @@ impl Game {
     fn enemy_shoots(&mut self, e: &mut Enemy, far: f32) {
         e.fire_time = 0;
         self.sounds.push((Sound::Shot, [e.x(), e.y - 300, e.z()]));
-        if self.round_time.is_some() {
-            return;
-        }
         // Whoever stands closest to where it points
         let target = (0..2)
             .filter(|&i| self.players[i].is_playing() && self.players[i].hearts > 0)
@@ -833,9 +829,12 @@ mod tests {
         println!("{shots} shots in {} s", ticks / 30);
         // it takes them a while, but not for ever
         assert!((120..1500).contains(&ticks) && shots > 8, "{ticks}");
-        assert!(g.round_time.is_some());
-        hold(&mut g, 300, 0);
-        assert!(g.enemies.is_empty() && g.players[0].hearts == MAX_HEARTS);
+        g.players[0].move_to(g.data.map.spawn_x + 90, g.data.map.spawn_z, 0);
+        hold(&mut g, 135, 0);
+        // one is back at the start, and the enemy is still about
+        let p = &g.players[0];
+        assert!(g.enemies.len() == 1 && p.hearts > 0 && p.dead_time == 0);
+        assert!((p.px, p.pz) == (g.data.map.spawn_x, g.data.map.spawn_z));
     }
 
     #[test]
@@ -850,7 +849,6 @@ mod tests {
             ticks += 1;
         }
         assert!(g.enemies[0].dead.is_some() && ticks > 40, "{ticks}");
-        assert!(g.round_time.is_none(), "the game goes on");
         hold(&mut g, 60, 0);
         assert_eq!(g.enemies[0].look().angle.abs(), 1024);
         hold(&mut g, REMAINS as usize / 2, 0);
@@ -940,7 +938,6 @@ mod tests {
         g.blast_enemies(at + Vec3::X * 7.0, 5.0, 9.0);
         assert!(g.enemies[0].hearts == HEARTS - 1 && g.enemies[0].down.is_some());
         g.players[0].hearts = 0; // (so that it has nobody to shoot at)
-        g.round_time = Some(0);
         hold(&mut g, 90, 0);
         assert!(g.enemies[0].is_up(), "{:?}", g.enemies[0].down);
         let at = g.enemies[0].metres();

@@ -114,7 +114,7 @@ can reach the port can take the free place.
 Enemies patrol, and come for whoever they see or hear shooting: round corners, and
 through the gate, which they open. They shoot in bursts, and miss more from afar
 and when one runs. Three hits kill one, and so do cars and explosions. There can be
-eight at a time, and a new round clears them away.
+eight at a time.
 
 ## Cars
 
@@ -147,9 +147,11 @@ hurts those within 9, and sets off other cars close by. A car knocks over
 whoever it hits: that costs one to three hearts, and from 13 metres a second on it
 kills. They get up again by themselves, unless a car stands on them, which takes a
 heart every two seconds. The wire mesh fence holds a car that only rolls against
-it, and gives way panel by panel to a faster one; a new round puts it back up.
-The gate opens by itself for a car. There can be six at a time,
-and a new round clears them away.
+it, and gives way panel by panel to a faster one.
+The gate opens by itself for a car. There can be six at a time.
+
+Whoever dies starts again at the beginning after a few seconds, and everything else
+in the world stays as it is.
 
 ## Settings
 
@@ -185,7 +187,7 @@ All of that, the gamepads' players and the address last joined are saved in
 - `src/load/`: builds the map, characters and pistol from the models
 - `assets/models`, `assets/sounds`: the game's files, read when it starts
 
-`cargo test` checks the gates, hits, round restart, cars, cheats, sounds and
+`cargo test` checks the gates, hits, respawning, cars, cheats, sounds and
 playing over a network.
 
 ## Changing the models

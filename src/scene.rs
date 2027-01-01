@@ -523,10 +523,11 @@ fn shows(game: &Game, view: usize) -> Shows {
     let p = &game.players[game.viewer(view)];
     match game.state {
         _ if game.shown() == State::Skin => {
-            if view == 0 {
-                Shows::Skin
-            } else {
-                Shows::Nothing
+            // (over the world it is the second view's, drawn on top of the first)
+            match (view, game.over.is_some()) {
+                (0, false) | (1, true) => Shows::Skin,
+                (0, true) => Shows::World,
+                _ => Shows::Nothing,
             }
         }
         State::Play if view == 0 || is_split(game) => {
@@ -564,7 +565,7 @@ pub fn update_views(
     for (view, mut camera, mut projection, mut transform, mut fog, mut layers) in &mut cameras {
         let i = view.0;
         let shows = shows(game, i);
-        camera.is_active = i == 0 || split;
+        camera.is_active = i == 0 || split || shows == Shows::Skin;
         // the top half is drawn first, and clears the whole picture
         camera.order = i as isize - 2;
         camera.viewport = Some(Viewport {
@@ -589,7 +590,12 @@ pub fn update_views(
         let me = game.viewer(i);
         *layers = if shows == Shows::World {
             let seen = if game.players[me].in_first() { OWN + me } else { OUTSIDE + me };
-            RenderLayers::from_layers(&[WORLD, OUTSIDE + (me ^ 1), seen])
+            if game.shown() == State::Skin {
+                // (they stand in front of themselves)
+                RenderLayers::from_layers(&[WORLD, OUTSIDE + (me ^ 1)])
+            } else {
+                RenderLayers::from_layers(&[WORLD, OUTSIDE + (me ^ 1), seen])
+            }
         } else {
             RenderLayers::layer(1 + i)
         };
