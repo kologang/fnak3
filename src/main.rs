@@ -1,5 +1,6 @@
 //! fnak3: the PS1 game, ported to Bevy and drawn with bevy_psx.
 
+mod console;
 mod data;
 mod game;
 mod hud;
@@ -20,6 +21,7 @@ use bevy::{
 };
 use bevy_psx::prelude::*;
 
+use crate::console::Console;
 use crate::game::*;
 
 /// Seconds per tick: the PS1 version ran at 30 frames a second
@@ -82,11 +84,13 @@ fn main() {
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(Running(new_game()))
         .init_resource::<Clock>()
+        .init_resource::<Console>()
         .add_systems(Startup, (scene::setup, setup_overlay_and_sounds))
         .add_systems(PreUpdate, fit_resolution)
         .add_systems(
             Update,
             (
+                console::update,
                 run_game,
                 (scene::update_views, scene::update_world, scene::update_stage, draw_overlay),
                 fullscreen,
@@ -132,7 +136,7 @@ fn setup_overlay_and_sounds(
     });
 }
 
-fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> (u16, u16) {
+fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>, console: &Console) -> (u16, u16) {
     use KeyCode::*;
     let map: &[(&[KeyCode], u16)] = &[
         (&[ArrowUp, KeyW], UP),
@@ -152,12 +156,16 @@ fn keyboard(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> (u
     let mut held = 0;
     let mut tapped = 0;
     for (codes, button) in map {
-        if keys.any_pressed(codes.iter().copied()) {
+        let codes = || codes.iter().copied().filter(|&code| !console.took(code));
+        if keys.any_pressed(codes()) {
             held |= button;
         }
-        if keys.any_just_pressed(codes.iter().copied()) {
+        if keys.any_just_pressed(codes()) {
             tapped |= button;
         }
+    }
+    if console.open {
+        return (held, tapped);
     }
     // and the mouse: right to aim, left to fire
     if mouse.pressed(MouseButton::Right) {
@@ -206,6 +214,7 @@ fn run_game(
     mouse: Res<ButtonInput<MouseButton>>,
     pads: Query<(Entity, &Gamepad)>,
     sounds: Res<Sounds>,
+    console: Res<Console>,
     mut clock: ResMut<Clock>,
     mut game: ResMut<Running>,
 ) {
@@ -213,7 +222,7 @@ fn run_game(
     let mut pads: Vec<_> = pads.iter().collect();
     pads.sort_by_key(|p| p.0);
     let mut held = [0u16; 2];
-    let (keys_held, keys_tapped) = keyboard(&keys, &mouse);
+    let (keys_held, keys_tapped) = keyboard(&keys, &mouse, &console);
     held[0] = keys_held;
     clock.tapped[0] |= keys_tapped;
     for (i, (_, pad)) in pads.iter().take(2).enumerate() {
@@ -293,6 +302,7 @@ fn fit_resolution(
 
 fn draw_overlay(
     game: Res<Running>,
+    console: Res<Console>,
     render: Res<PsxRenderSettings>,
     clock: Res<Clock>,
     pads: Query<&Gamepad>,
@@ -311,7 +321,7 @@ fn draw_overlay(
         if let Some(pixels) = image.data.as_mut() {
             // before anything is pressed, go by whether a gamepad is there
             let pad = clock.pad_last.unwrap_or(!pads.is_empty());
-            hud::draw(pixels, size, &game.0, clock.fps, pad);
+            hud::draw(pixels, size, &game.0, &console, clock.fps, pad);
         }
     }
     // Fill the window the way bevy_psx fits the picture underneath

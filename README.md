@@ -33,6 +33,7 @@ Ubuntu, Bevy needs these to build:
 | Back, close items   | Circle / B   | Esc or Backspace       |
 | Join or leave (P2)  | Start        | -                      |
 | Full screen or not  | -            | F11                    |
+| Console             | -            | F12 or ` (backtick)    |
 
 Near the closed gate there is no jumping: Cross opens it instead.
 
@@ -42,6 +43,28 @@ two gamepads. The game starts in full screen. The keyboard always controls playe
 The button names on screen follow what player 1 pressed last: keyboard or
 mouse, or gamepad.
 
+## Console
+
+F12 or the backtick key slides a Yakuake style console down from the top, and back
+up (so does Esc). Only player 1 has it, as the keyboard is theirs; the game goes
+on underneath. The up and down arrows go through earlier commands.
+
+| Command          | What it does                                                |
+|------------------|-------------------------------------------------------------|
+| `sv_cheats 1`    | Lets everybody cheat (`0`: no longer)                       |
+| `host_cheats 1`  | Lets only the host, player 1, cheat (`0`: no longer)        |
+| `noclip`         | Fly through everything, or stop. Needs one of the above     |
+| `noclip p2`      | The same for player 2. Only the host can do it for others   |
+
+Without a number, the first two say what they are set to. Player 2 has no console,
+so under `sv_cheats 1` their Select button is `noclip`, for themselves only.
+
+Flying: Cross / Space goes up, R2 / Ctrl down, and Square / Shift is faster.
+Stopping inside a wall puts one back at the last place with room to stand. Turning
+both cheats off stops everybody's noclip.
+
+## Settings
+
 The background colour chosen in the options is saved in
 `~/.config/fnak3/settings.txt`.
 
@@ -50,12 +73,13 @@ The background colour chosen in the options is saved in
 - `src/game.rs`: rules, movement, collision, gate, shooting, rounds (no Bevy)
 - `src/pose.rs`: arm, pistol and death poses
 - `src/scene.rs`: cameras, meshes, materials, fog
-- `src/hud.rs`: text, hearts, menus
+- `src/hud.rs`: text, hearts, menus, the console's looks
+- `src/console.rs`: the console's typing, sliding and commands
 - `src/main.rs`: app, input, sound
 - `src/load/`: builds the map, characters and pistol from the models
 - `assets/models`, `assets/sounds`: the game's files, read when it starts
 
-`cargo test` checks the gates, hits, round restart and sounds.
+`cargo test` checks the gates, hits, round restart, cheats and sounds.
 
 ## Changing the models
 

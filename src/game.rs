@@ -44,6 +44,9 @@ const JUMP_SPEED: i32 = 220;
 const WALK_LEAP: (i32, i32) = (185, 13); // up, forwards
 const RUN_LEAP: (i32, i32) = (200, 22);
 const TALL: i32 = 400; // the characters
+const FLY: i32 = 20; // noclip's speed, along the floor and up and down
+const FLY_FAST: i32 = 40;
+const FLY_MARGIN: i32 = 4000; // how far outside the map it can go
 const GATE_MOVE: i32 = 90; // ticks to slide open or shut (1.5 s)
 const GATE_WAIT: i32 = 3; // seconds it stays open
 
@@ -140,6 +143,10 @@ pub struct Player {
     pub frame: i32,
     pub sprint: bool,
     falling: bool,
+    /// flying through everything (see console.rs for who may)
+    pub noclip: bool,
+    /// while flying: the last place with room to stand, as x, z and floor
+    safe: (i32, i32, i32),
     cam_yaw: i32,
     cam_h: i32,
     cam_dist: i32,
@@ -174,6 +181,10 @@ pub struct Game {
     pub poses: [Pose; 2],
     /// sounds started during the last tick
     pub sounds: Vec<Sound>,
+    /// "sv_cheats 1": everybody can cheat, for themselves
+    pub sv_cheats: bool,
+    /// "host_cheats 1": only the host (player 1) can
+    pub host_cheats: bool,
     previous: [u16; 2],
 }
 
@@ -191,6 +202,8 @@ impl Game {
             round_time: None,
             poses: Default::default(),
             sounds: Vec::new(),
+            sv_cheats: false,
+            host_cheats: false,
             previous: [0; 2],
         }
     }
@@ -253,7 +266,7 @@ impl Game {
     /// Whether the action button opens the gate, which the screen then says, rather
     /// than jumping
     pub fn can_open_gate(&self, p: &Player) -> bool {
-        self.gate == Gate::Closed && self.near_gate(p.px, p.pz)
+        self.gate == Gate::Closed && !p.noclip && self.near_gate(p.px, p.pz)
     }
 
     fn can_step(&self, x: i32, z: i32, height: i32) -> bool {
@@ -281,6 +294,86 @@ impl Game {
             dist += 60;
         }
         dist.min(CAM_DIST).max(240)
+    }
+
+    /* Cheats */
+
+    /// Whether player "who" may use cheats on player "target". The host is player 1
+    pub fn may_cheat(&self, who: usize, target: usize) -> bool {
+        if who == 0 {
+            self.sv_cheats || self.host_cheats
+        } else {
+            self.sv_cheats && target == who
+        }
+    }
+
+    /// Switch the cheats on or off. Once nobody can cheat, nobody flies either
+    pub fn set_cheats(&mut self, sv: bool, host: bool) {
+        (self.sv_cheats, self.host_cheats) = (sv, host);
+        if !sv && !host {
+            for i in 0..2 {
+                self.set_noclip(i, false);
+            }
+        }
+    }
+
+    pub fn set_noclip(&mut self, index: usize, on: bool) {
+        let mut p = self.players[index].clone();
+        if p.noclip == on {
+            return;
+        }
+        p.noclip = on;
+        p.fall_speed = 0;
+        p.ease = 3;
+        let height_unit = self.data.map.height_unit;
+        if on {
+            p.jump = None;
+            p.falling = false;
+            p.safe = (p.px, p.pz, p.height);
+        } else {
+            // Drop from here, unless this is inside something: then go back to
+            // the last place that was not (or, if the gate has shut on it, the start)
+            let here = self.floor_below(p.px, p.pz, (-p.py).div_euclid(height_unit));
+            if here != BLOCKED {
+                p.height = here;
+            } else {
+                let (x, z, height) = p.safe;
+                if self.can_step(x, z, height) {
+                    (p.px, p.pz, p.height) = (x, z, height);
+                } else {
+                    (p.px, p.pz) = (self.data.map.spawn_x, self.data.map.spawn_z);
+                    p.height = self.floor_from(p.px, p.pz, 0);
+                }
+                p.fx = p.px * 4096;
+                p.fz = p.pz * 4096;
+                p.py = -p.height * height_unit;
+                p.cam_h = p.py;
+            }
+            p.cam_level = p.height;
+        }
+        self.players[index] = p;
+    }
+
+    /// Noclip's movement: through everything, up with the jump button and down
+    /// with the aim button
+    fn fly(&self, p: &mut Player, held: u16, walk: i32, dt: i32) {
+        let m = &self.data.map;
+        let speed = if held & SQUARE != 0 { FLY_FAST } else { FLY };
+        let rise = (held & (CROSS | JUMP) != 0) as i32 - (held & R2 != 0) as i32;
+        let (x1, z1) =
+            (m.grid_x0 + m.grid_w * m.grid_cell_mm / 16, m.grid_z0 + m.grid_h * m.grid_cell_mm / 16);
+        p.fx = (p.fx - isin(p.yaw) * walk * speed * dt)
+            .clamp((m.grid_x0 - FLY_MARGIN) * 4096, (x1 + FLY_MARGIN) * 4096);
+        p.fz = (p.fz - icos(p.yaw) * walk * speed * dt)
+            .clamp((m.grid_z0 - FLY_MARGIN) * 4096, (z1 + FLY_MARGIN) * 4096);
+        p.px = p.fx >> 12;
+        p.pz = p.fz >> 12;
+        p.py = (p.py - rise * speed * dt).clamp(-127 * m.height_unit - FLY_MARGIN, FLY_MARGIN);
+        let floor = self.floor_below(p.px, p.pz, (-p.py).div_euclid(m.height_unit));
+        if floor != BLOCKED {
+            p.height = floor;
+            p.safe = (p.px, p.pz, floor);
+        }
     }
 
     /* Players */
@@ -314,6 +407,7 @@ impl Game {
         p.frame = 0;
         p.sprint = false;
         p.falling = false;
+        p.noclip = false;
         p.inventory = false;
         p.equipped = false;
         p.swing = 0;
@@ -385,6 +479,10 @@ impl Game {
             return;
         }
 
+        // (the dead do not fly)
+        self.set_noclip(other, false);
+        let target = self.players[other].clone();
+
         // Shot from behind: fall on the face, otherwise on the back, unless
         // there is a wall that way and room the other way
         let (fx, fz) = (-isin(target.yaw), -icos(target.yaw));
@@ -448,7 +546,7 @@ impl Game {
         let mut walk = (held & UP != 0) as i32 - (held & DOWN != 0) as i32;
 
         // Holding aim raises the pistol: no running, only careful steps
-        let aiming = p.equipped && held & R2 != 0 && p.cock >= COCK_TIME && p.jump.is_none();
+        let aiming = p.equipped && held & R2 != 0 && p.cock >= COCK_TIME && p.jump.is_none() && !p.noclip;
         p.frame = 0; // standing
         p.sprint = walk > 0 && held & SQUARE != 0 && !aiming;
 
@@ -467,6 +565,7 @@ impl Game {
             && p.fall_speed == 0
             && !cocking
             && !aiming
+            && !p.noclip
             && !self.can_open_gate(&p)
         {
             let (up, speed) = match (walk > 0, p.sprint) {
@@ -493,7 +592,11 @@ impl Game {
             p.sprint = false;
         }
 
-        if (walk != 0 || turn != 0) && !p.falling {
+        if p.noclip {
+            p.sprint = false;
+            p.anim = 0;
+            self.fly(&mut p, if cocking { 0 } else { held }, walk, dt);
+        } else if (walk != 0 || turn != 0) && !p.falling {
             let speed = if p.sprint { 20 } else { walk * if aiming { 6 } else { 10 } };
             let nx = p.fx - isin(p.yaw) * speed * dt;
             let nz = p.fz - icos(p.yaw) * speed * dt;
@@ -568,7 +671,9 @@ impl Game {
         // Small steps are taken at once, bigger drops fall with gravity
         let height_unit = self.data.map.height_unit;
         let ground_y = -p.height * height_unit;
-        if let Some(jump) = p.jump.as_mut().filter(|j| j.stage == JumpStage::Air) {
+        if p.noclip {
+            // (nothing pulls it down)
+        } else if let Some(jump) = p.jump.as_mut().filter(|j| j.stage == JumpStage::Air) {
             for _ in 0..dt {
                 p.fall_speed += 10;
                 p.py += p.fall_speed >> 4;
@@ -623,13 +728,22 @@ impl Game {
         let level = -p.cam_level * height_unit;
         // (and only half as high as a jump)
         let follow = if p.jump.is_some() { (level + p.py) / 2 } else { p.py };
-        p.cam_h += (level.min(follow) - p.cam_h) / 4;
+        p.cam_h += (if p.noclip { p.py } else { level.min(follow) } - p.cam_h) / 4;
         let room_floor = p.cam_level.max(p.height);
-        let room = self.camera_room(p.px, p.pz, room_floor, p.cam_yaw);
+        let noclip = p.noclip; // (the camera goes through walls too)
+        let room_at = |p: &Player, height: i32, yaw: i32| {
+            if noclip {
+                CAM_DIST
+            } else {
+                self.camera_room(p.px, p.pz, height, yaw)
+            }
+        };
+        let room = room_at(&p, room_floor, p.cam_yaw);
         p.cam_dist += (room - p.cam_dist) / if room < p.cam_dist { 2 } else { 8 };
 
         // Holding aim brings the camera in behind the pistol
-        let sighting = p.equipped && held & R2 != 0 && !cocking && !p.falling && p.jump.is_none();
+        let sighting =
+            p.equipped && held & R2 != 0 && !cocking && !p.falling && p.jump.is_none() && !p.noclip;
         if sighting {
             p.look = (p.look + 28 * dt).min(256);
         } else {
@@ -653,7 +767,7 @@ impl Game {
         let mut orbit = (p.cam_yaw + p.swing) & 4095;
         let mut dist = p.cam_dist;
         if p.swing != 0 {
-            let room = self.camera_room(p.px, p.pz, p.height, orbit);
+            let room = room_at(&p, p.height, orbit);
             let near = p.cam_dist - ((p.cam_dist - 480) * p.swing.abs()) / 1450;
             dist = room.min(near);
         }
@@ -690,8 +804,11 @@ impl Game {
 
         // The camera has its own floor, found the same way as the player's
         let under = self.floor_from(p.cam_x, p.cam_z, p.cam_level);
-        p.cam_level =
-            if under == BLOCKED || under < p.height || under - p.height > 40 { p.height } else { under };
+        p.cam_level = if p.noclip || under == BLOCKED || under < p.height || under - p.height > 40 {
+            p.height
+        } else {
+            under
+        };
         p.view = (2048 - orbit) & 4095;
 
         if hit & TRIANGLE != 0 && !cocking && !p.falling && p.jump.is_none() && self.round_time.is_none() {
@@ -994,6 +1111,12 @@ impl Game {
         let split = self.players[1].active;
         let quit = hit & BACK != 0;
 
+        // The second player has no console: Select is their "noclip"
+        let two = &self.players[1];
+        if two.is_playing() && two.hit & SELECT != 0 && two.hearts > 0 && self.may_cheat(1, 1) {
+            self.set_noclip(1, !self.players[1].noclip);
+        }
+
         // Alone, the world is paused while the inventory is open
         if split || !self.players[0].inventory {
             self.update_player(0, dt);
@@ -1275,5 +1398,52 @@ mod tests {
         g.tick([R2 | CROSS, 0]);
         assert_eq!(g.sounds, vec![Sound::Shot]);
         assert_eq!(g.players[1].hearts, MAX_HEARTS);
+    }
+
+    #[test]
+    fn noclip_goes_through_the_gate_and_lands() {
+        let mut g = playing();
+        g.set_noclip(0, true);
+        hold(&mut g, 30, [UP | SQUARE | JUMP, 0]);
+        let p = &g.players[0];
+        assert!(p.px < g.data.map.gate_x0 && p.py < -1000 && p.jump.is_none());
+        // far outside the map, it cannot drop where it is
+        hold(&mut g, 2000, [UP | SQUARE | R2, 0]);
+        assert!(g.column_at(g.players[0].px, g.players[0].pz).is_none());
+        g.set_noclip(0, false);
+        hold(&mut g, 100, [0, 0]);
+        let p = &g.players[0];
+        assert!(g.can_step(p.px, p.pz, p.height));
+        assert_eq!(p.py, -p.height * g.data.map.height_unit);
+    }
+
+    #[test]
+    fn noclip_ends_with_a_fall() {
+        let mut g = playing();
+        g.set_noclip(0, true);
+        hold(&mut g, 10, [JUMP, 0]);
+        hold(&mut g, 10, [0, 0]);
+        assert_eq!(g.players[0].py, -10 * FLY * DT);
+        g.set_noclip(0, false);
+        g.tick([0, 0]);
+        assert!(g.players[0].py < 0);
+        hold(&mut g, 60, [0, 0]);
+        assert_eq!(g.players[0].py, 0);
+    }
+
+    #[test]
+    fn player_2_flies_with_select_only_under_sv_cheats() {
+        let mut g = playing();
+        press(&mut g, 1, START);
+        press(&mut g, 1, CROSS);
+        press(&mut g, 1, SELECT);
+        g.set_cheats(false, true);
+        press(&mut g, 1, SELECT);
+        assert!(!g.players[1].noclip);
+        g.set_cheats(true, false);
+        press(&mut g, 1, SELECT);
+        assert!(g.players[1].noclip && !g.players[0].noclip);
+        g.set_cheats(false, false);
+        assert!(!g.players[1].noclip);
     }
 }

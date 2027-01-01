@@ -5,6 +5,7 @@
 
 use bevy::prelude::*;
 
+use crate::console::{Console, Ink, PROMPT};
 use crate::game::{Game, State, MAX_HEARTS};
 use crate::scene::is_split;
 
@@ -56,6 +57,10 @@ impl Canvas<'_> {
     }
 
     fn text(&mut self, x: i32, y: i32, text: &str) {
+        self.text_in(x, y, text, [255; 3]);
+    }
+
+    fn text_in(&mut self, x: i32, y: i32, text: &str, colour: [u8; 3]) {
         for (i, letter) in text.chars().enumerate() {
             let rows = glyph(letter);
             // the tails of these hang below the line
@@ -63,7 +68,7 @@ impl Canvas<'_> {
             for (row, bits) in rows.iter().enumerate() {
                 for col in 0..5 {
                     if bits & (16 >> col) != 0 {
-                        self.solid(x + i as i32 * 8 + col + 1, y + drop + row as i32, 1, 1, [255; 3]);
+                        self.solid(x + i as i32 * 8 + col + 1, y + drop + row as i32, 1, 1, colour);
                     }
                 }
             }
@@ -108,6 +113,11 @@ impl Canvas<'_> {
             }
         }
     }
+}
+
+/// Whether there is a picture for it
+pub fn can_draw(c: char) -> bool {
+    c == ' ' || glyph(c) != [0; 7]
 }
 
 fn glyph(c: char) -> [u8; 7] {
@@ -183,6 +193,21 @@ fn glyph(c: char) -> [u8; 7] {
         '+' => [0, 4, 4, 31, 4, 4, 0],
         '<' => [2, 4, 8, 16, 8, 4, 2],
         '>' => [8, 4, 2, 1, 2, 4, 8],
+        '_' => [0, 0, 0, 0, 0, 0, 31],
+        '"' => [10, 10, 10, 0, 0, 0, 0],
+        '\'' => [4, 4, 4, 0, 0, 0, 0],
+        '(' => [2, 4, 8, 8, 8, 4, 2],
+        ')' => [8, 4, 2, 2, 2, 4, 8],
+        '[' => [14, 8, 8, 8, 8, 8, 14],
+        ']' => [14, 2, 2, 2, 2, 2, 14],
+        '?' => [14, 17, 1, 2, 4, 0, 4],
+        '=' => [0, 0, 31, 0, 31, 0, 0],
+        '*' => [0, 4, 21, 14, 21, 4, 0],
+        ';' => [0, 4, 4, 0, 4, 4, 8],
+        '#' => [10, 10, 31, 10, 31, 10, 10],
+        '$' => [4, 15, 20, 14, 5, 30, 4],
+        '@' => [14, 17, 23, 21, 23, 16, 14],
+        '~' => [0, 0, 8, 21, 2, 0, 0],
         _ => [0; 7],
     }
 }
@@ -321,6 +346,17 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     // position in game units; Y is the height, upwards
     let (x, y, z) = (p.px, -p.py, p.pz);
     if split {
+        c.left = right;
+        if index == 1 && game.may_cheat(1, 1) {
+            c.text(200, 76, "SELECT: NOCLIP");
+        }
+        if p.noclip {
+            if index == 1 || names.pad {
+                c.text(208, 88, "X:UP  R2:DOWN");
+            } else {
+                c.text(168, 88, "SPACE:UP CTRL:DOWN");
+            }
+        }
         if at_gate {
             c.left = middle;
             c.text(
@@ -343,15 +379,23 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     // Button legend, bottom right
     c.left = right;
     if names.pad {
-        c.text(176, 200, "X:JUMP TRI:ITEMS");
-        if p.equipped {
+        if p.noclip {
+            c.text(136, 200, "X:UP R2:DOWN TRI:ITEMS");
+        } else {
+            c.text(176, 200, "X:JUMP TRI:ITEMS");
+        }
+        if p.equipped && !p.noclip {
             c.text(168, 188, "R2:AIM  R2+X:FIRE");
         }
         c.text(104, 212, "D-PAD:WALK/TURN SQUARE:RUN");
         c.text(112, 224, "L1:CAM SEL:HUD START:MENU");
     } else {
-        c.text(144, 200, "SPACE:JUMP TAB:ITEMS");
-        if p.equipped {
+        if p.noclip {
+            c.text(80, 200, "SPACE:UP CTRL:DOWN  TAB:ITEMS");
+        } else {
+            c.text(144, 200, "SPACE:JUMP TAB:ITEMS");
+        }
+        if p.equipped && !p.noclip {
             c.text(136, 188, "CTRL:AIM  +CLICK:FIRE");
         }
         c.text(120, 212, "ARROWS:MOVE  SHIFT:RUN");
@@ -371,8 +415,63 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     }
 }
 
+/// The console over the top half, as Yakuake looks: the terminal, with its tabs and
+/// title along the bottom edge, all of it sliding down from above the screen
+fn terminal(c: &mut Canvas, console: &Console) {
+    const LINE: i32 = 10;
+    const BAR: i32 = 13;
+    const GREEN: [u8; 3] = [85, 230, 110];
+    let shown = console.shown();
+    if shown <= 0.0 {
+        return;
+    }
+    let (w, h) = (c.width, c.height / 2);
+    (c.left, c.top) = (0, ((shown - 1.0) * h as f32).round() as i32);
+    let bar = h - BAR;
+    c.rect(0, 0, w, bar, [12, 14, 18], 225);
+
+    // What is being typed, its end if it is too long, and the output above it
+    let columns = ((w - 8) / 8) as usize;
+    let y = bar - LINE - 2;
+    c.text_in(4, y, PROMPT, GREEN);
+    let room = columns - PROMPT.len() - 1;
+    let count = console.input.chars().count();
+    let typed: String = console.input.chars().skip(count.saturating_sub(room)).collect();
+    let x = 4 + PROMPT.len() as i32 * 8;
+    c.text(x, y, &typed);
+    if console.cursor_lit() {
+        c.solid(x + typed.chars().count() as i32 * 8 + 1, y - 1, 6, 9, [210; 3]);
+    }
+    let mut y = y;
+    'lines: for (ink, line) in console.lines.iter().rev() {
+        let letters: Vec<char> = line.chars().collect();
+        for (i, row) in letters.chunks(columns).enumerate().collect::<Vec<_>>().into_iter().rev() {
+            y -= LINE;
+            if y < 2 {
+                break 'lines;
+            }
+            let row: String = row.iter().collect();
+            let colour = match ink {
+                Ink::Plain | Ink::Typed => [215; 3],
+                Ink::Error => [255, 110, 100],
+            };
+            c.text_in(4, y, &row, colour);
+            if *ink == Ink::Typed && i == 0 {
+                c.text_in(4, y, PROMPT, GREEN);
+            }
+        }
+    }
+
+    c.solid(0, bar, w, BAR, [42, 46, 50]);
+    c.solid(0, bar, w, 1, [61, 174, 233]);
+    c.solid(4, bar + 1, 56, BAR - 2, [70, 76, 82]);
+    c.text(12, bar + 3, "Shell");
+    c.text_in(w - 15 * 8 - 4, bar + 3, "fnak3 - console", [170; 3]);
+    c.solid(0, h - 1, w, 1, [20, 22, 24]);
+}
+
 /// Draw the whole overlay
-pub fn draw(pixels: &mut [u8], size: UVec2, game: &Game, fps: u32, pad: bool) {
+pub fn draw(pixels: &mut [u8], size: UVec2, game: &Game, console: &Console, fps: u32, pad: bool) {
     pixels.fill(0);
     let names = Names { pad };
     let (width, height) = (size.x as i32, size.y as i32);
@@ -411,4 +510,5 @@ pub fn draw(pixels: &mut [u8], size: UVec2, game: &Game, fps: u32, pad: bool) {
             c.solid(0, height / 2, width, 1, [90; 3]);
         }
     }
+    terminal(c, console);
 }
