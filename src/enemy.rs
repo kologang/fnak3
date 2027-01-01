@@ -153,6 +153,11 @@ impl Enemy {
         vector([self.x(), self.y - 360, self.z()])
     }
 
+    #[cfg(test)]
+    pub fn place(&mut self, x: i32, z: i32) {
+        (self.fx, self.fz) = (x * 4096, z * 4096);
+    }
+
     pub fn metres(&self) -> Vec3 {
         in_metres(self.x(), self.y, self.z())
     }

@@ -56,7 +56,7 @@ const SIGHT_HEIGHT: i32 = 400; // and how far over the floor it turns up and dow
 const REST_PITCH: i32 = -28;
 pub const MAX_PITCH: i32 = 600; // about 53 degrees
 const MAX_LOOK: i32 = 980; // in first person: almost straight up and down
-const SHOT_RANGE: f32 = 9000.0;
+pub const SHOT_RANGE: f32 = 9000.0;
 const BODY: i32 = 30; // how far the player stays from walls
 pub const BLOCKED: i32 = -128;
 const FIRE_DELAY: i32 = 20;
@@ -451,6 +451,11 @@ impl Player {
         }
     }
 
+    /// Whether the driver of something with guns fires them
+    pub fn is_shooting(&self) -> bool {
+        self.held & (FIRE | CIRCLE) != 0 && !self.inventory && self.hearts > 0
+    }
+
     /// Get into a car
     pub fn sit(&mut self, car: u32) {
         self.car = Some(car);
@@ -584,6 +589,8 @@ pub struct Game {
     /// what has become of each panel of `Map::fences`
     pub fences: Vec<Fence>,
     pub blasts: Vec<(Vec3, f32)>,
+    /// bullets of the truck: from where to where, and how many seconds ago
+    pub tracers: Vec<(Vec3, Vec3, f32)>,
     pub enemies: Vec<Enemy>,
     pub next_enemy: u32,
     /// for the enemies' chances
@@ -627,6 +634,7 @@ impl Game {
             cars: Vec::new(),
             fences: vec![Fence::default(); count],
             blasts: Vec::new(),
+            tracers: Vec::new(),
             enemies: Vec::new(),
             next_enemy: 0,
             dice: 20127,
@@ -665,6 +673,7 @@ impl Game {
         (self.sv_cheats, self.host_cheats).put(&mut out);
         self.cars.put(&mut out);
         (self.blasts.clone(), self.next_car, self.previous).put(&mut out);
+        self.tracers.put(&mut out);
         // (only those that are not as they were built)
         let changed = self.fences.iter().enumerate().filter(|f| *f.1 != Fence::default());
         changed.map(|(i, f)| (i as u32, *f)).collect::<Vec<(u32, Fence)>>().put(&mut out);
@@ -679,6 +688,7 @@ impl Game {
         let Some((players, gate, rules)) = State::get(&mut from) else { return false };
         let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
+        let Some(tracers) = Vec::<(Vec3, Vec3, f32)>::get(&mut from) else { return false };
         let Some(changed) = Vec::<(u32, Fence)>::get(&mut from) else { return false };
         let Some((enemies, next_enemy)) = <(Vec<Enemy>, u32)>::get(&mut from) else { return false };
         let mut fences = vec![Fence::default(); self.data.map.fences.len()];
@@ -711,6 +721,7 @@ impl Game {
         (self.sv_cheats, self.host_cheats) = rules;
         self.cars = cars;
         (self.blasts, self.next_car, self.previous) = (blasts, next_car, previous);
+        self.tracers = tracers;
         self.fences = fences;
         (self.enemies, self.next_enemy) = (enemies, next_enemy);
         true
@@ -1123,7 +1134,7 @@ impl Game {
     }
 
     /// Whether a bullet can pass through (x, z) at "height"
-    fn open_at(&self, x: i32, z: i32, height: i32) -> bool {
+    pub fn open_at(&self, x: i32, z: i32, height: i32) -> bool {
         match self.column_at(x, z) {
             Some(list) if !self.in_gate(x, z) => {
                 self.levels(list).any(|(floor, ceiling)| floor <= height && height <= ceiling)
@@ -1188,7 +1199,13 @@ impl Game {
             direct || level && self.level_shot(index, feet) && self.clear(chest, middle)
         });
         let away = |feet: V3| (feet[0] - p.px).abs() + (feet[2] - p.pz).abs();
-        match hit.min_by_key(|t| away(t.0)) {
+        let hit = hit.min_by_key(|t| away(t.0));
+        // (or a car, if that is in front of them)
+        let near = hit.map_or(f32::MAX, |(feet, _)| ((feet[0] - p.px) as f32).hypot((feet[2] - p.pz) as f32));
+        if self.shoot_car(index, eye, way, level, near) {
+            return;
+        }
+        match hit {
             Some((_, Some(enemy))) => self.hurt_enemy(enemy, 1, (p.px, p.pz)),
             Some((_, None)) => self.hurt(index ^ 1, 1, (p.px, p.pz)),
             None => {}
@@ -1849,6 +1866,7 @@ impl Game {
         self.feel_slope(index);
         let entry = self.entry_place(index);
         let p = &self.players[index];
+        let riding = entry.is_none() && self.car_of(p).is_some_and(|car| car.handling().two_wheels);
         let death = (p.hearts <= 0).then(|| (p.dead_time, p.fall_dir));
         let jump = p.jump.filter(|_| p.hearts > 0).map(|j| (j.leap, j.progress(p.fall_speed)));
         let mut posed = pose::pose(
@@ -1859,12 +1877,13 @@ impl Game {
                 // (they walk up to the door)
                 frame: entry.map_or(p.frame, |e| if e.walking { 1 + self.round_ticks(index) } else { 0 }),
                 sprint: p.sprint,
-                legs: if entry.is_some() { 0 } else { p.legs },
-                sit: entry.map(|e| e.sit),
+                legs: if entry.is_some() || riding { 0 } else { p.legs },
+                sit: entry.map(|e| e.sit).or(riding.then_some(256)),
+                riding,
                 down: p.down.map(|d| d.lying()),
                 anim: p.anim,
                 jump,
-                equipped: p.equipped && entry.is_none(),
+                equipped: p.equipped && entry.is_none() && !riding,
                 cock: p.cock,
                 aim: p.aim,
                 pitch: p.pitch,
@@ -1872,7 +1891,7 @@ impl Game {
                 death,
             },
         );
-        if entry.is_none() {
+        if entry.is_none() && !riding {
             let flat = match p.down {
                 Some(d) if d.stage == DownStage::Thrown => Some(d.time),
                 Some(d) if d.stage == DownStage::Lying => Some(60),
@@ -1899,6 +1918,7 @@ impl Game {
         self.gate_time = 0;
         self.cars.clear();
         self.blasts.clear();
+        self.tracers.clear();
         self.enemies.clear();
         self.fences = vec![Fence::default(); self.data.map.fences.len()];
     }

@@ -1,9 +1,11 @@
 //! Draws the cars, their fire and explosions, and plays their engines.
 
+use std::collections::HashMap;
+
 use bevy::{
     asset::RenderAssetUsages,
     audio::{SpatialAudioSink, Volume},
-    camera::visibility::RenderLayers,
+    camera::visibility::{NoFrustumCulling, RenderLayers},
     image::ImageSamplerDescriptor,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -13,11 +15,16 @@ use bevy_psx::prelude::*;
 use crate::car::{Car, BLAST_TIME, FUSE};
 use crate::data::{CarPart, Texture};
 use crate::game::{Game, State};
+use crate::guns::TRACER_TIME;
+use crate::paint::repaint;
 use crate::scene::{glow, image, material, WORLD};
 use crate::sound::heard;
 use crate::Running;
 
-const PUFFS: usize = 60;
+const PUFFS: usize = 110;
+const TRACERS: usize = 12;
+/// The health below which a car smokes
+const SMOKES: f32 = 650.0;
 const BLAST_PUFFS: usize = 16;
 
 /// What is drawn of each kind of car
@@ -25,13 +32,16 @@ struct Look {
     body: Vec<(Handle<Mesh>, usize)>,
     flaps: Vec<(Handle<Mesh>, usize)>,
     wheels: Vec<(Handle<Mesh>, usize)>,
-    /// one for each texture, and the same burnt black
-    paint: [Vec<Handle<PsxMaterial>>; 2],
 }
+
+/// What a car's textures look like: its kind, whether it is a wreck, and its colour
+type Coat = (usize, bool, Option<u32>);
 
 #[derive(Resource)]
 pub struct CarAssets {
     looks: Vec<Look>,
+    /// a material for each texture, made when a car first looks like that
+    coats: HashMap<Coat, Vec<Handle<PsxMaterial>>>,
     fire: Handle<PsxMaterial>,
     smoke: Handle<PsxMaterial>,
     /// the outside of nitro's flame and its middle
@@ -51,9 +61,9 @@ pub struct CarWheel(u32, usize);
 #[derive(Component)]
 pub struct Panel(u32, usize, [f32; 8]);
 
-/// Which texture a part has
+/// Which texture a part has, and whether it is sprayed with the rest
 #[derive(Component)]
-pub struct Painted(usize);
+pub struct Painted(usize, bool);
 
 /// Nitro's blue fire behind an exhaust, and how long it is
 #[derive(Component)]
@@ -65,6 +75,9 @@ pub struct JetLight(u32);
 /// A ball of fire or smoke
 #[derive(Component)]
 pub struct Puff(usize);
+
+#[derive(Component)]
+pub struct Tracer(usize);
 
 #[derive(Component)]
 pub struct FireLight;
@@ -80,6 +93,8 @@ fn mesh(part: &CarPart) -> Mesh {
 fn dented(part: &CarPart, hinge: Vec3, dents: &[f32; 8], (lo, hi): (Vec3, Vec3)) -> Mesh {
     let middle = (lo + hi) / 2.0;
     let half = (hi - lo) / 2.0;
+    // (a motorbike has less to push in)
+    let give = (half.x / 0.8).min(1.0);
     let pos = part.pos.iter().map(|&p| {
         let at = p + hinge - middle;
         let mut moved = Vec3::ZERO;
@@ -93,7 +108,7 @@ fn dented(part: &CarPart, hinge: Vec3, dents: &[f32; 8], (lo, hi): (Vec3, Vec3))
             let cell = (at * 9.0).round();
             let rough = (cell.dot(Vec3::new(12.9, 78.2, 37.7)).sin() * 43758.5).rem_euclid(1.0);
             let deep = dent * near * (0.35 + 0.65 * rough);
-            moved -= Vec3::new(s * 0.34, 0.1 * (rough - 0.3), c * 0.5) * deep;
+            moved -= Vec3::new(s * 0.34, 0.1 * (rough - 0.3), c * 0.5) * deep * give;
         }
         p + moved
     });
@@ -125,24 +140,10 @@ pub fn setup(
         .cars
         .iter()
         .map(|car| {
-            let textures: Vec<Handle<Image>> = car
-                .textures
-                .iter()
-                .map(|t| images.add(image(t, ImageSamplerDescriptor::nearest())))
-                .collect();
-            let paint = [128.0, 42.0].map(|light| {
-                let painted = textures.iter().zip(&car.textures).map(|(t, from)| {
-                    let masked = from.rgba.chunks_exact(4).any(|p| p[3] == 0);
-                    let mut m = material(&settings, t.clone(), masked, true);
-                    m.base.emissive = glow(light);
-                    materials.add(m)
-                });
-                painted.collect()
-            });
             let mut all = |parts: &[CarPart]| parts.iter().map(|p| (meshes.add(mesh(p)), p.tex)).collect();
             let (body, wheels) = (all(&car.body), all(&car.wheels));
             let flaps = car.flaps.iter().map(|f| (meshes.add(mesh(&f.part)), f.part.tex)).collect();
-            Look { body, flaps, wheels, paint }
+            Look { body, flaps, wheels }
         })
         .collect();
 
@@ -187,8 +188,20 @@ pub fn setup(
         Transform::default(),
         RenderLayers::layer(WORLD),
     ));
+    let trail = meshes.add(Cuboid::new(0.035, 0.035, 1.0));
+    for i in 0..TRACERS {
+        commands.spawn((
+            Tracer(i),
+            Mesh3d(trail.clone()),
+            MeshMaterial3d(fire.clone()),
+            Visibility::Hidden,
+            NoFrustumCulling,
+            RenderLayers::layer(WORLD),
+        ));
+    }
     commands.insert_resource(CarAssets {
         looks,
+        coats: default(),
         fire,
         smoke,
         jets,
@@ -200,8 +213,11 @@ pub fn setup(
 pub fn update_cars(
     mut commands: Commands,
     game: Res<Running>,
-    assets: Res<CarAssets>,
+    settings: Res<PsxSettings>,
+    mut assets: ResMut<CarAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<PsxMaterial>>,
     mut bodies: Query<(Entity, &CarBody, &mut Transform, &Children), Without<CarWheel>>,
     mut wheels: Query<(&CarWheel, &mut Transform), Without<CarBody>>,
     mut panels: Query<(&mut Panel, &mut Transform, &mut Mesh3d), (Without<CarBody>, Without<CarWheel>)>,
@@ -209,17 +225,43 @@ pub fn update_cars(
 ) {
     let game = &game.0;
     let find = |id: u32| game.cars.iter().find(|car| car.id == id);
+    // (with this many they have tried out a good deal of paint)
+    if assets.coats.len() > 40 {
+        let worn: Vec<Coat> =
+            game.cars.iter().flat_map(|car| [true, false].map(|all| coat(car, all))).collect();
+        assets.coats.retain(|coat, _| worn.contains(coat));
+    }
+    for car in &game.cars {
+        let model = &game.data.cars[car.kind];
+        for all in [true, false] {
+            let (_, _, colour) = coat(car, all);
+            assets.coats.entry(coat(car, all)).or_insert_with(|| {
+                let textures = model.textures.iter().zip(&model.shades);
+                textures
+                    .map(|(texture, shades)| {
+                        let painted = colour.map(|colour| repaint(texture, shades, colour));
+                        let texture = painted.as_ref().unwrap_or(texture);
+                        let masked = texture.rgba.chunks_exact(4).any(|p| p[3] == 0);
+                        let picture = images.add(image(texture, ImageSamplerDescriptor::nearest()));
+                        let mut m = material(&settings, picture, masked, true);
+                        m.base.emissive = glow(if car.wreck { 42.0 } else { 128.0 });
+                        materials.add(m)
+                    })
+                    .collect()
+            });
+        }
+    }
     for (entity, body, mut transform, children) in &mut bodies {
         let Some(car) = find(body.0) else {
             commands.entity(entity).despawn();
             continue;
         };
-        *transform = Transform::from_translation(car.origin()).with_rotation(car.rot);
-        let paint = &assets.looks[car.kind].paint[car.wreck as usize];
+        *transform = car.shown();
         for &child in children {
             if let Ok((painted, mut material)) = parts.get_mut(child) {
-                if material.0 != paint[painted.0] {
-                    material.0 = paint[painted.0].clone();
+                let paint = &assets.coats[&coat(car, painted.1)][painted.0];
+                if material.0 != *paint {
+                    material.0 = paint.clone();
                 }
             }
         }
@@ -250,19 +292,18 @@ pub fn update_cars(
             continue;
         }
         let look = &assets.looks[car.kind];
-        let part = |(mesh, tex): &(Handle<Mesh>, usize)| {
-            let paint = MeshMaterial3d(look.paint[car.wreck as usize][*tex].clone());
-            (Mesh3d(mesh.clone()), paint, Painted(*tex), RenderLayers::layer(WORLD))
+        let part = |(mesh, tex): &(Handle<Mesh>, usize), sprayed: bool| {
+            let paint = MeshMaterial3d(assets.coats[&coat(car, sprayed)][*tex].clone());
+            (Mesh3d(mesh.clone()), paint, Painted(*tex, sprayed), RenderLayers::layer(WORLD))
         };
-        let place = Transform::from_translation(car.origin()).with_rotation(car.rot);
-        commands.spawn((CarBody(car.id), place, Visibility::default())).with_children(|parent| {
+        commands.spawn((CarBody(car.id), car.shown(), Visibility::default())).with_children(|parent| {
             for (i, body) in look.body.iter().enumerate() {
-                parent.spawn((part(body), Panel(car.id, i, [0.0; 8]), Transform::default()));
+                parent.spawn((part(body, true), Panel(car.id, i, [0.0; 8]), Transform::default()));
             }
             for (i, flap) in look.flaps.iter().enumerate() {
                 let hinge = game.data.cars[car.kind].flaps[i].hinge;
                 let panel = Panel(car.id, look.body.len() + i, [0.0; 8]);
-                parent.spawn((part(flap), panel, Transform::from_translation(hinge)));
+                parent.spawn((part(flap, true), panel, Transform::from_translation(hinge)));
             }
             let exhaust = car.handling().exhaust;
             for x in [-exhaust.x, exhaust.x] {
@@ -291,15 +332,34 @@ pub fn update_cars(
                 RenderLayers::layer(WORLD),
             ));
             for (i, wheel) in look.wheels.iter().enumerate() {
-                parent.spawn((part(wheel), CarWheel(car.id, i), wheel_place(game, car, i)));
+                // (a motorbike has only two)
+                if game.data.cars[car.kind].wheels[i].tris.is_empty() {
+                    continue;
+                }
+                parent.spawn((
+                    part(wheel, car.handling().two_wheels),
+                    CarWheel(car.id, i),
+                    wheel_place(game, car, i),
+                ));
             }
         });
     }
 }
 
+/// How a car's parts look now, those that are "sprayed" or the others
+fn coat(car: &Car, sprayed: bool) -> Coat {
+    (car.kind, car.wreck, car.colour.filter(|_| sprayed))
+}
+
 fn wheel_place(game: &Game, car: &Car, i: usize) -> Transform {
-    let wheel = &car.wheels[i];
-    let hub = game.data.cars[car.kind].hubs[i];
+    let mut wheel = car.wheels[i];
+    let mut hub = game.data.cars[car.kind].hubs[i];
+    if car.handling().two_wheels {
+        // between the two that it has for the springs. (Its fork does not turn)
+        hub.x = 0.0;
+        wheel.offset = (wheel.offset + car.wheels[i ^ 1].offset) / 2.0;
+        wheel.turn *= 0.5;
+    }
     Transform::from_translation(hub + Vec3::Y * wheel.offset)
         .with_rotation(Quat::from_rotation_y(wheel.turn) * Quat::from_rotation_x(wheel.roll))
 }
@@ -346,29 +406,65 @@ fn puffs(game: &Game) -> Vec<(Vec3, f32, bool)> {
             out.push((place, size, t > 0.35 + 0.6 * scatter(i, 5)));
         }
     }
-    // Smoke from a battered one
-    for car in game.cars.iter().filter(|car| !car.wreck && car.damage() > 0.45) {
+    // Smoke from a battered one, thicker the less health it has
+    let smoking = |car: &&Car| !car.wreck && car.health < SMOKES;
+    for car in game.cars.iter().filter(smoking) {
         for i in 0..4 {
             let t = (car.age * 0.9 + i as f32 / 4.0).fract();
-            let at = car.point(Vec3::new(scatter(i, 8) * 0.8 - 0.4, 0.4, 1.6));
-            let strength = (car.damage() - 0.35).min(0.6);
+            let at = car.point(engine(car, scatter(i, 8) * 0.8 - 0.4, 0.0));
+            let strength = (0.15 + (SMOKES - car.health) / 900.0).min(0.65);
             out.push((at + Vec3::Y * t * 1.5, strength * (0.15 + 0.35 * t) * (1.0 - t * t), true));
         }
     }
     // Flames from the bonnet: more and more before it blows, and on the wreck
     for car in &game.cars {
-        let strength = if car.wreck { (1.0 - car.age / 12.0).max(0.0) } else { car.flipped / FUSE };
+        let burning = if car.on_fire() { 0.9 } else { car.flipped / FUSE };
+        let strength = if car.wreck { (1.0 - car.age / 12.0).max(0.0) } else { burning };
         if strength <= 0.0 {
             continue;
         }
         for i in 0..5 {
             let t = (car.age * 1.3 + i as f32 / 5.0).fract();
-            let at = car.point(Vec3::new(scatter(i, 6) - 0.5, 0.3, 1.5 + 0.5 * scatter(i, 7)));
+            let at = car.point(engine(car, scatter(i, 6) - 0.5, scatter(i, 7) - 0.3));
             let place = at + Vec3::Y * (0.2 + t * 1.6);
             out.push((place, 0.3 * strength * (1.0 - t * 0.6), t > 0.55));
         }
     }
+    // The truck's guns, and the dust where they hit
+    for &(from, to, t) in &game.tracers {
+        let left = 1.0 - t / TRACER_TIME;
+        out.push((from, 0.16 * left, false));
+        out.push((to, 0.05 + 0.12 * (1.0 - left), true));
+    }
     out
+}
+
+/// Where a car burns: under its bonnet, somewhere across and along that
+fn engine(car: &Car, across: f32, along: f32) -> Vec3 {
+    let h = car.handling();
+    if h.two_wheels {
+        Vec3::new(across * 0.3, 0.3, along * 0.4)
+    } else {
+        Vec3::new(across, h.deck - 0.15, h.front * 0.72 + along * 0.5)
+    }
+}
+
+/// The trails of the truck's bullets
+pub fn update_tracers(game: Res<Running>, mut trails: Query<(&Tracer, &mut Transform, &mut Visibility)>) {
+    for (trail, mut transform, mut visibility) in &mut trails {
+        let Some(&(from, to, t)) = game.0.tracers.get(trail.0) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        visibility.set_if_neq(Visibility::Inherited);
+        // a streak that has gone some of the way
+        let (way, far) = ((to - from).normalize_or(Vec3::Z), from.distance(to));
+        let length = far.min(7.0);
+        let start = (far - length) * (t / TRACER_TIME).min(1.0);
+        *transform = Transform::from_translation(from + way * (start + length / 2.0))
+            .looking_to(way, if way.y.abs() > 0.99 { Vec3::X } else { Vec3::Y })
+            .with_scale(Vec3::new(1.0, 1.0, length));
+    }
 }
 
 pub fn update_fire(

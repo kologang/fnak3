@@ -78,10 +78,15 @@ right move the cursor.
 | `host_cheats 1`  | Lets only the host, player 1, cheat (`0`: no longer)        |
 | `noclip`         | Fly through everything, or stop. Needs one of the above     |
 | `noclip p2`      | The same for player 2. Only the host can do it for others   |
+| `help`           | Lists all commands and how they are used. `help spawn`: just that one |
+| `respray purple` | Paints the vehicle you are in. Anybody may, without cheats. Any of 64 colours, `#ff8000` or `default`; `respray` alone lists them |
+| `clear`          | Empties the console                                         |
 | `flip`           | Turns the car you are in upside down. Needs cheats too      |
 | `spawn car 1`    | Puts a car in front of you. Or `spawn car renault`, or `spawn renault` |
 | `spawn car 2`    | The same with a Lambo: also `spawn car lambo`, `spawn lambo` |
 | `spawn car 3`    | The same with a BMW: also `spawn car bmw`, `spawn bmw`      |
+| `spawn car 4`    | The same with the gun truck: also `spawn truck`             |
+| `spawn motor 1`  | The same with the motocross bike: also `spawn cross`, `spawn motor cross` |
 | `spawn enemy`    | Puts an armed enemy in front of you. Needs cheats too        |
 
 Without a number, the first two say what they are set to. On a gamepad,
@@ -128,11 +133,25 @@ eight at a time.
 | Roll over, in the air or flipped | D-pad left and right | Left/right, A/D |
 | Nose up or down, in the air  | D-pad up and down     | Up/down, W/S     |
 | Look behind                  | L1 / LB               | Q                |
+| The gun truck's guns         | Circle / B            | Left click (hold) or Enter |
 | Get in or out                | Triangle / Y          | F                |
 
-The Lambo is the fastest and has two seats, the others have four. Crashes dent a
-car where it was hit. The BMW's doors open for whoever gets in, and those, its
-bonnet and its boot spring open when battered. A badly damaged car smokes.
+The Lambo is the fastest and has two seats, and so have the gun truck and the motocross
+bike; the others have four. Crashes dent a car where it was hit. The doors open for
+whoever gets in, and those, the bonnet and the boot spring open when battered.
+
+Damage works as in GTA San Andreas. Every vehicle has health, the upper bar over the
+hearts. Crashes, the pistol, the truck's guns and explosions take some of it. Below
+two thirds it smokes, and with the last quarter it catches fire: then it explodes
+five seconds later, so get out. The truck can take twice as much as the cars, and the
+bike a little less.
+
+The gun truck's guns fire straight ahead for as long as the button is held, one after the other,
+and turn a little towards whoever is nearly in front of them. They hurt enemies, the
+other player and vehicles.
+
+The bike stays upright by itself and leans into bends. Whoever hits something with it
+at more than 9 metres a second goes on without it.
 
 The first to get in drives, and others are passengers. Next to a car or in one,
 Triangle is for its doors and does not open the inventory; Tab still does.
@@ -148,7 +167,7 @@ whoever it hits: that costs one to three hearts, and from 13 metres a second on 
 kills. They get up again by themselves, unless a car stands on them, which takes a
 heart every two seconds. The wire mesh fence holds a car that only rolls against
 it, and gives way panel by panel to a faster one.
-The gate opens by itself for a car. There can be six at a time.
+The gate opens by itself for a car. There can be eight at a time.
 
 Whoever dies starts again at the beginning after a few seconds, and everything else
 in the world stays as it is.
@@ -163,7 +182,7 @@ alone, as player 1 and online. In split screen player 2 chooses both when joinin
 There is a PC on the table in the ruined building. In front of it, E or X on a gamepad
 sits down at it. The first time it shows Windows XD starting, and then a real web
 browser, which begins at YouTube. Esc, Start or the red cross leaves it, and what it
-plays goes on, heard from where it stands and no further than 24 metres away.
+plays goes on, heard from where it stands and no further than 90 metres away.
 
 | At the PC            | Gamepad        | Keyboard and mouse    |
 |----------------------|----------------|-----------------------|
@@ -172,6 +191,7 @@ plays goes on, heard from where it stands and no further than 24 metres away.
 | Scroll               | Right stick    | Wheel                 |
 | Back, forward        | L1, R1         | The mouse's own buttons |
 | Address or search    |                | Ctrl+L, or click on it |
+| Go there             | X on GO        | Enter, or click on GO |
 | Copy, cut, paste     |                | Ctrl+C, X, V          |
 
 It needs Chromium, Chrome, Brave or Edge installed, from a package, from Flatpak or as
@@ -198,6 +218,8 @@ All of that, the gamepads' players and the address last joined are saved in
 - `src/enemy.rs`, `src/enemyview.rs`: what enemies do, and drawing them
 - `src/fence.rs`: the wire mesh fence, and how it falls over
 - `src/car.rs`: cars: driving, crashes, explosions, getting in and out
+- `src/guns.rs`: the gun truck's guns, and what bullets do to cars
+- `src/paint.rs`: the colours of `respray`
 - `src/carview.rs`: draws them and their fire, and plays their engines
 - `src/pc.rs`: the PC: its screen, mouse, keyboard and sound
 - `src/browser.rs`: runs the web browser behind it
@@ -229,6 +251,9 @@ loader (`src/load`) still expects things about them:
   animations whose names start with `SMG`.
 - `lambo.glb`, `bmw.glb`: `src/load/car.rs` says which way round they are, and
   what their wheels and doors are called.
+- `gun-truck.glb`, `cross.glb`: their wheels are not parts of their own, and are found
+  by where they are. Where the doors, bonnets and boots that open are cut out of a car is there too,
+  and so is which texels are paint.
 - `renault.glb`: the body and wheels hang from a node called `Car`, and the wheels'
   names start with `Tire`. How it drives is set in `src/car.rs`.
 - `pc.glb`: `src/load/pc.rs` puts its parts on the table, by their names, and says
@@ -236,6 +261,10 @@ loader (`src/load`) still expects things about them:
 - `drip.glb`: the T-shirts are the objects called `t_shirt`, each around its own
   middle. `src/load/shirts.rs` fits them on the characters.
 - `usp.glb`: the slide is found by how many triangles its pieces have.
+
+Detailed models can be made as coarse as those of the PS1 first:
+`cargo run --release --example lowpoly -- in.glb out.glb tris=2500 tex=128`. What else it can do
+is at the top of `examples/lowpoly.rs`.
 
 The models are the source now: changes to the PS1 game's code or converters need
 porting by hand.
@@ -258,3 +287,11 @@ by korkskrew2000, under [CC BY-SA 4.0](http://creativecommons.org/licenses/by-sa
 
 The PC is [PSX Retro Computer](https://sketchfab.com/3d-models/psx-retro-computer-7e7f8a9dfa1f4b34abde94bb02b9f46c)
 by Tomitos, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
+
+The motocross bike is [2026 Yamaha YZ450F](https://sketchfab.com/3d-models/2026-yamaha-yz450f-e11e3f32763247b4a1d66aea8e6ce71a)
+by Res1n, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Changed: `examples/lowpoly.rs`
+made it coarser, from 29,661 triangles to 2,599.
+
+The gun truck is [Twisted Metal Harbor City: Old Pickup PSX style](https://sketchfab.com/3d-models/twisted-metal-harbor-city-old-pickup-psx-style-8f4fb37275794e4d9b18c14f1148dbd8)
+by mrroblinx1, under [CC BY-NC 4.0](http://creativecommons.org/licenses/by-nc/4.0/): it may not
+be used commercially.

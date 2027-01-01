@@ -742,8 +742,12 @@ pub fn update_world(
         if let Some(entry) = game.entry_place(i) {
             return Transform::from_translation(entry.at).with_rotation(turn(entry.yaw));
         }
+        if let Some(on) = game.car_of(p).and_then(|car| car.rider(i)) {
+            return on;
+        }
         Transform::from_translation(world(p.px, p.py, p.pz)).with_rotation(turn(p.yaw))
     };
+    let rides = |p: &crate::game::Player| game.car_of(p).is_some_and(|car| car.handling().two_wheels);
     // In first person the arm is held where one sees it
     let held = |i: usize| {
         let p = &game.players[i];
@@ -778,8 +782,10 @@ pub fn update_world(
             continue;
         };
         let p = &game.players[i];
-        let visible =
-            visible && game.state == State::Play && p.is_playing() && (p.car.is_none() || p.entry.is_some());
+        let visible = visible
+            && game.state == State::Play
+            && p.is_playing()
+            && (p.car.is_none() || p.entry.is_some() || rides(p));
         *visibility = if visible { Visibility::Inherited } else { Visibility::Hidden };
         *transform = place(i);
     }

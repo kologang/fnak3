@@ -405,6 +405,8 @@ fn glyph(c: char) -> [u8; 7] {
         '$' => [4, 15, 20, 14, 5, 30, 4],
         '@' => [14, 17, 23, 21, 23, 16, 14],
         '~' => [0, 0, 8, 21, 2, 0, 0],
+        '&' => [12, 18, 20, 8, 21, 18, 13],
+        '`' => [8, 4, 2, 0, 0, 0, 0],
         _ => [0; 7],
     }
 }
@@ -428,7 +430,7 @@ fn centred(c: &mut Canvas, y: i32, text: &str) {
     c.text(160 - text.chars().count() as i32 * 4, y, text);
 }
 
-const CREDITS: [&str; 17] = [
+const CREDITS: [&str; 19] = [
     "MADE WITH BEVY",
     "",
     "AUTHOR - XAR",
@@ -441,6 +443,8 @@ const CREDITS: [&str; 17] = [
     "Renault Car - korkskrew2000",
     "Lambo Car - Namahoi",
     "BMW Car - shinpansen",
+    "MotoCross - Res1n",
+    "Gun Truck - mrroblinx1",
     "T-Shirt - OldTÜRK34",
     "Enemy 1 - Jellypack",
     "PC - Tomitos",
@@ -638,7 +642,7 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
         }
         State::Credits => {
             for (i, line) in CREDITS.iter().enumerate() {
-                centred(c, 30 + i as i32 * 11, line);
+                centred(c, 14 + i as i32 * 11, line);
             }
             centred(c, 222, names.pick("O: BACK", "ESC: BACK"));
         }
@@ -770,6 +774,18 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         c.solid(8, heart_y - 9, 59, 5, [20, 24, 34]);
         let colour = if car.burning { [150, 215, 255] } else { [40, 120, 235] };
         c.solid(9, heart_y - 8, (car.tank * 57.0) as i32, 3, colour);
+        // and how well the car is, over that: on fire it flashes
+        c.solid(8, heart_y - 15, 59, 5, [20, 24, 34]);
+        let part = car.health / crate::car::HEALTH;
+        let lit = !car.on_fire() || (car.age * 6.0) as i32 % 2 == 0;
+        let colour = match part {
+            p if p > 0.65 => [90, 200, 90],
+            _ if !car.on_fire() => [225, 180, 50],
+            _ => [235, 60, 30],
+        };
+        if lit {
+            c.solid(9, heart_y - 14, ((part * 57.0) as i32).max(2), 3, colour);
+        }
     }
     // position in game units, from where player 1 starts; Y is the height, upwards
     let map = &game.data.map;
@@ -811,6 +827,10 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     }
     c.left = right;
     let driving = p.car.is_some();
+    let armed = game.car_of(p).is_some_and(|car| !car.handling().guns.is_empty() && !car.wreck);
+    if armed {
+        c.text(if names.pad { 248 } else { 168 }, 188, if names.pad { "O:GUNS" } else { "LEFT MOUSE:GUNS" });
+    }
     if driving && names.pad {
         c.text(64, 200, "UP/R2:GAS X:NITRO SQUARE:BRAKE");
         c.text(72, 212, "R1:HANDBRAKE TRI:OUT L1:BEHIND");

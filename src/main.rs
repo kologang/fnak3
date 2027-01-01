@@ -9,11 +9,13 @@ mod enemy;
 mod enemyview;
 mod fence;
 mod game;
+mod guns;
 mod hud;
 mod load;
 mod math;
 mod net;
 mod pads;
+mod paint;
 mod pc;
 mod pose;
 mod scene;
@@ -64,6 +66,8 @@ struct Clock {
     fps: u32,
     /// what each gamepad's stick was last doing
     sticks: std::collections::HashMap<Entity, u32>,
+    /// the mouse was pressed in the world, and is still down: the truck goes on firing
+    shooting: bool,
     /// whether player 1 last pressed something on a gamepad rather than the
     /// keyboard or mouse: the button names on screen follow it
     pad_last: Option<bool>,
@@ -184,7 +188,13 @@ fn main() {
                     scene::update_stage,
                     draw_overlay,
                 ),
-                (carview::update_cars, carview::update_fire, carview::update_jets, carview::update_engines),
+                (
+                    carview::update_cars,
+                    carview::update_fire,
+                    carview::update_tracers,
+                    carview::update_jets,
+                    carview::update_engines,
+                ),
                 pc::show,
                 fullscreen,
             )
@@ -257,7 +267,6 @@ fn keyboard(
         held |= R2;
     }
     if mouse.just_pressed(MouseButton::Left) {
-        held |= FIRE;
         tapped |= FIRE;
     }
     (held, tapped)
@@ -387,7 +396,14 @@ fn run_game(
     }
     clock.sticks = sticks;
     pads.connect(&now, |id| gamepads.get(id).map_or_else(|_| default(), |(_, pad, name)| kind_of(pad, name)));
-    let buttons = pads.update(time.delta_secs(), &now, keyboard(&keys, &mouse, &console, pointer.caught));
+    let in_world = pointer.caught && !console.has_keyboard();
+    clock.shooting = in_world
+        && (mouse.just_pressed(MouseButton::Left) || clock.shooting && mouse.pressed(MouseButton::Left));
+    let mut typed = keyboard(&keys, &mouse, &console, pointer.caught);
+    if clock.shooting {
+        typed.0 |= FIRE;
+    }
+    let buttons = pads.update(time.delta_secs(), &now, typed);
     let mut held = [0u32; 2];
     if let Some(buttons) = buttons {
         for (i, (h, t)) in buttons.into_iter().enumerate() {

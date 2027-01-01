@@ -6,15 +6,31 @@
 //! In metres and seconds, and Bevy's axes: y up. A car's own are x left, y up and
 //! z forwards. Everything is per kilogram, so a car's mass never comes up.
 
-use bevy::math::{Quat, Vec3};
+use bevy::{
+    math::{Quat, Vec3},
+    transform::components::Transform,
+};
 
 use crate::data::{CarModel, UNITS};
 use crate::fence::{self, Fence};
 use crate::game::*;
 use crate::wire::wire;
 
-pub const CAR_NAMES: [&str; 3] = ["renault", "lambo", "bmw"];
-pub const MAX_CARS: usize = 6;
+/// By the names of their models. The cars come first, and then what has two wheels
+pub const CAR_NAMES: [&str; 5] = ["renault", "lambo", "bmw", "gun-truck", "cross"];
+pub const MAX_CARS: usize = 8;
+/// How many of them are cars rather than motorbikes
+pub const FOUR_WHEELED: usize = 4;
+/// Every car's health when it is new. With less than BURNS it is on fire, and
+/// explodes BURN_TIME seconds later, as in San Andreas
+pub const HEALTH: f32 = 1000.0;
+pub const BURNS: f32 = 250.0;
+const BURN_TIME: f32 = 5.0;
+/// What hitting something costs of it, for every metre a second over HARMLESS
+const CRASH_HARM: f32 = 21.0;
+const HARMLESS: f32 = 3.5;
+/// So fast into something, and whoever rides a motorbike goes on without it
+const THROWN_OFF: f32 = 9.0;
 pub const SEATS: usize = 4;
 /// Seconds a full tank of nitro lasts, and that it takes to fill again
 const NITRO_TIME: f32 = 6.0;
@@ -57,9 +73,9 @@ pub struct Handling {
     // the body, as a box, and the roof on top of it
     side: f32,
     back: f32,
-    front: f32,
+    pub front: f32,
     bottom: f32,
-    deck: f32,
+    pub deck: f32,
     roof: f32,
     roof_side: f32,
     roof_back: f32,
@@ -68,6 +84,29 @@ pub struct Handling {
     pub exhaust: Vec3,
     /// how high its engine sounds
     pub pitch: f32,
+    /// kept upright by whoever rides it
+    pub two_wheels: bool,
+    /// how much more damage than others it takes
+    pub frail: f32,
+    /// the ends of its guns
+    pub guns: &'static [Vec3],
+}
+
+impl Handling {
+    /// The body and what is over it, each from corner to corner
+    pub fn boxes(&self) -> [(Vec3, Vec3); 2] {
+        let side = self.roof_side + 0.1;
+        [
+            (
+                Vec3::new(-self.side, self.bottom - 0.2, self.back),
+                Vec3::new(self.side, self.deck, self.front),
+            ),
+            (
+                Vec3::new(-side, self.deck, self.roof_back - 0.3),
+                Vec3::new(side, self.roof, self.roof_front + 0.3),
+            ),
+        ]
+    }
 }
 
 const RENAULT: Handling = Handling {
@@ -97,6 +136,9 @@ const RENAULT: Handling = Handling {
     roof_front: 0.56,
     exhaust: Vec3::new(0.45, -0.06, -2.1),
     pitch: 1.0,
+    two_wheels: false,
+    frail: 1.0,
+    guns: &[],
 };
 
 /// Fast, low and wide
@@ -155,8 +197,69 @@ const BMW: Handling = Handling {
     ..RENAULT
 };
 
+/// Heavy and slow to turn, and it can take more
+const TRUCK: Handling = Handling {
+    gears: [(10.0, 7.4), (19.0, 6.2), (29.0, 4.7), (40.0, 3.2)],
+    reverse: (9.0, 5.5),
+    drag: 0.0015,
+    brake: 11.0,
+    grip: 0.9,
+    handbrake: 0.16,
+    nitro: (6.0, 50.0),
+    steering_lock: 0.58,
+    wheel_radius: 0.543,
+    sag: 0.12,
+    travel: 0.16,
+    damping: 2.7,
+    seats: 2,
+    side: 0.95,
+    back: -2.27,
+    front: 2.4,
+    bottom: 0.0,
+    deck: 0.95,
+    roof: 1.56,
+    roof_side: 0.7,
+    roof_back: -0.45,
+    roof_front: 0.4,
+    exhaust: Vec3::new(0.5, 0.0, -2.2),
+    pitch: 0.72,
+    frail: 0.5,
+    guns: &[Vec3::new(-0.82, 0.955, 2.6), Vec3::new(-0.52, 1.715, 1.27)],
+    ..RENAULT
+};
+
+/// As the BMW drives, but light: quicker off the line, and it grips less
+const MOTOCROSS: Handling = Handling {
+    gears: [(12.0, 10.0), (21.0, 8.2), (31.0, 6.0), (42.0, 4.2)],
+    reverse: (4.0, 4.0),
+    grip: 0.95,
+    nitro: (7.0, 54.0),
+    steering_lock: 0.6,
+    wheel_radius: 0.345,
+    sag: 0.11,
+    travel: 0.19,
+    damping: 2.6,
+    seats: 2,
+    side: 0.2,
+    back: -1.05,
+    front: 1.05,
+    bottom: 0.02,
+    deck: 0.62,
+    roof: 0.9,
+    roof_side: 0.32,
+    roof_back: 0.25,
+    roof_front: 0.45,
+    exhaust: Vec3::new(0.1, 0.5, -0.9),
+    pitch: 1.75,
+    two_wheels: true,
+    frail: 1.3,
+    ..BMW
+};
+
 /// In the order of their names
-const HANDLING: [Handling; 3] = [RENAULT, LAMBO, BMW];
+const HANDLING: [Handling; CAR_NAMES.len()] = [RENAULT, LAMBO, BMW, TRUCK, MOTOCROSS];
+/// How far out the springs of a motorbike are, to both sides
+pub const BIKE_TRACK: f32 = 0.12;
 
 // Getting in: the walk to the door, then sitting down, and when the door is open.
 // All in 60ths of a second
@@ -223,8 +326,15 @@ pub struct Car {
     pub wreck: bool,
     /// seconds it has been upside down
     pub flipped: f32,
-    /// seconds until it explodes from another's explosion
+    /// seconds until it explodes, from a fire or from another's explosion
     fuse: Option<f32>,
+    /// see HEALTH
+    pub health: f32,
+    /// what it has been sprayed with
+    pub colour: Option<u32>,
+    /// ticks until its guns can fire again, and which one did last
+    pub gun: i32,
+    pub barrel: usize,
     /// seconds since it was made or wrecked
     pub age: f32,
     /// how fast the engine turns, 0 to 1
@@ -260,6 +370,10 @@ wire!(Car {
     wreck,
     flipped,
     fuse,
+    health,
+    colour,
+    gun,
+    barrel,
     age,
     revs,
     tank,
@@ -295,6 +409,10 @@ impl Car {
             wreck: false,
             flipped: 0.0,
             fuse: None,
+            health: HEALTH,
+            colour: None,
+            gun: 0,
+            barrel: 0,
             age: 0.0,
             revs: 0.0,
             tank: 1.0,
@@ -332,10 +450,49 @@ impl Car {
             .chain(&self.open)
             .all(|v| v.is_finite())
             && self.dents.iter().all(|d| (0.0..=1.0).contains(d))
+            && (0.0..=HEALTH).contains(&self.health)
+            && self.colour.is_none_or(|c| c <= 0xffffff)
+            && (0..=100).contains(&self.gun)
+            && self.barrel < self.handling().guns.len().max(1)
+    }
+
+    pub fn on_fire(&self) -> bool {
+        !self.wreck && self.health < BURNS
+    }
+
+    /// How far a motorbike leans, to its left: into a bend, or onto its stand
+    pub fn lean(&self) -> f32 {
+        if !self.handling().two_wheels || self.wreck || self.up().y < 0.5 {
+            return 0.0;
+        }
+        let speed = self.speed();
+        if self.driver().is_none() {
+            return 0.2 * (1.0 - speed.abs() / 3.0).max(0.0);
+        }
+        let sideways = speed * speed.abs() * self.wheels[0].turn.tan() / 1.5 / GRAVITY;
+        (sideways * 0.8).atan().clamp(-0.68, 0.68)
+    }
+
+    /// Where its model is drawn: a motorbike leans about the ground under it
+    pub fn shown(&self) -> Transform {
+        let rot = self.rot * Quat::from_rotation_z(-self.lean());
+        let down = Vec3::Y * 0.38;
+        Transform::from_translation(self.point(-down) + rot * down).with_rotation(rot)
+    }
+
+    /// Where somebody sitting on a motorbike is: their feet, if they stood there
+    pub fn rider(&self, player: usize) -> Option<Transform> {
+        let seat = self.seats.iter().position(|&s| s == Some(player))?;
+        let on = self.shown();
+        (self.handling().two_wheels)
+            .then(|| on.with_translation(on.transform_point(self.seat(seat) - Vec3::Y * HIPS)))
     }
 
     /// Where the hips of whoever is in a seat are, in the car
     fn seat(&self, seat: usize) -> Vec3 {
+        if self.handling().two_wheels {
+            return Vec3::new(0.0, 0.7, if seat == 0 { -0.2 } else { -0.55 });
+        }
         let side = if seat % 2 == 0 { 1.0 } else { -1.0 };
         Vec3::new(side * 0.36, self.handling().roof - 0.97, if seat < 2 { -0.15 } else { -0.8 })
     }
@@ -354,10 +511,18 @@ impl Car {
         if hit < 3.0 {
             return;
         }
+        self.push_in(at, (hit - 3.0) * 0.045);
+    }
+
+    /// The same for something small, at a place in the world
+    pub fn scratch(&mut self, at: Vec3, deep: f32) {
+        self.push_in(self.local(at), deep);
+    }
+
+    fn push_in(&mut self, at: Vec3, deep: f32) {
         let h = self.handling();
         let round = (at.x / h.side).atan2(at.z / h.front) / std::f32::consts::TAU * 8.0;
         let middle = round.round().rem_euclid(8.0) as usize;
-        let deep = (hit - 3.0) * 0.045;
         for (k, part) in [(0, 1.0), (1, 0.5), (7, 0.5)] {
             let dent = &mut self.dents[(middle + k) % 8];
             *dent = (*dent + deep * part).min(1.0);
@@ -383,7 +548,7 @@ impl Car {
     }
 
     /// and the other way round
-    fn local(&self, point: Vec3) -> Vec3 {
+    pub fn local(&self, point: Vec3) -> Vec3 {
         self.rot.inverse() * (point - self.pos) + MASS_AT
     }
 
@@ -435,7 +600,9 @@ pub fn body_points(h: &Handling) -> impl Iterator<Item = Vec3> {
     let roof_ends = [h.roof_back, -0.1, h.roof_front];
     let along = (0..=11).map(move |i| back + (front - back) * i as f32 / 11.0);
     let sides = along.flat_map(move |z| [-side, side].map(|x| Vec3::new(x, 0.3, z)));
-    let ends = [-0.4, 0.0, 0.4].into_iter().flat_map(move |x| [back, front].map(|z| Vec3::new(x, 0.3, z)));
+    let inner = (side / 2.0).min(0.4);
+    let ends =
+        [-inner, 0.0, inner].into_iter().flat_map(move |x| [back, front].map(|z| Vec3::new(x, 0.3, z)));
     let corners = [-side, side].into_iter().flat_map(move |x| {
         [back, front].into_iter().flat_map(move |z| [bottom, deck].map(|y| Vec3::new(x, y, z)))
     });
@@ -638,6 +805,17 @@ impl Game {
             }
         }
 
+        // Two wheels stand for as long as somebody rides them, or on their stand
+        if h.two_wheels && !car.wreck && (car.driver().is_some() || grounded > 0 && up.y > 0.5) {
+            let tilt = up.cross(Vec3::Y).dot(forward);
+            let wanted = if up.y < 0.0 { 9.0 * tilt.signum() } else { tilt * 9.0 };
+            let rolling = car.spin.dot(forward);
+            car.spin += forward * (wanted - rolling) * (STEP * 14.0);
+            if car.driver().is_some() && up.y < 0.5 && grounded == 0 && car.vel.y < 1.5 {
+                car.vel.y += 30.0 * STEP;
+            }
+        }
+
         if car.burning && grounded >= 2 && speed < h.nitro.1 {
             car.vel += forward * h.nitro.0 * STEP;
         }
@@ -689,7 +867,7 @@ impl Game {
 
         // Rolling over, as in GTA V: the steering rocks a car that is not on its wheels
         car.air_time = if grounded == 0 { car.air_time + STEP } else { 0.0 };
-        if !car.wreck && car.driver().is_some() && (grounded == 0 || up.y < 0.35) {
+        if !car.wreck && !h.two_wheels && car.driver().is_some() && (grounded == 0 || up.y < 0.35) {
             let strength = if touching { 34.0 } else { 7.0 };
             let rolling = car.spin.dot(forward);
             if c.steer != 0.0 && rolling * c.steer.signum() < 3.5 {
@@ -753,6 +931,10 @@ impl Game {
             blast.1 += TICK;
         }
         self.blasts.retain(|b| b.1 < BLAST_TIME);
+        for tracer in &mut self.tracers {
+            tracer.2 += TICK;
+        }
+        self.tracers.retain(|t| t.2 < crate::guns::TRACER_TIME);
 
         let data = self.data.clone();
         let mut cars = std::mem::take(&mut self.cars);
@@ -801,19 +983,31 @@ impl Game {
         }
         self.move_flaps(&mut cars);
         let mut exploding = Vec::new();
+        let mut thrown_off = Vec::new();
         for (car, hit) in cars.iter_mut().zip(hits) {
             car.age += TICK;
             car.quiet -= TICK;
             if hit.0 > 3.5 && car.quiet <= 0.0 {
                 car.quiet = 0.4;
                 car.dent(hit.0, hit.1);
+                if !car.wreck {
+                    let harm = (hit.0 - HARMLESS) * CRASH_HARM * car.handling().frail;
+                    car.health = (car.health - harm).max(0.0);
+                }
+                if car.handling().two_wheels && hit.0 > THROWN_OFF {
+                    thrown_off.extend(car.seats.iter().flatten().map(|&i| (i, hit.0)));
+                }
                 let at = in_units(car.pos);
                 self.sounds.push((Sound::Crash, [at.0, at.1, at.2]));
             }
             if car.wreck {
                 continue;
             }
-            car.flipped = if car.up().y < -0.3 { car.flipped + TICK } else { 0.0 };
+            let over = car.up().y < -0.3 && !car.handling().two_wheels;
+            car.flipped = if over { car.flipped + TICK } else { 0.0 };
+            if car.on_fire() {
+                car.fuse.get_or_insert(BURN_TIME);
+            }
             if let Some(fuse) = &mut car.fuse {
                 *fuse -= TICK;
             }
@@ -823,6 +1017,10 @@ impl Game {
         }
         self.cars = cars;
 
+        for (player, hit) in thrown_off {
+            self.throw_off(player, hit);
+        }
+        self.fire_guns();
         for id in exploding {
             self.explode(id);
         }
@@ -831,6 +1029,19 @@ impl Game {
             self.carry(i);
             self.bump_player(i);
         }
+    }
+
+    /// Somebody's motorbike hit something, and they did not stop with it
+    fn throw_off(&mut self, index: usize, hit: f32) {
+        let p = &self.players[index];
+        let Some(car) = self.car_of(p).filter(|_| p.entry.is_none()) else { return };
+        let way = (car.forward() * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::Z);
+        let vel = way * (hit * 0.5).min(9.0) + Vec3::Y * (2.0 + hit * 0.12).min(5.0);
+        let (yaw, from) = (p.yaw, in_units(car.pos));
+        self.leave_car(index, true);
+        let (down, yaw) = Self::thrown(vel, yaw);
+        self.knock_over(index, down, yaw);
+        self.hurt(index, Self::harm(hit * 0.75), (from.0, from.2));
     }
 
     /// Blow a car up, with everybody in it and around it
@@ -843,6 +1054,8 @@ impl Game {
         self.blasts.push((middle, 0.0));
         let car = &mut self.cars[at];
         car.wreck = true;
+        car.health = 0.0;
+        car.fuse = None;
         car.age = 0.0;
         car.flipped = 0.0;
         car.revs = 0.0;
@@ -854,7 +1067,7 @@ impl Game {
         for (i, other) in self.cars.iter_mut().enumerate() {
             let away = other.pos - middle;
             if i != at && !other.wreck && away.length() < DEADLY + 1.0 {
-                other.fuse.get_or_insert(0.5);
+                other.fuse = Some(other.fuse.map_or(0.5, |fuse| fuse.min(0.5)));
                 other.vel += away.normalize_or(Vec3::Y) * 3.0 + Vec3::Y * 2.0;
             }
         }
@@ -916,7 +1129,9 @@ impl Game {
     /// The car a player could get into now, if it is the right way up and slow enough
     pub fn can_enter(&self, p: &Player) -> Option<&Car> {
         self.car_by(p).filter(|car| {
-            p.on_feet() && car.up().y > 0.2 && car.vel.length() < 5.0 && car.free_seat().is_some()
+            // (a motorbike that lies there is picked up)
+            let stands = car.up().y > if car.handling().two_wheels { -1.1 } else { 0.2 };
+            p.on_feet() && stands && car.vel.length() < 5.0 && car.free_seat().is_some()
         })
     }
 
@@ -1105,7 +1320,12 @@ impl Game {
         p.cam_goal = look;
         // (first person is from the bonnet, as their windows are painted on)
         let h = car.handling();
-        let (x, y, z) = in_units(car.point(Vec3::new(0.0, h.deck + 0.3, h.front * 0.45)));
+        let eyes = if h.two_wheels {
+            Vec3::new(0.0, 1.25, 0.15)
+        } else {
+            Vec3::new(0.0, h.deck + 0.3, h.front * 0.45)
+        };
+        let (x, y, z) = in_units(car.point(eyes));
         let nose = (car.forward().y.clamp(-1.0, 1.0).asin() * 4096.0 / std::f32::consts::TAU) as i32;
         self.chase_camera(&mut p, fast, self.turned[index], [x, y, z], nose);
         self.players[index] = p;
@@ -1291,6 +1511,17 @@ impl Game {
         self.next_car += 1;
         car.id = self.next_car;
         self.cars.push(car);
+        Ok(())
+    }
+
+    /// Give the car a player is in another colour, or None for its own
+    pub fn respray(&mut self, index: usize, colour: Option<u32>) -> Result<(), String> {
+        let id = self.players[index].car.ok_or("You are not in a vehicle")?;
+        let at = self.car_index(id).ok_or("You are not in a vehicle")?;
+        if self.cars[at].wreck {
+            return Err("There is nothing left to paint".into());
+        }
+        self.cars[at].colour = colour;
         Ok(())
     }
 
@@ -1736,6 +1967,9 @@ mod tests {
         for kind in 0..CAR_NAMES.len() {
             let mut g = beside_a_car();
             g.cars[0].kind = kind;
+            g.cars[0].pos.y += 0.3;
+            let (x, _, z) = in_units(g.cars[0].point(Vec3::X * (HANDLING[kind].side + 0.5)));
+            g.stand(0, (x, z, 0));
             hold(&mut g, 30, [0; 2]);
             let car = &g.cars[0];
             for (wheel, hub) in car.wheels.iter().zip(&g.data.cars[kind].hubs) {
@@ -1748,7 +1982,7 @@ mod tests {
             hold(&mut g, 120, [UP, 0]);
             let fast = g.cars[0].speed();
             println!("{}: {fast} m/s after 4 s", CAR_NAMES[kind]);
-            assert!(fast > [20.0, 30.0, 24.0][kind] && g.cars[0].up().y > 0.99);
+            assert!(fast > [20.0, 30.0, 24.0, 19.0, 26.0][kind] && g.cars[0].up().y > 0.99);
             // and it turns without falling over
             let before = g.cars[0].forward();
             let mut level = 1.0f32;

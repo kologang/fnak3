@@ -10,9 +10,10 @@ use bevy::{
     prelude::*,
 };
 
-use crate::car::CAR_NAMES;
+use crate::car::{CAR_NAMES, FOUR_WHEELED};
 use crate::game::{Game, Request, State};
 use crate::hud::can_draw;
+use crate::paint::{colour, COLOURS};
 use crate::Running;
 
 /// For the player who types. Both are as long
@@ -149,7 +150,9 @@ impl Console {
     fn submit(&mut self, game: &mut Game) {
         let line = std::mem::take(&mut self.input).text;
         self.say(Ink::Typed, format!("{}{line}", self.prompt()));
-        if !line.trim().is_empty() {
+        if line.trim().eq_ignore_ascii_case("clear") {
+            self.lines.clear();
+        } else if !line.trim().is_empty() {
             if self.remote {
                 self.outgoing.push(line.clone());
             } else {
@@ -166,7 +169,7 @@ impl Console {
     }
 
     pub fn say(&mut self, ink: Ink, line: String) {
-        self.lines.push((ink, line));
+        self.lines.extend(line.split('\n').map(|line| (ink, line.to_string())));
         let extra = self.lines.len().saturating_sub(MAX_LINES);
         self.lines.drain(..extra);
     }
@@ -266,6 +269,43 @@ pub fn update(
     console.blink += time.delta_secs();
 }
 
+/// Every command: how it is used, and what it does
+const HELP: [(&str, &str); 9] = [
+    ("help", "this list. \"help spawn\" for one command"),
+    ("sv_cheats 0/1", "host: cheats for everybody"),
+    ("host_cheats 0/1", "host: cheats for the host only"),
+    ("noclip [p1/p2]", "cheat: fly through walls"),
+    ("spawn <what>", "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross or enemy"),
+    ("flip", "cheat: turn your car over"),
+    ("respray <colour>", "paint your vehicle: a name, #ff8000 or default. \"respray\" lists them"),
+    ("clear", "empty the console"),
+    ("keys", "up/down: earlier commands, ctrl+v: paste, ` or F12: close"),
+];
+
+/// What can be spawned with wheels, in the words it is asked for
+fn vehicle(words: &[&str]) -> Option<usize> {
+    let name = words.join(" ").to_ascii_lowercase().replace('-', " ");
+    let numbered = |rest: &str, first: usize, end: usize| {
+        let number: usize = rest.trim().parse().ok()?;
+        (first..end).nth(number.checked_sub(1)?)
+    };
+    let (car, motor) = (name.strip_prefix("car "), name.strip_prefix("motor "));
+    if let Some(kind) = car.and_then(|rest| numbered(rest, 0, FOUR_WHEELED)) {
+        return Some(kind);
+    }
+    if let Some(kind) = motor.and_then(|rest| numbered(rest, FOUR_WHEELED, CAR_NAMES.len())) {
+        return Some(kind);
+    }
+    let kind = match motor.or(car).unwrap_or(&name) {
+        "truck" | "guntruck" | "gun truck" => "gun-truck",
+        "cross" | "motocross" | "motorcross" | "moto cross" | "motor cross" | "motor" | "dirt bike" => {
+            "cross"
+        }
+        other => other,
+    };
+    CAR_NAMES.iter().position(|name| *name == kind)
+}
+
 /// The player called "name"
 fn find_player(name: &str) -> Option<usize> {
     ["p1", "p2"].iter().position(|p| p.eq_ignore_ascii_case(name))
@@ -298,6 +338,36 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
                 game.set_cheats(game.sv_cheats, on);
             }
             Ok(format!("{name} = {}", on as i32))
+        }
+        "help" | "?" => {
+            let shown = |(usage, what): &(&str, &str)| format!("{usage} - {what}");
+            match args {
+                [] => Ok(HELP.iter().map(shown).collect::<Vec<_>>().join("\n")),
+                [what, ..] => HELP
+                    .iter()
+                    .find(|h| h.0.split(' ').next().is_some_and(|name| name.eq_ignore_ascii_case(what)))
+                    .map(shown)
+                    .ok_or_else(|| format!("No command called {what}")),
+            }
+        }
+        "respray" => {
+            if args.is_empty() {
+                let names: Vec<&str> = COLOURS.iter().map(|c| c.0).collect();
+                return Ok(format!("Usage: respray <colour>. Colours: {}, default", names.join(", ")));
+            }
+            let wanted = args.join(" ").to_ascii_lowercase();
+            let paint =
+                match wanted.as_str() {
+                    "default" | "original" | "reset" | "none" => None,
+                    name => Some(colour(name).ok_or_else(|| {
+                        format!("No colour called {name}. Type \"respray\" to see them all")
+                    })?),
+                };
+            if game.state != State::Play {
+                return Err("Can't use respray outside a game".into());
+            }
+            game.respray(who, paint)?;
+            Ok(format!("Resprayed your vehicle: {wanted}"))
         }
         "noclip" => {
             let target = match args {
@@ -343,29 +413,18 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             Ok("Flipped your car".into())
         }
         "spawn" => {
-            // "spawn car 2", "spawn car lambo" or "spawn lambo"
-            // and "spawn enemy"
+            // "spawn car 2", "spawn car lambo", "spawn lambo" or "spawn motor 1", and
+            // "spawn enemy"
             let enemy = match args {
                 [what] | [what, "1"] => what.eq_ignore_ascii_case("enemy"),
                 _ => false,
             };
-            let known = |name: &str| CAR_NAMES.iter().position(|car| car.eq_ignore_ascii_case(name));
+            let usage = "spawn car 1-4, renault, lambo, bmw, truck, motor 1, cross or enemy";
             let kind = match args {
+                [] => return Err(format!("Usage: {usage}")),
                 _ if enemy => 0,
-                [car, name] if car.eq_ignore_ascii_case("car") && known(name).is_some() => {
-                    known(name).unwrap_or_default()
-                }
-                [car, number] if car.eq_ignore_ascii_case("car") => {
-                    let number: Option<usize> = number.parse().ok();
-                    number
-                        .and_then(|n| n.checked_sub(1))
-                        .filter(|&n| n < CAR_NAMES.len())
-                        .ok_or_else(|| format!("No such car: there are 1 to {}", CAR_NAMES.len()))?
-                }
-                [car] if !car.eq_ignore_ascii_case("car") => {
-                    known(car).ok_or_else(|| format!("Nothing called {car} to spawn"))?
-                }
-                _ => return Err("Usage: spawn car 1 to 3, spawn renault, lambo, bmw or enemy".into()),
+                _ => vehicle(args)
+                    .ok_or_else(|| format!("Nothing called {} to spawn. Usage: {usage}", args.join(" ")))?,
             };
             if !game.may_cheat(who, who) {
                 return Err("Can't use cheat command spawn unless sv_cheats is 1".into());
@@ -457,12 +516,23 @@ mod tests {
         run(&mut g, 0, "spawn Renault").unwrap();
         run(&mut g, 0, "spawn car renault").unwrap();
         assert_eq!(g.cars.len(), 3);
-        for line in ["spawn", "spawn car bike", "spawn car", "spawn car 0", "spawn car 4", "spawn bike"] {
+        for line in ["spawn", "spawn car bike", "spawn car", "spawn car 0", "spawn car 5", "spawn motor 2"] {
             assert!(run(&mut g, 0, line).is_err(), "{line}");
         }
         assert_eq!(g.cars.len(), 3);
-        for (line, kind) in [("spawn lambo", 1), ("spawn car 2", 1), ("spawn car bmw", 2), ("spawn car 3", 2)]
-        {
+        for (line, kind) in [
+            ("spawn lambo", 1),
+            ("spawn car 2", 1),
+            ("spawn car bmw", 2),
+            ("spawn car 3", 2),
+            ("spawn car 4", 3),
+            ("spawn truck", 3),
+            ("spawn gun-truck", 3),
+            ("spawn cross", 4),
+            ("spawn motor 1", 4),
+            ("spawn motor cross", 4),
+            ("spawn motocross", 4),
+        ] {
             g.cars.clear();
             run(&mut g, 0, line).unwrap();
             assert_eq!(g.cars[0].kind, kind);
@@ -481,6 +551,41 @@ mod tests {
         g.players[0].sit(id);
         run(&mut g, 0, "flip").unwrap();
         assert!(g.cars[0].up().y < -0.9);
+    }
+
+    #[test]
+    fn help_knows_every_command() {
+        let mut g = playing();
+        let all = run(&mut g, 1, "help").unwrap();
+        for name in ["sv_cheats", "host_cheats", "noclip", "spawn", "flip", "respray"] {
+            assert!(all.contains(name), "{name}");
+            assert!(run(&mut g, 0, &format!("help {name}")).unwrap().starts_with(name));
+            let answer = run(&mut g, 0, name);
+            assert!(!answer.is_err_and(|e| e.contains("Unknown")), "{name}");
+        }
+        assert!(run(&mut g, 0, "help nothing").is_err());
+        assert!(all.chars().all(|c| can_draw(c) || c == '\n'));
+    }
+
+    #[test]
+    fn respraying_needs_no_cheats_but_a_vehicle() {
+        let mut g = playing();
+        assert!(run(&mut g, 1, "respray purple").unwrap_err().contains("not in a vehicle"));
+        g.spawn_car(1, 4).unwrap();
+        g.cars[0].seats[0] = Some(1);
+        let id = g.cars[0].id;
+        g.players[1].sit(id);
+        assert!(run(&mut g, 0, "respray purple").is_err());
+        run(&mut g, 1, "respray purple").unwrap();
+        assert_eq!(g.cars[0].colour, Some(0x7a1ec8));
+        run(&mut g, 1, "respray Light Blue").unwrap();
+        assert_eq!(g.cars[0].colour, Some(0x70b8ff));
+        assert!(run(&mut g, 1, "respray nothing").is_err());
+        assert!(run(&mut g, 1, "respray").unwrap().contains("purple"));
+        let mut other = Game::new(g.data.clone());
+        assert!(other.restore(&g.snapshot()) && other.cars[0].colour == g.cars[0].colour);
+        run(&mut g, 1, "respray default").unwrap();
+        assert_eq!(g.cars[0].colour, None);
     }
 
     #[test]

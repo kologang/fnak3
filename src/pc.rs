@@ -39,8 +39,8 @@ const LESS: i32 = 4;
 const LOGO: f32 = 5.5;
 const WELCOME: f32 = 7.5;
 /// How many metres away its sound is half as loud, and is gone
-const REACH: f32 = 4.0;
-const SILENT: f32 = 24.0;
+const REACH: f32 = 14.0;
+const SILENT: f32 = 90.0;
 /// and from how far one may look at the screen
 const WATCHED: f32 = 14.0;
 /// Pixels a second, with the stick all the way over
@@ -419,6 +419,8 @@ impl Pc {
             self.keys.push(code);
         }
         let ctrl = held & browser::CTRL != 0;
+        // (by what it means, too, as keys can be swapped)
+        let enter = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) || event.logical_key == Key::Enter;
         if down && ctrl && code == KeyCode::KeyV {
             return !event.repeat;
         }
@@ -430,7 +432,7 @@ impl Pc {
             if !down {
                 return false;
             }
-            if code == KeyCode::Enter || code == KeyCode::NumpadEnter {
+            if enter {
                 self.enter();
             } else if ctrl && code == KeyCode::KeyA {
                 self.all = true;
@@ -451,6 +453,11 @@ impl Pc {
                 }
                 line.edit(event, ctrl, MOST_TYPED, |c| !c.is_control());
             }
+            return false;
+        }
+        // With the arrow on the address or its button, Enter is that button as well
+        if down && enter && matches!(place_at(self.cursor), Some(Place::Address | Place::Go)) {
+            self.go(&self.page().url);
             return false;
         }
         let Some(browser) = &self.browser else { return false };
@@ -1012,6 +1019,13 @@ mod tests {
         pc.key(&typing(KeyCode::KeyA, Key::Character("a".into()), "a"), browser::CTRL, None);
         pc.key(&typing(KeyCode::KeyX, Key::Character("x".into()), "x"), 0, None);
         assert_eq!(pc.address.as_ref().unwrap().text, "x");
+        // Enter is the button next to it, whichever key that is
+        for code in [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::CapsLock] {
+            assert!(pc.address.is_some());
+            pc.key(&typing(code, Key::Enter, "\r"), 0, None);
+            assert!(pc.address.is_none(), "{code:?}");
+            pc.press(0);
+        }
         // and elsewhere it is left
         pc.cursor = Vec2::new(300.0, 500.0);
         pc.press(0);

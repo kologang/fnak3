@@ -62,6 +62,8 @@ pub struct PoseInput {
     pub jump: Option<(bool, i32)>,
     /// getting into a car: how far they sit, out of 256
     pub sit: Option<i32>,
+    /// with both hands on a motorbike's handlebars
+    pub riding: bool,
     /// knocked over
     pub down: Option<Lying>,
     pub equipped: bool,
@@ -234,6 +236,26 @@ fn turn_legs(model: &Model, verts: &mut [V3], legs: i32, lean: i32) {
     }
 }
 
+/// Both hands out in front, apart, as on handlebars
+fn hold_bars(model: &Model, blended: &mut [V3]) {
+    let still = model.frame(0);
+    let chest: V3 = std::array::from_fn(|k| blended[model.chest][k] - still[model.chest][k]);
+    let total = model.arm_verts.len();
+    for i in 0..total {
+        let ready = model.arm_poses[ARM_READY * total + i];
+        let v = &mut blended[model.arm_verts[i]];
+        // (the further forward, the further apart)
+        let side = if i >= model.arm_right { 1 } else { -1 };
+        let out = (-ready[2]).max(0) * 40 / 100 * side;
+        // (and further down)
+        let low = (-ready[2]).max(0) * 55 / 100;
+        let to = [ready[0] + chest[0] + out, ready[1] + chest[1] + low, ready[2] * 5 / 4 + chest[2]];
+        for k in 0..3 {
+            v[k] += (to[k] - v[k]) * model.arm_weights[i] / 255;
+        }
+    }
+}
+
 impl Pose {
     /// Put the feet on a floor that rises by "slope" (256ths) to the left, right,
     /// back and front: the legs give way or stretch, and the body stays upright.
@@ -319,6 +341,9 @@ pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
     if p.legs != 0 && p.jump.is_none() && p.sit.is_none() && p.death.is_none() {
         let lean = if p.equipped { 0 } else { p.legs / 4 };
         turn_legs(model, &mut out.body, p.legs, lean);
+    }
+    if p.riding {
+        hold_bars(model, &mut out.body);
     }
     if !p.equipped {
         if let Some((t, dir)) = p.death {

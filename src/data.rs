@@ -92,6 +92,7 @@ pub struct Gun {
 }
 
 /// A piece of a car, in metres
+#[derive(Default)]
 pub struct CarPart {
     pub pos: Vec<Vec3>,
     pub uv: Vec<Vec2>,
@@ -118,6 +119,8 @@ pub struct CarModel {
     /// where those middles are
     pub hubs: [Vec3; 4],
     pub textures: Vec<Texture>,
+    /// for each of them, which texels are paint, and how light: see paint.rs
+    pub shades: Vec<Vec<f32>>,
 }
 
 /// The PC on the table, where it stands in the world
