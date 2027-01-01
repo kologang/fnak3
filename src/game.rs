@@ -8,6 +8,7 @@ use bevy::math::Vec3;
 
 use crate::car::{Car, Controls};
 use crate::data::{GameData, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
+use crate::enemy::{Enemy, MAX_ENEMIES};
 use crate::fence::Fence;
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Lying, Pose, PoseInput, COCK_TIME};
@@ -201,7 +202,7 @@ impl Down {
         }
     }
 
-    fn makes_sense(&self) -> bool {
+    pub fn makes_sense(&self) -> bool {
         self.vel.is_finite()
             && (0..1_000_000).contains(&self.time)
             && self.turn.abs() < 20000
@@ -362,6 +363,10 @@ impl Player {
         self.swing = 0;
     }
 
+    pub fn jump_is_on(&self) -> bool {
+        self.jump.is_some()
+    }
+
     pub fn move_to(&mut self, x: i32, z: i32, floor: i32) {
         (self.px, self.pz, self.height) = (x, z, floor);
         self.fx = x * 4096;
@@ -439,7 +444,7 @@ pub struct Game {
     pub skin: (usize, usize),
     pub players: [Player; 2],
     pub gate: Gate,
-    gate_time: i32,
+    pub gate_time: i32,
     pub gate_slide: i32,
     /// ticks since somebody died, None while all live
     pub round_time: Option<i32>,
@@ -458,6 +463,10 @@ pub struct Game {
     /// what has become of each panel of `Map::fences`
     pub fences: Vec<Fence>,
     pub blasts: Vec<(Vec3, f32)>,
+    pub enemies: Vec<Enemy>,
+    pub next_enemy: u32,
+    /// for the enemies' chances
+    pub dice: u32,
     /// the number the last car got
     pub next_car: u32,
     /// the player at this computer, when the other one is at another
@@ -490,6 +499,9 @@ impl Game {
             cars: Vec::new(),
             fences: vec![Fence::default(); count],
             blasts: Vec::new(),
+            enemies: Vec::new(),
+            next_enemy: 0,
+            dice: 20127,
             next_car: 0,
             online: None,
             request: None,
@@ -526,6 +538,7 @@ impl Game {
         // (only those that are not as they were built)
         let changed = self.fences.iter().enumerate().filter(|f| *f.1 != Fence::default());
         changed.map(|(i, f)| (i as u32, *f)).collect::<Vec<(u32, Fence)>>().put(&mut out);
+        (self.enemies.clone(), self.next_enemy).put(&mut out);
         out
     }
 
@@ -537,6 +550,7 @@ impl Game {
         let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
         let Some(changed) = Vec::<(u32, Fence)>::get(&mut from) else { return false };
+        let Some((enemies, next_enemy)) = <(Vec<Enemy>, u32)>::get(&mut from) else { return false };
         let mut fences = vec![Fence::default(); self.data.map.fences.len()];
         for (i, fence) in changed {
             match fences.get_mut(i as usize) {
@@ -548,6 +562,8 @@ impl Game {
             players.iter().all(|p| p.makes_sense(self.data.models.len(), self.data.wardrobe.shirts()))
                 && cars.iter().all(|car| car.makes_sense(self.data.cars.len()))
                 && cars.len() <= crate::car::MAX_CARS
+                && enemies.len() <= MAX_ENEMIES
+                && enemies.iter().all(Enemy::makes_sense)
                 && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
                 && (0..=self.data.map.gate_slide).contains(&gate.2)
                 && rules.0.is_none_or(|t| (0..=ROUND_END).contains(&t));
@@ -560,6 +576,7 @@ impl Game {
         self.cars = cars;
         (self.blasts, self.next_car, self.previous) = (blasts, next_car, previous);
         self.fences = fences;
+        (self.enemies, self.next_enemy) = (enemies, next_enemy);
         true
     }
 
@@ -974,17 +991,30 @@ impl Game {
         // for those who cannot, or do not care to
         let level = p.pitch == REST_PITCH;
 
-        let other = index ^ 1;
-        let target = &self.players[other];
-        if target.is_playing() && target.hearts > 0 {
-            let feet = [target.px, target.py, target.pz];
+        // the nearest of those it would hit
+        let hit = self.targets(index).into_iter().filter(|&(feet, _)| {
             let middle = Vec3::new(feet[0] as f32, (feet[1] - 250) as f32, feet[2] as f32);
             let direct =
                 Self::hit_along(eye, way, feet).is_some_and(|along| self.clear(chest, eye + way * along));
-            if direct || level && self.level_shot(index, feet) && self.clear(chest, middle) {
-                self.hurt(other, 1, (p.px, p.pz));
-            }
+            direct || level && self.level_shot(index, feet) && self.clear(chest, middle)
+        });
+        let away = |feet: V3| (feet[0] - p.px).abs() + (feet[2] - p.pz).abs();
+        match hit.min_by_key(|t| away(t.0)) {
+            Some((_, Some(enemy))) => self.hurt_enemy(enemy, 1, (p.px, p.pz)),
+            Some((_, None)) => self.hurt(index ^ 1, 1, (p.px, p.pz)),
+            None => {}
         }
+    }
+
+    /// The feet of whoever can be shot by a player, and which enemy they are
+    fn targets(&self, index: usize) -> Vec<(V3, Option<usize>)> {
+        let other = &self.players[index ^ 1];
+        let enemies = self.enemies.iter().enumerate().filter(|(_, e)| e.is_up());
+        let mut out: Vec<_> = enemies.map(|(i, e)| (e.feet(), Some(i))).collect();
+        if other.is_playing() && other.hearts > 0 {
+            out.push(([other.px, other.py, other.pz], None));
+        }
+        out
     }
 
     /// Whether a shot straight ahead passes close enough to somebody
@@ -1669,6 +1699,7 @@ impl Game {
         self.round_time = None;
         self.cars.clear();
         self.blasts.clear();
+        self.enemies.clear();
         self.fences = vec![Fence::default(); self.data.map.fences.len()];
     }
 
@@ -1887,6 +1918,7 @@ impl Game {
             }
             self.update_gate(dt);
             self.update_cars();
+            self.update_enemies(dt);
         } else {
             self.update_player(0, dt);
         }

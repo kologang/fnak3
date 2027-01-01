@@ -332,8 +332,14 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
         }
         "spawn" => {
             // "spawn car 2", "spawn car lambo" or "spawn lambo"
+            // and "spawn enemy"
+            let enemy = match args {
+                [what] | [what, "1"] => what.eq_ignore_ascii_case("enemy"),
+                _ => false,
+            };
             let known = |name: &str| CAR_NAMES.iter().position(|car| car.eq_ignore_ascii_case(name));
             let kind = match args {
+                _ if enemy => 0,
                 [car, name] if car.eq_ignore_ascii_case("car") && known(name).is_some() => {
                     known(name).unwrap_or_default()
                 }
@@ -347,7 +353,7 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
                 [car] if !car.eq_ignore_ascii_case("car") => {
                     known(car).ok_or_else(|| format!("Nothing called {car} to spawn"))?
                 }
-                _ => return Err("Usage: spawn car 1 to 3, or spawn renault, lambo or bmw".into()),
+                _ => return Err("Usage: spawn car 1 to 3, spawn renault, lambo, bmw or enemy".into()),
             };
             if !game.may_cheat(who, who) {
                 return Err("Can't use cheat command spawn unless sv_cheats is 1".into());
@@ -356,7 +362,11 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
                 return Err("Can't use spawn outside a game".into());
             }
             if game.players[who].hearts <= 0 {
-                return Err("The dead can't spawn cars".into());
+                return Err("The dead can't spawn anything".into());
+            }
+            if enemy {
+                game.spawn_enemy(who)?;
+                return Ok("Spawned an enemy".into());
             }
             game.spawn_car(who, kind)?;
             Ok(format!("Spawned {}", CAR_NAMES[kind]))
@@ -426,7 +436,11 @@ mod tests {
     fn spawn_makes_a_car() {
         let mut g = playing();
         assert!(run(&mut g, 0, "spawn car 1").is_err());
+        assert!(run(&mut g, 0, "spawn enemy").is_err() && g.enemies.is_empty());
         run(&mut g, 0, "sv_cheats 1").unwrap();
+        run(&mut g, 0, "spawn enemy").unwrap();
+        assert_eq!(g.enemies.len(), 1);
+        g.enemies.clear();
         run(&mut g, 0, "spawn car 1").unwrap();
         run(&mut g, 0, "spawn Renault").unwrap();
         run(&mut g, 0, "spawn car renault").unwrap();

@@ -4,6 +4,7 @@
 
 mod car;
 mod characters;
+mod enemy;
 mod gun;
 mod map;
 mod shirts;
@@ -35,6 +36,7 @@ pub fn game_data() -> GameData {
         map: map::load(&Glb::open(&models.join("deathmatch.glb"))),
         models: wardrobe.plain(),
         wardrobe,
+        enemy: enemy::load(&Glb::open(&models.join("enemy.glb"))),
         gun: gun::load(&Glb::open(&models.join("usp.glb"))),
         cars: crate::car::CAR_NAMES
             .map(|n| car::load(&Glb::open(&models.join(format!("{n}.glb"))), n))

@@ -755,6 +755,7 @@ mod tests {
             }
             if tick % 300 == 0 {
                 let _ = a.spawn_car(tick / 300 % 2, tick / 300 % 3);
+                let _ = a.spawn_enemy(tick / 300 % 2);
             }
             if tick % 700 == 0 {
                 let _ = a.flip_car(0);

@@ -46,6 +46,7 @@ impl FencePanel {
     }
 }
 
+#[derive(Default)]
 pub struct Texture {
     pub size: u32,
     pub rgba: Vec<u8>,
@@ -151,12 +152,37 @@ pub struct Map {
     pub gate_slide: i32,
 }
 
+/// The enemies' frames: a round of walking, the same with the gun up, standing with
+/// it lowered and up, and then ever deeper crouches
+pub const ENEMY_STEPS: usize = 20;
+pub const ENEMY_AIM_WALK: usize = ENEMY_STEPS;
+pub const ENEMY_LOW: usize = 2 * ENEMY_STEPS;
+pub const ENEMY_AIM: usize = ENEMY_LOW + 1;
+pub const ENEMY_CROUCH: usize = ENEMY_LOW + 2;
+pub const ENEMY_CROUCHES: usize = 5;
+
+pub struct EnemyModel {
+    pub frames: Vec<Vec<V3>>,
+    pub parts: [EnemyPart; 2],
+    /// the end of the gun when it is up
+    pub muzzle: V3,
+}
+
+/// What has the same texture: every three vertices are a triangle
+#[derive(Default)]
+pub struct EnemyPart {
+    pub verts: Vec<usize>,
+    pub uvs: Vec<[f32; 2]>,
+    pub tex: Texture,
+}
+
 pub struct GameData {
     pub map: Map,
     /// the characters in their own clothes
     pub models: Vec<Model>,
     pub wardrobe: Wardrobe,
     pub gun: Gun,
+    pub enemy: EnemyModel,
     /// in the order of `car::CAR_NAMES`
     pub cars: Vec<CarModel>,
 }

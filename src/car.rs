@@ -168,7 +168,7 @@ const LEAVE: i32 = 50;
 const HIPS: f32 = 185.0 / UNITS;
 
 /// What a car does to people: from these speeds on it knocks them over, and kills
-const KNOCKS_OVER: f32 = 3.5;
+pub const KNOCKS_OVER: f32 = 3.5;
 const DEADLY_SPEED: f32 = 13.0;
 
 /// How near one has to be to get in
@@ -449,7 +449,7 @@ fn approach(value: f32, target: f32, step: f32) -> f32 {
 }
 
 /// The game's units, for a point in metres
-fn in_units(p: Vec3) -> (i32, i32, i32) {
+pub fn in_units(p: Vec3) -> (i32, i32, i32) {
     ((p.x * UNITS) as i32, (-p.y * UNITS) as i32, (-p.z * UNITS) as i32)
 }
 
@@ -856,6 +856,8 @@ impl Game {
         let data = self.data.clone();
         fence::blow_down(&mut self.fences, &data.map.fences, middle, DEADLY + 1.0);
 
+        self.blast_enemies(middle, DEADLY, HARMFUL);
+
         // Once somebody has won, nobody else dies
         let over = self.round_time.is_some();
         for i in 0..2 {
@@ -1102,7 +1104,7 @@ impl Game {
 
     /// Somebody at "at" touches a car: how fast it comes at them, and the ways out,
     /// the shortest first
-    fn touched(car: &Car, at: Vec3) -> Option<(f32, [Vec3; 2])> {
+    pub fn touched(car: &Car, at: Vec3) -> Option<(f32, [Vec3; 2])> {
         let q = car.local(at);
         let h = car.handling();
         let margin = 0.25;
@@ -1117,7 +1119,7 @@ impl Game {
     }
 
     /// How many hearts being hit at a speed costs
-    fn harm(speed: f32) -> i32 {
+    pub fn harm(speed: f32) -> i32 {
         match speed {
             s if s > DEADLY_SPEED => MAX_HEARTS,
             s if s > 10.0 => 3,
@@ -1147,7 +1149,7 @@ impl Game {
     }
 
     /// How a car at a speed throws whoever it hits
-    fn throw(car: &Car, at: Vec3, speed: f32) -> Vec3 {
+    pub fn throw(car: &Car, at: Vec3, speed: f32) -> Vec3 {
         let way = car.velocity_at(at).with_y(0.0).normalize_or(car.forward());
         // (at a higher speed they go up, and it passes underneath)
         let on = if speed > 9.0 { 0.6 } else { 0.95 };
@@ -1157,7 +1159,7 @@ impl Game {
 
     /// Whatever a car does to somebody who is down already: they roll over it, or it
     /// stands on them. True each time that costs a heart
-    fn car_on_top(&self, down: &mut Down, at: Vec3, y: &mut i32) -> bool {
+    pub fn car_on_top(&self, down: &mut Down, at: Vec3, y: &mut i32) -> bool {
         let mut on_top = false;
         for car in &self.cars {
             let (q, h) = (car.local(at), car.handling());

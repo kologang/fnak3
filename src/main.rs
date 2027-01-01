@@ -4,6 +4,8 @@ mod car;
 mod carview;
 mod console;
 mod data;
+mod enemy;
+mod enemyview;
 mod fence;
 mod game;
 mod hud;
@@ -153,7 +155,7 @@ fn main() {
         .init_resource::<Net>()
         .insert_resource(Pads::new(settings.pads.clone()))
         .insert_resource(Saved(settings))
-        .add_systems(Startup, (scene::setup, carview::setup, sound::setup, setup_overlay))
+        .add_systems(Startup, (scene::setup, carview::setup, enemyview::setup, sound::setup, setup_overlay))
         .add_systems(PreUpdate, fit_resolution)
         .add_systems(
             Update,
@@ -166,6 +168,7 @@ fn main() {
                     scene::update_views,
                     scene::update_world,
                     scene::draw_fences,
+                    enemyview::update,
                     scene::update_stage,
                     draw_overlay,
                 ),

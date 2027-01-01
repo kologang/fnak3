@@ -167,6 +167,17 @@ impl Game {
         })
     }
 
+    /// Places along every panel that still stands, in units
+    pub fn standing_fence(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let standing = self.fences.iter().zip(&self.data.map.fences).filter(|(fence, _)| fence.stands());
+        standing.flat_map(|(_, panel)| {
+            (-12..=12).map(|k| {
+                let (x, _, z) = crate::car::in_units(panel.base + panel.along * panel.half * k as f32 / 12.0);
+                (x, z)
+            })
+        })
+    }
+
     /// Whether a standing panel goes through a place for a car
     pub fn fence_in(&self, car: &Car) -> bool {
         self.fences.iter().zip(&self.data.map.fences).any(|(fence, panel)| {

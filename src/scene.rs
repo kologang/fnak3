@@ -35,11 +35,11 @@ fn world(x: i32, y: i32, z: i32) -> Vec3 {
     Vec3::new(x as f32, -y as f32, -z as f32) / UNITS
 }
 
-fn local(v: V3) -> Vec3 {
+pub fn local(v: V3) -> Vec3 {
     world(v[0], v[1], v[2])
 }
 
-fn turn(yaw: i32) -> Quat {
+pub fn turn(yaw: i32) -> Quat {
     Quat::from_rotation_y(-(yaw as f32) * TAU / 4096.0)
 }
 
@@ -198,7 +198,7 @@ fn map_mesh(tris: &[&MapTri]) -> Mesh {
     mesh
 }
 
-fn flash_mesh(shape: &[[V3; 3]]) -> Mesh {
+pub fn flash_mesh(shape: &[[V3; 3]]) -> Mesh {
     let positions: Vec<Vec3> = shape.iter().flatten().map(|&v| local(v)).collect();
     // white hot, orange, dark red: one texel of the flame's texture each
     let uvs: Vec<[f32; 2]> = (0..positions.len()).map(|i| [(i % 3) as f32 / 3.0 + 1.0 / 6.0, 0.5]).collect();

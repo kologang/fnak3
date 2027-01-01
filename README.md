@@ -74,6 +74,7 @@ right move the cursor.
 | `spawn car 1`    | Puts a car in front of you. Or `spawn car renault`, or `spawn renault` |
 | `spawn car 2`    | The same with a Lambo: also `spawn car lambo`, `spawn lambo` |
 | `spawn car 3`    | The same with a BMW: also `spawn car bmw`, `spawn bmw`      |
+| `spawn enemy`    | Puts an armed enemy in front of you. Needs cheats too        |
 
 Without a number, the first two say what they are set to. On a gamepad,
 Select is `noclip` for oneself, for whoever may use it: both players under
@@ -99,6 +100,13 @@ keyboard or a gamepad. They have a console too, with player 2's rights: under
 `sv_cheats 1` they can cheat for themselves. The server closes when the host goes
 back to the main menu. There is no password, and nothing is encrypted: anybody who
 can reach the port can take the free place.
+
+## Enemies
+
+Enemies patrol, and come for whoever they see or hear shooting: round corners, and
+through the gate, which they open. They shoot in bursts, and miss more from afar
+and when one runs. Three hits kill one, and so do cars and explosions. There can be
+eight at a time, and a new round clears them away.
 
 ## Cars
 
@@ -149,6 +157,7 @@ address last joined are saved in
 - `src/game.rs`: rules, movement, collision, gate, shooting, rounds (no Bevy)
 - `src/pose.rs`: arm, pistol and death poses
 - `src/scene.rs`: cameras, meshes, materials, fog
+- `src/enemy.rs`, `src/enemyview.rs`: what enemies do, and drawing them
 - `src/fence.rs`: the wire mesh fence, and how it falls over
 - `src/car.rs`: cars: driving, crashes, explosions, getting in and out
 - `src/carview.rs`: draws them and their fire, and plays their engines
@@ -175,6 +184,8 @@ loader (`src/load`) still expects things about them:
   are set at the top of `map.rs`.
 - `psx_characters_pack.glb`: one mesh for each character, standing in a T-pose.
   The skin menu shows five.
+- `enemy.glb`: `src/load/enemy.rs` works out the poses from the skeleton and the
+  animations whose names start with `SMG`.
 - `lambo.glb`, `bmw.glb`: `src/load/car.rs` says which way round they are, and
   what their wheels and doors are called.
 - `renault.glb`: the body and wheels hang from a node called `Car`, and the wheels'
