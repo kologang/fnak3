@@ -167,6 +167,19 @@ impl Game {
         })
     }
 
+    /// How far along a line the nearest panel is that still stands
+    pub fn fence_along(&self, from: Vec3, way: Vec3) -> Option<f32> {
+        let standing = self.fences.iter().zip(&self.map.fences).filter(|(fence, _)| fence.stands());
+        let hits = standing.filter_map(|(_, panel)| {
+            let (from, out) = (from - panel.base, panel.out());
+            let far = -from.dot(out) / way.dot(out);
+            let at = from + way * far;
+            let within = at.dot(panel.along).abs() <= panel.half && (0.0..=panel.height).contains(&at.y);
+            (far >= 0.0 && within).then_some(far)
+        });
+        hits.min_by(f32::total_cmp)
+    }
+
     /// Places along every panel that still stands, in units
     pub fn standing_fence(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         let standing = self.fences.iter().zip(&self.map.fences).filter(|(fence, _)| fence.stands());

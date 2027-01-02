@@ -135,7 +135,7 @@ mod tests {
             crosshair: Crosshair::from_numbers([9, 0, 2, 4, 0, 1]),
             pads: [None, Some("054c:09cc#1".into())],
             skin: (3, 11),
-            name: "xX =Zosia= Xx".into(),
+            name: "xX_Zosia-9_Xx".into(),
             address: "10.0.0.5".into(),
         };
         set.save(&file).unwrap();

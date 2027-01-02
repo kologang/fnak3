@@ -2,6 +2,7 @@
 //! of floors that says where one can walk.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Mutex;
 
 use bevy::{
     math::{DVec2, DVec3},
@@ -14,7 +15,7 @@ use crate::data::{FencePanel, Map, MapTri, Texture, GROUND_CELL};
 use crate::radar::Overview;
 
 const S: f64 = 229.0; // PS1 units per metre
-                      // playable area in map metres
+
 /// What the loader has to know about a map, in metres in the game
 pub struct Site {
     pub file: &'static str,
@@ -38,8 +39,10 @@ pub struct Site {
     few_colours: bool,
     /// where the fog starts and ends, with one view and with two
     fog: [(f32, f32); 2],
-    /// how large the parts are that it is drawn in, if not whole
-    chunk: Option<f32>,
+    /// how large the parts are that it is drawn in
+    chunk: f32,
+    /// whether the file says what is seen from both sides, and there is sky over its roofs
+    newer: bool,
 }
 
 /// The maps, in the order of `maps::MAPS`
@@ -59,7 +62,8 @@ pub const SITES: [Site; 3] = [
         texels: 64,
         few_colours: true,
         fog: [(1450.0, 7000.0), (1000.0, 6000.0)],
-        chunk: None,
+        chunk: 24.0,
+        newer: false,
     },
     Site {
         file: "city.glb",
@@ -77,7 +81,8 @@ pub const SITES: [Site; 3] = [
         texels: 64,
         few_colours: true,
         fog: [(9000.0, 36000.0), (7000.0, 26000.0)],
-        chunk: Some(64.0),
+        chunk: 64.0,
+        newer: true,
     },
     Site {
         file: "city2.glb",
@@ -94,7 +99,8 @@ pub const SITES: [Site; 3] = [
         texels: 2048,
         few_colours: false,
         fog: [(9000.0, 32000.0), (7000.0, 26000.0)],
-        chunk: Some(64.0),
+        chunk: 64.0,
+        newer: true,
     },
 ];
 const BODY_HEIGHT: f64 = 1.5;
@@ -185,23 +191,31 @@ fn map_texture(image: &RgbaImage, size: u32, cutoff: u8, few_colours: bool) -> T
     Texture { size, rgba }
 }
 
-/// Places where a person fits in one square of the grid, each a floor and a
-/// ceiling, from the samples of floors and walls found there
-fn cell_spans(floors: &[f64], walls: &[f64]) -> Vec<(f64, f64)> {
-    let mut points: Vec<(f64, bool)> =
-        floors.iter().map(|&y| (y, true)).chain(walls.iter().map(|&y| (y, false))).collect();
-    points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut solid: Vec<[f64; 3]> = Vec::new(); // bottom, top, highest floor
-    for (y, floor) in points {
-        if solid.last().is_none_or(|s| y - s[1] > 0.35) {
-            solid.push([y, y, -OPEN]);
+/// What is in the way in one square of the grid, from below: where it starts and ends
+/// and the highest floor in it
+type Solid = Vec<[f64; 3]>;
+/// Things that are this close above each other are one
+const GAP: f64 = 0.35;
+
+/// Something is in the way at a height: a floor or a wall
+fn add_solid(solid: &mut Solid, y: f64, floor: bool) {
+    let floor = if floor { y } else { -OPEN };
+    let i = solid.iter().position(|s| y - s[1] <= GAP).unwrap_or(solid.len());
+    match solid.get_mut(i) {
+        Some(s) if s[0] - y <= GAP => {
+            *s = [s[0].min(y), s[1].max(y), s[2].max(floor)];
+            let top = s[1];
+            if let Some(&above) = solid.get(i + 1).filter(|above| above[0] - top <= GAP) {
+                solid[i] = [solid[i][0], above[1], solid[i][2].max(above[2])];
+                solid.remove(i + 1);
+            }
         }
-        let last = solid.last_mut().unwrap();
-        last[1] = y;
-        if floor {
-            last[2] = y;
-        }
+        _ => solid.insert(i, [y, y, floor]),
     }
+}
+
+/// Places where a person fits there, each a floor and a ceiling
+fn cell_spans(solid: &Solid) -> Vec<(f64, f64)> {
     (0..solid.len())
         .filter_map(|i| {
             let [_, top, floor] = solid[i];
@@ -209,6 +223,20 @@ fn cell_spans(floors: &[f64], walls: &[f64]) -> Vec<(f64, f64)> {
             (floor > top - 0.15 && ceiling - top >= BODY_HEIGHT).then_some((top, ceiling))
         })
         .collect()
+}
+
+/// Do something with every item on all of the processor's cores, in any order
+fn side_by_side<T: Send>(items: Vec<T>, work: impl Fn(T) + Sync) {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let queue = Mutex::new(items.into_iter());
+    std::thread::scope(|scope| {
+        for _ in 0..cores {
+            scope.spawn(|| loop {
+                let Some(next) = queue.lock().unwrap().next() else { break };
+                work(next);
+            });
+        }
+    });
 }
 
 /// The collision tables: see `floor_from` in game.rs
@@ -231,41 +259,86 @@ fn collision(site: &Site, solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
     let cells = (width * height) as usize;
     let in_grid = |x: i32, z: i32| x >= 0 && x < width && z >= 0 && z < height;
     let slot = |x: i32, z: i32| (z * width + x) as usize;
-    let mut floors = vec![Vec::new(); cells];
-    let mut walls = vec![Vec::new(); cells];
 
-    for v in solid {
-        let normal = (v[1] - v[0]).cross(v[2] - v[0]);
-        let length = normal.length();
-        if length < 1e-9 || !site.touches(bounds(v.iter()), 0.0) {
-            continue;
-        }
-        let longest = v[0].distance(v[1]).max(v[0].distance(v[2])).max(v[1].distance(v[2]));
-        let steps = (longest / (cell / 2.0)) as i32 + 1;
-        let list = if normal.y.abs() / length > FLOOR { &mut floors } else { &mut walls };
-        for j in 0..=steps {
-            for i in 0..=steps - j {
-                let (a, b) = (i as f64 / steps as f64, j as f64 / steps as f64);
-                let p = v[0] + (v[1] - v[0]) * a + (v[2] - v[0]) * b;
-                let (x, z) = (((p.x - x0) / cell) as i32, ((p.z - z0) / cell) as i32);
-                if in_grid(x, z) {
-                    let here: &mut Vec<f64> = &mut list[slot(x, z)];
-                    if here.last() != Some(&p.y) {
-                        here.push(p.y);
+    // Every triangle is sampled all over, in steps of half a square
+    struct Sampled {
+        v: [DVec3; 3],
+        steps: i32,
+        floor: bool,
+        rows: (f64, f64),
+    }
+    let sampled: Vec<Sampled> = solid
+        .iter()
+        .filter_map(|&v| {
+            let normal = (v[1] - v[0]).cross(v[2] - v[0]);
+            let length = normal.length();
+            let (lo, hi) = bounds(v.iter());
+            if length < 1e-9 || !site.touches((lo, hi), 0.0) {
+                return None;
+            }
+            let longest = v[0].distance(v[1]).max(v[0].distance(v[2])).max(v[1].distance(v[2]));
+            Some(Sampled {
+                v,
+                steps: (longest / (cell / 2.0)) as i32 + 1,
+                floor: normal.y.abs() / length > FLOOR,
+                rows: ((lo.z - z0) / cell, (hi.z - z0) / cell),
+            })
+        })
+        .collect();
+    let mut in_way = vec![Solid::new(); cells];
+    // (the lowest floor in each square)
+    let mut lowest = vec![f64::MAX; cells];
+    // Each core takes some rows of squares at a time
+    const BAND: usize = 32;
+    let band = BAND * width as usize;
+    let bands = in_way.chunks_mut(band).zip(lowest.chunks_mut(band)).enumerate().collect();
+    side_by_side(bands, |(number, (in_way, lowest))| {
+        let first = (number * BAND) as i32;
+        let end = first + (in_way.len() / width as usize) as i32;
+        // (a little more, as they round towards 0)
+        let (from, to) = (first as f64 - 1.5, end as f64 + 0.5);
+        for &Sampled { v, steps, floor, rows } in &sampled {
+            if rows.1 < from || rows.0 > to {
+                continue;
+            }
+            let (across, down) = (v[1] - v[0], v[2] - v[0]);
+            for j in 0..=steps {
+                let b = j as f64 / steps as f64;
+                // which of this line's samples can be in these rows
+                let start = (v[0].z + down.z * b - z0) / cell;
+                let step = across.z / cell / steps as f64;
+                let (mut low, mut high) = (0, steps - j);
+                if step.abs() > 1e-9 {
+                    let ends = [(from - start) / step, (to - start) / step];
+                    low = low.max((ends[0].min(ends[1]) as i32).saturating_sub(1));
+                    high = high.min((ends[0].max(ends[1]) as i32).saturating_add(1));
+                } else if start < from || start > to {
+                    continue;
+                }
+                for i in low..=high {
+                    let p = v[0] + across * (i as f64 / steps as f64) + down * b;
+                    let (x, z) = (((p.x - x0) / cell) as i32, ((p.z - z0) / cell) as i32);
+                    if x < 0 || x >= width || z < first || z >= end {
+                        continue;
+                    }
+                    let i = slot(x, z - first);
+                    add_solid(&mut in_way[i], p.y, floor);
+                    if floor {
+                        lowest[i] = lowest[i].min(p.y);
                     }
                 }
             }
         }
-    }
+    });
     for c in trunks {
         let (x, z) = (((c.x - x0) / cell) as i32, ((c.z - z0) / cell) as i32);
         if in_grid(x, z) {
             let count = (15.0_f64 / 0.2).ceil() as i32;
-            walls[slot(x, z)].extend((0..count).map(|k| c.y - 12.0 + k as f64 * 0.2));
+            (0..count).for_each(|k| add_solid(&mut in_way[slot(x, z)], c.y - 12.0 + k as f64 * 0.2, false));
         }
     }
 
-    let spans: Vec<Vec<(f64, f64)>> = (0..cells).map(|i| cell_spans(&floors[i], &walls[i])).collect();
+    let spans: Vec<Vec<(f64, f64)>> = in_way.iter().map(cell_spans).collect();
     // from a floor at "h": up to 0.5 m higher, or any distance down
     let step_to = |i: usize, h: f64| {
         let top = spans[i].iter().rev().find(|s| s.0 <= h + 0.5)?;
@@ -273,8 +346,7 @@ fn collision(site: &Site, solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
     };
 
     let (sx, sz) = (((spawn.0 - x0) / cell) as i32, ((spawn.1 - z0) / cell) as i32);
-    let mut lowest: Vec<f64> =
-        floors.iter().filter_map(|f| f.iter().copied().min_by(f64::total_cmp)).collect();
+    lowest.retain(|&y| y < f64::MAX);
     lowest.sort_by(f64::total_cmp);
     let ground = (lowest[(lowest.len() - 1) / 2] + lowest[lowest.len() / 2]) / 2.0;
     let first = *spans[slot(sx, sz)]
@@ -306,20 +378,25 @@ fn collision(site: &Site, solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
     let level = |y: f64| ((y - start) * 10.0).round_ties_even().clamp(-127.0, 126.0) as i32;
     let mut lists: HashMap<Vec<(i32, i32)>, i32> = HashMap::from([(Vec::new(), 0)]);
     let mut keys = vec![Vec::new()];
+    let mut key: Vec<(i32, i32)> = Vec::new();
     let mut runs = Vec::new();
     let mut rows = vec![0];
     for row in 0..height {
         let z = height - 1 - row; // row 0 = smallest PS1 z
         let mut last = None;
         for x in 0..width {
-            let mut here = reach[slot(x, z)].clone();
+            let here = &mut reach[slot(x, z)];
             here.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-            let key: Vec<(i32, i32)> =
-                here.iter().map(|&(f, c)| (level(f), if c >= OPEN { 127 } else { level(c) })).collect();
-            let index = *lists.entry(key.clone()).or_insert_with(|| {
-                keys.push(key);
-                keys.len() as i32 - 1
-            });
+            key.clear();
+            key.extend(here.iter().map(|&(f, c)| (level(f), if c >= OPEN { 127 } else { level(c) })));
+            // (mostly the same as the one before)
+            let index = match last.filter(|&index| keys[index as usize] == key) {
+                Some(index) => index,
+                None => *lists.entry(key.clone()).or_insert_with(|| {
+                    keys.push(key.clone());
+                    keys.len() as i32 - 1
+                }),
+            };
             if last != Some(index) {
                 runs.push([x, index]);
                 last = Some(index);
@@ -523,28 +600,27 @@ pub fn load(glb: &Glb, site: &Site) -> Map {
     let used: Vec<usize> = used.into_iter().collect();
     let plant = |m: usize| name(m).starts_with("NaturePlants");
     let scenery = |m: usize| TREES.contains(&name(m).as_str()) || SCENERY.contains(&name(m).as_str());
-    let textures = used
-        .iter()
-        .map(|&m| {
-            let mut image = glb.image(m);
-            if plant(m) {
-                cut_out_black(&mut image);
-            }
-            // the leaves are finer than the walls, and the forest behind is wide
-            let size = match name(m) {
-                n if n.starts_with("Background") => 256,
-                _ if scenery(m) => 128,
-                _ => site.texels,
-            };
-            let cutoff = if scenery(m) { glb.material(m).alpha_cutoff().unwrap_or(0.5) } else { 0.5 };
-            map_texture(&image, size, (cutoff * 255.0) as u8 + 1, site.few_colours)
-        })
-        .collect::<Vec<_>>();
+    let texture = |m: usize| {
+        let mut image = glb.image(m);
+        if plant(m) {
+            cut_out_black(&mut image);
+        }
+        // the leaves are finer than the walls, and the forest behind is wide
+        let size = match name(m) {
+            n if n.starts_with("Background") => 256,
+            _ if scenery(m) => 128,
+            _ => site.texels,
+        };
+        let cutoff = if scenery(m) { glb.material(m).alpha_cutoff().unwrap_or(0.5) } else { 0.5 };
+        map_texture(&image, size, (cutoff * 255.0) as u8 + 1, site.few_colours)
+    };
+    let mut textures: Vec<Texture> = used.iter().map(|_| default()).collect();
+    side_by_side(used.iter().zip(&mut textures).collect(), |(&m, place)| *place = texture(m));
     let two_sided: Vec<bool> = used
         .iter()
         .map(|&m| {
             let material = glb.material(m);
-            let both = site.chunk.is_some() && material.double_sided();
+            let both = site.newer && material.double_sided();
             both || plant(m) || material.alpha_mode() == gltf::material::AlphaMode::Mask
         })
         .collect();
@@ -658,7 +734,7 @@ pub fn load(glb: &Glb, site: &Site) -> Map {
         gate_z0: gate_lo.z as i32,
         gate_z1: gate_hi.z as i32,
         gate_slide: slide.z.round_ties_even() as i32,
-        sky: if site.chunk.is_some() { ((top + 15.0) * S) as i32 } else { 127 * 23 + 4000 },
+        sky: if site.newer { ((top + 15.0) * S) as i32 } else { 127 * 23 + 4000 },
         fog: site.fog,
         chunk: site.chunk,
         overview: default(),

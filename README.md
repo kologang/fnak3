@@ -1,7 +1,7 @@
 # FNAK 3
 
 The PS1 FNAK 3 game, ported to Bevy 0.20 and drawn through
-[`bevy_psx`](bevy_psx) at 320x240 with vertex snapping. The picture widens to fill the window or
+[`bevy_psx`](https://github.com/tajo48/bevy_psx) at 320x240 with vertex snapping. The picture widens to fill the window or
 screen: about 427x240 at 16:9.
 
 ## Running
@@ -55,8 +55,8 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | Noclip, if allowed  | Select       | V                      |
 | Aim                 | R2 / RT      | Right mouse button (or Ctrl) |
 | Look straight ahead again | L1 / LB | Q                     |
-| Coordinates and FPS | Select       | H                      |
-| Names of the keys   |              | L                      |
+| Names of the keys   | Select       | L                      |
+| Coordinates and FPS | -            | H                      |
 | Pause menu          | Start        | Esc or Backspace       |
 | Back, close items   | Circle / B   | Esc or Backspace       |
 | Join or leave (P2)  | Start        | -                      |
@@ -78,7 +78,8 @@ Andreas; it shows more of it the faster one drives. The white arrow is oneself, 
 other player is green, and N is north. The PC's marker stays at its edge when it is further away.
 
 In the world the screen only says what can be done right there, such as opening the gate or getting
-into a car. L shows what all the other buttons do in the bottom right corner, and hides it again.
+into a car. Select, or L on the keyboard, shows what all the other buttons do, and hides it again:
+in the bottom right corner, and in split screen in the top right one of each half.
 
 QUIT, the last one in the main menu, closes the game.
 
@@ -98,7 +99,7 @@ it is the view from the bonnet.
 
 The inventory has a handgun and an RPG: left and right go from one to the other, and the
 select button takes it in hand or puts it away. A rocket flies to what is under the
-crosshair, and its explosion kills within 3 metres, whoever fired it too, and hurts and
+crosshair, unless a wall, a vehicle or the wire mesh fence is in its way, and its explosion kills within 3 metres, whoever fired it too, and hurts and
 throws people over within 7. It blows up a vehicle that it hits, and those near it lose
 health. The next one goes in by itself, in two seconds.
 
@@ -133,6 +134,7 @@ right move the cursor. The mouse wheel scrolls through what is there.
 | `respray purple` | Paints the vehicle you are in. Anybody may, without cheats. Any of 64 colours, `#ff8000` or `default`; `respray` alone lists them |
 | `map city`       | Goes to another map: `city`, `city2`, or `deathmatch` (or `dm`), the first one. Needs no cheats |
 | `clear`          | Empties the console                                         |
+| `wheelie 1`      | Keeps your motorbike on its rear wheel by itself. `0`, as it is at first: you balance it. Needs cheats too |
 | `flip`           | Turns the car you are in upside down. Needs cheats too      |
 | `spawn car 1`    | Puts a car in front of you. Or `spawn car renault`, or `spawn renault` |
 | `spawn car 2`    | The same with a Lambo: also `spawn car lambo`, `spawn lambo` |
@@ -149,12 +151,12 @@ The sliding gate, the fences, the PC in the ruin and its marker are only on `dea
 
 Without a number, the first two say what they are set to. On a gamepad,
 Select is `noclip` for oneself, for whoever may use it: both players under
-`sv_cheats 1`, and only player 1 under `host_cheats 1`. So is V on the keyboard. Player 1's Select shows the
-coordinates again once cheats are off; H on the keyboard always does.
+`sv_cheats 1`, and only player 1 under `host_cheats 1`. So is V on the keyboard. Once cheats are
+off, Select shows the names of the keys again; L on the keyboard always does.
 
 Flying: Cross / Space goes up, Circle / Ctrl down, and Square / Shift is faster.
 Stopping inside a wall puts one back at the last place with room to stand. Turning
-both cheats off stops everybody's noclip.
+both cheats off stops everybody's noclip, and the wheelies that need no balancing.
 
 ## Multiplayer
 
@@ -166,7 +168,8 @@ always 6969 (TCP). To play over the internet, the host has to let that port thro
 their firewall and forward it on their router, and the other types the host's
 public address. Both need the same version of the game.
 
-The first time one hosts or joins, the game asks for a nickname, of up to 16 letters. OPTIONS
+The first time one hosts or joins, the game asks for a nickname. It has up to 16 characters, which
+can be the letters A to Z, large and small, numbers, `_` and `-`. OPTIONS
 can change it, also in the middle of a game. Others see it over one's head, unless a wall is
 in between. In split screen player 2 is just PLAYER 2.
 
@@ -203,7 +206,7 @@ eight at a time.
 | Handbrake                    | R1 / RB               | Space            |
 | Roll over, in the air or flipped | D-pad left and right | Left/right, A/D |
 | Nose up or down, in the air  | D-pad up and down     | Up/down, W/S     |
-| Wheelie, on the motocross bike | Left stick back (or pressed in) on the gas | Right mouse button |
+| Wheelie, on the motocross bike | Left stick or D-pad back, or the stick pressed in, on the gas | Right mouse button |
 | Look behind                  | L1 / LB               | Q                |
 | The gun truck's guns         | Circle / B            | Left click (hold) or Enter |
 | Get in or out                | Triangle / Y          | F                |
@@ -223,9 +226,14 @@ and turn a little towards whoever is nearly in front of them. They hurt enemies,
 other player and vehicles.
 
 The bike stays upright by itself and leans into bends a little, with its handlebars and
-front wheel turned. A wheelie lasts for as long as its button is held: it needs a little
-speed, and the bike can be steered during it. The stick back without any gas is the brake. Whoever hits something with it
-at more than 9 metres a second goes on without it.
+front wheel turned. Whoever hits something with it at more than 9 metres a second goes on
+without it.
+
+A wheelie needs a little speed and, as in GTA San Andreas, some balance. Leaning back raises the
+nose, and letting go lowers it. The higher it is, the less it wants to come down, and too far back
+the rider falls off: lean back and let go in turns to stay up there. The brake brings it down
+quickly, and the bike can be steered meanwhile. The stick back without any gas is the brake too.
+With the cheat `wheelie 1` holding the button is enough.
 
 The first to get in drives, and others are passengers. Next to a car or in one,
 Triangle is for its doors and does not open the inventory; Tab still does.
@@ -251,6 +259,16 @@ in the world stays as it is.
 
 SKIN in the main menu is where one chooses a character and a T-shirt, for playing
 alone, as player 1 and online. In split screen player 2 chooses both when joining.
+
+OPTIONS has the menus' background colour, the volume of all sounds, one's nickname, and the
+crosshair: its size, gap, thickness and colour, and whether it has a dot and an
+outline.
+
+Esc or player 1's Start opens the pause menu over the world: resume, options, skin,
+and quit to the main menu. The world waits behind it, except online.
+
+All of that, the controls, the gamepads' players and the address last joined are saved in
+`~/.config/fnak3/settings.txt`, and on Windows in `%APPDATA%\fnak3\settings.txt`.
 
 ## The PC
 
@@ -278,16 +296,6 @@ game runs it without a window, with a profile of its own, and closes it at the e
 Downloads are off. One player at a time can use the PC, only player 1 can type, and
 in a network game everybody has their own pages and sound.
 
-OPTIONS has the menus' background colour, the volume of all sounds, one's nickname, and the
-crosshair: its size, gap, thickness and colour, and whether it has a dot and an
-outline.
-
-Esc or player 1's Start opens the pause menu over the world: resume, options, skin,
-and quit to the main menu. The world waits behind it, except online.
-
-All of that, the controls, the gamepads' players and the address last joined are saved in
-`~/.config/fnak3/settings.txt`, and on Windows in `%APPDATA%\fnak3\settings.txt`.
-
 ## Layout
 
 - `src/game.rs`: rules, movement, collision, gate, shooting, rounds (no Bevy)
@@ -296,6 +304,7 @@ All of that, the controls, the gamepads' players and the address last joined are
 - `src/enemy.rs`, `src/enemyview.rs`: what enemies do, and drawing them
 - `src/fence.rs`: the wire mesh fence, and how it falls over
 - `src/car.rs`: cars: driving, crashes, explosions, getting in and out
+- `src/carview.rs`: draws them and their fire, and plays their engines
 - `src/guns.rs`: the gun truck's guns, and what bullets do to cars
 - `src/maps.rs`: changing the map
 - `src/radar.rs`: the radar, and the picture of a map from above
@@ -303,7 +312,6 @@ All of that, the controls, the gamepads' players and the address last joined are
 - `src/desk.rs`: where the PCs are
 - `src/virus.rs`, `src/virusview.rs`: the skibidi virus and its explosion
 - `src/paint.rs`: the colours of `respray`
-- `src/carview.rs`: draws them and their fire, and plays their engines
 - `src/pc.rs`: the PC: its screen, mouse, keyboard and sound
 - `src/browser.rs`: runs the web browser behind it
 - `src/hud.rs`: text, hearts, menus, the console's looks
@@ -359,7 +367,7 @@ porting by hand.
 ## Differences from the PS1 version
 
 - The picture is sharper: no affine texture warping, no 15-bit colour, and no
-  level of detail (the whole map is drawn in full).
+  level of detail (only what is out of view or lost in the fog is left out).
 - `bevy_psx`'s palette, colour quantising and dithering are off, to keep the PS1
   game's colours. They are set in `PsxSettings` in `src/main.rs`.
 - The tall grass, plants and forest around the map are there, the trees are the

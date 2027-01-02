@@ -84,7 +84,7 @@ const IN_MENUS: [(KeyCode, u32); 8] = [
 
 /// Every key that can be chosen, as it is shown and saved. Esc is not one: it always
 /// opens the menu. Nor is Delete, which takes a key away
-const NAMES: [(Input, &str); 106] = [
+const NAMES: [(Input, &str); 107] = [
     (Key(KeyA), "A"),
     (Key(KeyB), "B"),
     (Key(KeyC), "C"),
@@ -191,16 +191,11 @@ const NAMES: [(Input, &str); 106] = [
     (Mouse(MouseButton::Right), "R MOUSE"),
     (Mouse(MouseButton::Middle), "M MOUSE"),
     (Mouse(MouseButton::Back), "MOUSE 4"),
+    (Mouse(MouseButton::Forward), "MOUSE 5"),
 ];
-/// (the array above is long enough)
-const LAST: (Input, &str) = (Mouse(MouseButton::Forward), "MOUSE 5");
-
-fn names() -> impl Iterator<Item = (Input, &'static str)> {
-    NAMES.into_iter().chain([LAST])
-}
 
 fn name_of(input: Input) -> Option<&'static str> {
-    names().find(|n| n.0 == input).map(|n| n.1)
+    NAMES.iter().find(|n| n.0 == input).map(|n| n.1)
 }
 
 /// F1 and so on, which type nothing
@@ -304,7 +299,7 @@ impl Controls {
         let Some(row) = ACTIONS.iter().position(|a| a.1.to_lowercase() == action) else { return };
         self.keys[row] = [None; SLOTS];
         for (slot, name) in keys.split('|').take(SLOTS).enumerate() {
-            if let Some((input, _)) = names().find(|n| n.1 == name.trim()) {
+            if let Some((input, _)) = NAMES.into_iter().find(|n| n.1 == name.trim()) {
                 self.set(row, slot, Some(input));
             }
         }
@@ -322,7 +317,7 @@ mod tests {
             assert!(action.0 as usize == row && action.1.len() <= 12, "{}", action.1);
             assert!(action.3.iter().flatten().all(|&input| name_of(input).is_some()));
         }
-        let all: Vec<_> = names().collect();
+        let all = NAMES;
         for (i, (input, name)) in all.iter().enumerate() {
             assert!(name.len() <= 7 && name.chars().all(can_draw) && !name.contains('|'), "{name}");
             assert!(all[..i].iter().all(|other| other.0 != *input && other.1 != *name), "{name}");

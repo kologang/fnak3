@@ -213,7 +213,7 @@ fn main() {
                 save_settings,
                 quit,
                 (
-                    scene::update_views,
+                    (scene::update_views, scene::leave_out_far).chain(),
                     scene::update_world,
                     scene::draw_fences,
                     enemyview::update,
@@ -308,7 +308,7 @@ fn gamepad(pad: &Gamepad) -> (u32, u32) {
     use GamepadButton::*;
     let map = [
         (DPadUp, UP),
-        (DPadDown, DOWN),
+        (DPadDown, DOWN | BACKWARD),
         (DPadLeft, LEFT),
         (DPadRight, RIGHT),
         (South, CROSS),
@@ -603,6 +603,7 @@ fn draw_overlay(
     pointer: Res<Pointer>,
     windows: Query<&Window>,
     mut images: ResMut<Assets<Image>>,
+    mut drawing: Local<Vec<u8>>,
     mut overlay: Query<(&mut Overlay, &mut Sprite, &mut Transform)>,
 ) {
     let Ok((mut overlay, mut sprite, mut transform)) = overlay.single_mut() else { return };
@@ -612,16 +613,21 @@ fn draw_overlay(
         overlay.0 = images.add(overlay_image(size));
         sprite.image = overlay.0.clone();
     }
-    if let Some(mut image) = images.get_mut(&overlay.0) {
-        if let Some(pixels) = image.data.as_mut() {
-            // before anything is pressed, go by whether player 1 has a gamepad
-            let pad = pads.of_player(0).is_some() && clock.pad_last.unwrap_or(true);
-            hud::draw(pixels, size, &game.0, &console, &pads, clock.fps, pad, pointer.at);
-        }
+    // before anything is pressed, go by whether player 1 has a gamepad
+    let pad = pads.of_player(0).is_some() && clock.pad_last.unwrap_or(true);
+    drawing.resize((size.x * size.y * 4) as usize, 0);
+    hud::draw(&mut drawing, size, &game.0, &console, &pads, clock.fps, pad, pointer.at);
+    // (most often it is as it was, and need not go to the graphics card again)
+    let same = images.get(&overlay.0).is_some_and(|image| image.data.as_ref() == Some(&*drawing));
+    if let Some(mut image) = images.get_mut(&overlay.0).filter(|_| !same) {
+        image.data = Some(drawing.clone());
     }
     // Fill the window the way bevy_psx fits the picture underneath
     if let Ok(window) = windows.single() {
-        transform.scale = upscale(window.size(), size).extend(1.0);
+        let scale = upscale(window.size(), size).extend(1.0);
+        if transform.scale != scale {
+            transform.scale = scale;
+        }
     }
 }
 
@@ -743,6 +749,10 @@ mod tests {
         assert_eq!(tilt(0.1, 0.9), UP);
         assert_eq!(tilt(-0.8, 0.2), LEFT);
         assert_eq!(tilt(0.7, -0.7), RIGHT | DOWN | BACKWARD);
+        // (on the motocross bike the D-pad does wheelies too)
+        let mut pad = Gamepad::default();
+        pad.digital_mut().press(GamepadButton::DPadDown);
+        assert_eq!(gamepad(&pad).0, DOWN | BACKWARD);
     }
 
     #[test]

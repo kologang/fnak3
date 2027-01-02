@@ -803,17 +803,11 @@ fn skin(c: &mut Canvas, game: &Game, names: &Names) {
 fn inventory(c: &mut Canvas, p: &Player, names: &Names) {
     let equipped = p.equipped && p.weapon == p.item;
     c.text(16, 12, "ITEMS");
-    c.frame(216, 26, 96, 42, 70);
+    // (the frames are behind the items, and so in scene.rs)
     c.text(232, 30, "EQUIPPED");
     if !p.equipped {
         c.text(248, 48, "NONE");
     }
-    // Empty places on both sides of the chosen item
-    for side in [false, true] {
-        c.frame(if side { 236 } else { 44 }, 98, 40, 40, 45);
-        c.frame(if side { 286 } else { -6 }, 104, 28, 28, 25);
-    }
-    c.frame(100, 74, 120, 90, 120);
     // (the other one is on both sides, as there are only two)
     for x in [64, 256] {
         let name = ITEM_NAMES[(p.item + 1) % ITEM_NAMES.len()];
@@ -928,7 +922,7 @@ fn legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
         if game.may_cheat(index, index) {
             c.text(80, 224, "L3+R3:VIEW SEL:NOCLIP ST:MENU");
         } else {
-            c.text(104, 224, "L3+R3:VIEW SEL:HUD ST:MENU");
+            c.text(96, 224, "L3+R3:VIEW SEL:HELP ST:MENU");
         }
     } else {
         if driving {
@@ -951,6 +945,34 @@ fn legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
         let full = format!("{text} {}:FULL", key(Do::Full));
         // (as much as there is room for next to the hearts)
         right_to(c, 224, if full.len() > 30 { &text } else { &full });
+    }
+}
+
+/// The same for half a screen, by its upper right corner
+fn small_legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
+    let p = &game.players[index];
+    let key = |pad: &'static str, what: Do| names.key(pad, what);
+    let mut lines = if p.car.is_some() {
+        vec![
+            format!("{}:NITRO {}:OUT", key("X", Do::Run), key("TRI", Do::Door)),
+            format!("{}:HANDBRAKE", key("R1", Do::Jump)),
+        ]
+    } else if p.noclip {
+        vec![format!("{}:UP {}:DOWN", key("X", Do::Jump), key("O", Do::Down))]
+    } else {
+        vec![
+            format!("{}:JUMP {}:ITEMS", key("X", Do::Jump), key("TRI", Do::Items)),
+            format!("{}:RUN {}:VIEW", key("SQUARE", Do::Run), key("L3+R3", Do::View)),
+        ]
+    };
+    if p.equipped && p.car.is_none() {
+        lines.push(format!("{}:AIM {}:FIRE", key("R2", Do::Aim), key("R1", Do::Fire)));
+    }
+    if game.may_cheat(index, index) {
+        lines.push(format!("{}:NOCLIP", key("SELECT", Do::Noclip)));
+    }
+    for (i, line) in lines.iter().enumerate() {
+        right_to(c, 25 + i as i32 * 10, line);
     }
 }
 
@@ -1086,16 +1108,10 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     let (x, y, z) = (p.px - map.spawn_x, -p.py, p.pz - map.spawn_z);
     if split {
         c.left = right;
-        if game.legend && (index == 1 || names.pad) && game.may_cheat(index, index) {
-            c.text(200, 76, "SELECT: NOCLIP");
-        }
-        if game.legend && p.noclip {
-            if index == 1 || names.pad {
-                c.text(216, 88, "X:UP  O:DOWN");
-            } else {
-                let [up, down] = [Do::Jump, Do::Down].map(|what| names.controls.key(what));
-                right_to(c, 88, &format!("{up}:UP {down}:DOWN"));
-            }
+        if game.legend {
+            c.top = top;
+            small_legend(c, game, index, &Names { pad: index == 1 || names.pad, controls: names.controls });
+            c.top = bottom;
         }
         if at_gate {
             c.left = middle;

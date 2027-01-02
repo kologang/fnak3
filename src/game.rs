@@ -13,8 +13,8 @@ use crate::data::{GameData, Map, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS
 use crate::desk::Desk;
 use crate::enemy::{Enemy, MAX_ENEMIES};
 use crate::fence::Fence;
+use crate::hud::Crosshair;
 use crate::hud::CREDITS_WAY;
-use crate::hud::{can_draw, Crosshair};
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Lying, Pose, PoseInput, COCK_TIME};
 use crate::rocket::Rocket;
@@ -45,9 +45,9 @@ pub const NOCLIP: u32 = 1 << 21; // V, for those who may
 pub const DUCK: u32 = 1 << 22; // Ctrl: flies down in noclip, and aims otherwise
 pub const VIEW: u32 = 1 << 23; // C, or both sticks pressed: first person or not
 pub const AIM: u32 = 1 << 25; // the right mouse button: aims, and lifts a motorbike's front wheel
-pub const BACKWARD: u32 = 1 << 26; // the left stick back or pressed in: that too, on the gas
-pub const LEGEND: u32 = 1 << 24; // L: whether the screen names the buttons
-pub const INFO: u32 = 1 << 16; // H on the keyboard: as SELECT, but never noclip
+pub const BACKWARD: u32 = 1 << 26; // the left stick or D-pad back, or the stick pressed in: a wheelie, on the gas
+pub const LEGEND: u32 = 1 << 24; // L, or Select: whether the screen names the buttons
+pub const INFO: u32 = 1 << 16; // H: coordinates and frames a second
 
 /// Pixels a second that the credits go by themselves, and with a button
 const CREDITS_SPEED: f32 = 15.0;
@@ -274,10 +274,14 @@ pub struct Entry {
 /// The longest nickname
 pub const MAX_NAME: usize = 16;
 
-/// A nickname without what cannot be drawn, and no longer than that
+/// What a nickname is made of
+pub fn in_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+/// A nickname without anything else, and no longer than that
 pub fn clean_name(name: &str) -> String {
-    let letters: String = name.trim().chars().filter(|&c| can_draw(c)).take(MAX_NAME).collect();
-    letters.trim().into()
+    name.chars().filter(|&c| in_name(c)).take(MAX_NAME).collect()
 }
 
 #[derive(Clone, Default)]
@@ -334,6 +338,8 @@ pub struct Player {
     falling: bool,
     /// flying through everything (see console.rs for who may)
     pub noclip: bool,
+    /// "wheelie 1": a motorbike on its rear wheel needs no balancing
+    pub steady: bool,
     /// while flying: the last place with room to stand, as x, z and floor
     pub safe: (i32, i32, i32),
     /// the car this player is in
@@ -500,6 +506,7 @@ impl Player {
         Controls {
             pedal: held(CROSS | UP | R2 | RUN) - held(SQUARE).max(down),
             wheelie: back || bike && self.held & AIM != 0,
+            steady: self.steady,
             steer: held(RIGHT) - held(LEFT),
             handbrake: self.held & (R1 | JUMP) != 0,
             nitro: self.held & (CROSS | RUN) != 0,
@@ -589,6 +596,7 @@ wire!(Player {
     sprint,
     falling,
     noclip,
+    steady,
     safe,
     car,
     entry,
@@ -656,8 +664,7 @@ pub struct Game {
     pub gate_time: i32,
     pub gate_slide: i32,
     pub poses: [Pose; 2],
-    /// sounds started during the last tick
-    /// and where
+    /// sounds started during the last tick, and where
     pub sounds: Vec<(Sound, V3)>,
     /// how far each player looks round in the next tick, to the right and up
     pub turned: [[i32; 2]; 2],
@@ -666,9 +673,9 @@ pub struct Game {
     /// "host_cheats 1": only the host (player 1) can
     pub host_cheats: bool,
     pub cars: Vec<Car>,
-    /// explosions: where, and how many seconds ago
     /// what has become of each panel of `Map::fences`
     pub fences: Vec<Fence>,
+    /// explosions: where, and how many seconds ago
     pub blasts: Vec<(Vec3, f32)>,
     /// bullets of the truck: from where to where, and how many seconds ago
     pub tracers: Vec<(Vec3, Vec3, f32)>,
@@ -1145,6 +1152,7 @@ impl Game {
         if !sv && !host {
             for i in 0..2 {
                 self.set_noclip(i, false);
+                self.players[i].steady = false;
             }
         }
     }
@@ -1258,6 +1266,7 @@ impl Game {
         p.show_info = false;
         p.hearts = MAX_HEARTS;
         p.dead_time = 0;
+        (p.using, p.zoom, p.desk) = (false, 0, 0);
         self.poses[index] = Pose::default();
     }
 
@@ -1478,7 +1487,7 @@ impl Game {
                 p.inventory = true;
                 (p.spin, p.glide) = (3072, 0);
             }
-            if hit & (SELECT | INFO) != 0 && (index == 0 || self.online.is_some()) {
+            if hit & INFO != 0 {
                 p.show_info = !p.show_info;
             }
             self.players[index] = p;
@@ -1819,8 +1828,8 @@ impl Game {
             p.inventory = true;
             (p.spin, p.glide) = (3072, 0);
         }
-        if hit & (SELECT | INFO) != 0 && (index == 0 || self.online.is_some()) {
-            p.show_info = !p.show_info; // first player only
+        if hit & INFO != 0 {
+            p.show_info = !p.show_info;
         }
         self.players[index] = p;
     }
@@ -2200,8 +2209,11 @@ impl Game {
         if open {
             self.use_menu(Self::in_menus(hit), DT);
         } else {
-            let p = &self.players[self.viewer(0)];
-            self.legend ^= hit & LEGEND != 0 && !p.using;
+            let me = self.viewer(0);
+            let p = &self.players[me];
+            // (Select is noclip instead for those who may use it)
+            let names = if self.may_cheat(me, me) { LEGEND } else { LEGEND | SELECT };
+            self.legend ^= hit & names != 0 && !p.using;
             // (at the PC they only leave that)
             if hit & (BACK | START) != 0 && !p.inventory && !p.choosing && !p.using {
                 self.go(State::Paused, 0);
@@ -2723,6 +2735,25 @@ mod tests {
     }
 
     #[test]
+    fn a_new_game_starts_on_ones_feet() {
+        let mut g = at_the_pc();
+        press(&mut g, 0, USE);
+        hold(&mut g, 30, [0, 0]);
+        assert!(g.players[0].using);
+        g.leave_online(State::Menu);
+        press(&mut g, 0, CROSS);
+        let p = &g.players[0];
+        assert!(g.state == State::Play && !p.using && p.zoom == 0);
+    }
+
+    #[test]
+    fn nicknames_have_letters_numbers_and_lines() {
+        assert_eq!(clean_name("  xX =Zo_sia-9= Ü!\n"), "xXZo_sia-9");
+        assert_eq!(clean_name("a".repeat(40).as_str()).len(), MAX_NAME);
+        assert_eq!(clean_name(" {}"), "");
+    }
+
+    #[test]
     fn one_at_a_time_and_only_while_alive() {
         let mut g = at_the_pc();
         press(&mut g, 1, START);
@@ -3153,14 +3184,17 @@ mod tests {
     #[test]
     fn select_is_noclip_for_player_1_once_allowed() {
         let mut g = playing();
+        // before that it is for the buttons' names, as L on the keyboard is
         press(&mut g, 0, SELECT);
-        assert!(g.players[0].show_info && !g.players[0].noclip);
+        assert!(g.legend && !g.players[0].show_info && !g.players[0].noclip);
         g.set_cheats(false, true);
         press(&mut g, 0, SELECT);
-        assert!(g.players[0].show_info && g.players[0].noclip);
-        // H on the keyboard still only shows the numbers
+        assert!(g.legend && g.players[0].noclip);
+        // and H only shows the numbers
         press(&mut g, 0, INFO);
-        assert!(!g.players[0].show_info && g.players[0].noclip);
+        assert!(g.players[0].show_info && g.players[0].noclip);
+        press(&mut g, 0, LEGEND);
+        assert!(!g.legend);
         press(&mut g, 0, SELECT);
         assert!(!g.players[0].noclip);
     }

@@ -57,22 +57,37 @@ pub fn load_map(which: usize) -> Result<Map, String> {
 }
 
 pub fn game_data() -> GameData {
-    let models = asset_dir().join("models");
-    let shirts = shirts::load(&Glb::open(&models.join("drip.glb")));
-    let wardrobe = Wardrobe::load(&Glb::open(&models.join("psx_characters_pack.glb")), shirts);
-    GameData {
-        map: load_map(0).unwrap_or_else(|e| panic!("{e}")).into(),
-        models: wardrobe.plain(),
-        wardrobe,
-        enemy: enemy::load(&Glb::open(&models.join("enemy.glb"))),
-        pc: pc::load(&Glb::open(&models.join("pc.glb"))),
-        gun: gun::load(&Glb::open(&models.join("usp.glb"))),
-        rpg: rpg::load(&Glb::open(&models.join("rpg.glb"))),
-        virus: virus::load(&Glb::open(&models.join("skibidi-virus.glb"))),
-        cars: crate::car::CAR_NAMES
-            .map(|n| car::load(&Glb::open(&models.join(format!("{n}.glb"))), n))
-            .into(),
-    }
+    let models = &asset_dir().join("models");
+    let open = |name: &str| Glb::open(&models.join(format!("{name}.glb")));
+    // All at once, on as many cores as there are
+    std::thread::scope(|scope| {
+        let map = scope.spawn(|| load_map(0).unwrap_or_else(|e| panic!("{e}")));
+        let pack = scope.spawn(|| open("psx_characters_pack"));
+        let enemy = scope.spawn(|| enemy::load(&open("enemy")));
+        let pc = scope.spawn(|| pc::load(&open("pc")));
+        let gun = scope.spawn(|| gun::load(&open("usp")));
+        let rpg = scope.spawn(|| rpg::load(&open("rpg")));
+        let virus = scope.spawn(|| virus::load(&open("skibidi-virus")));
+        let cars = crate::car::CAR_NAMES.map(|n| scope.spawn(move || car::load(&open(n), n)));
+        let shirts = shirts::load(&open("drip"));
+        let wardrobe = Wardrobe::load(&loaded(pack), shirts);
+        GameData {
+            models: wardrobe.plain(),
+            wardrobe,
+            map: loaded(map).into(),
+            enemy: loaded(enemy),
+            pc: loaded(pc),
+            gun: loaded(gun),
+            rpg: loaded(rpg),
+            virus: loaded(virus),
+            cars: cars.map(loaded).into(),
+        }
+    })
+}
+
+/// What a thread has loaded, or its panic
+fn loaded<T>(thread: std::thread::ScopedJoinHandle<T>) -> T {
+    thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 #[cfg(test)]

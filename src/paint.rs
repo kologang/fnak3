@@ -73,7 +73,9 @@ pub const COLOURS: [(&str, u32); 64] = [
 /// The colour called "name", however its words are put together, or as in "#ff8000"
 pub fn colour(name: &str) -> Option<u32> {
     if let Some(number) = name.strip_prefix('#') {
-        return u32::from_str_radix(number, 16).ok().filter(|_| number.len() == 6);
+        return u32::from_str_radix(number, 16)
+            .ok()
+            .filter(|_| number.len() == 6 && !number.starts_with('+'));
     }
     let plain = |name: &str| {
         let letters = name.chars().filter(|c| c.is_ascii_alphanumeric());

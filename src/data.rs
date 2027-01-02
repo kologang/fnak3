@@ -182,8 +182,8 @@ pub struct Map {
     pub sky: i32,
     /// where the fog starts and ends, in units, with one view and with two
     pub fog: [(f32, f32); 2],
-    /// how large the parts are that it is drawn in, in metres, if not whole
-    pub chunk: Option<f32>,
+    /// how large the parts are that it is drawn in, in metres
+    pub chunk: f32,
     /// as the radar shows it
     pub overview: crate::radar::Overview,
 }
@@ -222,9 +222,9 @@ pub struct GameData {
     pub rpg: Gun,
     pub enemy: EnemyModel,
     pub pc: Pc,
-    /// in the order of `car::CAR_NAMES`
     /// the skibidi virus's triangles, a metre from its middle to its tips
     pub virus: Vec<[Vec3; 3]>,
+    /// in the order of `car::CAR_NAMES`
     pub cars: Vec<CarModel>,
 }
 

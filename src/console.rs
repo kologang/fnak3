@@ -14,7 +14,7 @@ use bevy_psx::prelude::PsxRenderSettings;
 
 use crate::car::{CAR_NAMES, FOUR_WHEELED};
 use crate::controls::{types_nothing, Do};
-use crate::game::{Game, Player, State, MAX_NAME};
+use crate::game::{in_name, Game, Player, State, MAX_NAME};
 use crate::hud::{can_draw, console_rows};
 use crate::paint::{colour, COLOURS};
 use crate::Running;
@@ -213,7 +213,7 @@ impl Console {
         if self.open {
             self.input.insert(line, MAX_INPUT, can_draw);
         } else if game.shown() == State::Name {
-            game.name_box.insert(line, MAX_NAME, can_draw);
+            game.name_box.insert(line, MAX_NAME, in_name);
         } else if self.typing {
             self.address.insert(line, MAX_ADDRESS, in_address);
         }
@@ -240,7 +240,7 @@ impl Console {
                 match &event.logical_key {
                     Key::Escape => game.leave_name(),
                     Key::Enter => game.take_name(),
-                    _ => game.name_box.edit(event, ctrl, MAX_NAME, can_draw),
+                    _ => game.name_box.edit(event, ctrl, MAX_NAME, in_name),
                 }
             } else if game.state == State::Join {
                 match &event.logical_key {
@@ -330,7 +330,7 @@ pub fn update(
 }
 
 /// Every command: how it is used, and what it does
-const HELP: [(&str, &str); 9] = [
+const HELP: [(&str, &str); 10] = [
     ("help", "this list. \"help spawn\" for one command"),
     ("sv_cheats 0/1", "host: cheats for everybody"),
     ("host_cheats 0/1", "host: cheats for the host only"),
@@ -341,6 +341,7 @@ const HELP: [(&str, &str); 9] = [
     ),
     ("map <name>", "change the map: deathmatch (or dm), city or city2"),
     ("flip", "cheat: turn your car over"),
+    ("wheelie 0/1", "cheat: 1 keeps your motorbike on its rear wheel, 0 lets you balance it"),
     ("respray <colour>", "paint your vehicle: a name, #ff8000 or default. \"respray\" lists them"),
     ("clear", "empty the console"),
 ];
@@ -437,12 +438,9 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
         "noclip" => {
             let target = match args {
                 [] => who,
-                // (a nickname can have spaces)
-                _ => {
-                    let player = args.join(" ");
-                    find_player(game, &player)
-                        .ok_or_else(|| format!("No player called {player}. Usage: noclip or noclip p2"))?
-                }
+                [player] => find_player(game, player)
+                    .ok_or_else(|| format!("No player called {player}. Usage: noclip or noclip p2"))?,
+                _ => return Err("Usage: noclip or noclip p2".into()),
             };
             if !game.may_cheat(who, target) {
                 return Err(if who == HOST {
@@ -467,6 +465,21 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             let on = !player.noclip;
             game.set_noclip(target, on);
             Ok(format!("noclip {} for {label}", if on { "ON" } else { "OFF" }))
+        }
+        "wheelie" => {
+            let now = game.players[who].steady;
+            let on = match args {
+                [] => return Ok(format!("wheelie = {}", now as i32)),
+                ["0"] => false,
+                ["1"] => true,
+                _ => return Err("Usage: wheelie 0 or wheelie 1".into()),
+            };
+            if !game.may_cheat(who, who) {
+                let which = if who == HOST { "sv_cheats or host_cheats" } else { "sv_cheats" };
+                return Err(format!("Can't use cheat command wheelie unless {which} is 1"));
+            }
+            game.players[who].steady = on;
+            Ok(format!("wheelie = {}", on as i32))
         }
         "flip" => {
             if !args.is_empty() {
@@ -493,7 +506,7 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             if who != HOST && !game.sv_cheats {
                 return Err("Only the host can change the map unless sv_cheats is 1".into());
             }
-            if matches!(game.state, State::Join | State::Waiting | State::Name) && game.state != State::Play {
+            if matches!(game.state, State::Join | State::Waiting | State::Name) {
                 return Err("Can't change the map while joining a server".into());
             }
             game.wanted = Some(which);
@@ -604,6 +617,23 @@ mod tests {
     }
 
     #[test]
+    fn wheelies_are_perfect_for_who_cheats() {
+        let mut g = playing();
+        assert_eq!(run(&mut g, 0, "wheelie").unwrap(), "wheelie = 0");
+        assert!(run(&mut g, 0, "wheelie 1").is_err() && !g.players[0].steady);
+        run(&mut g, 0, "host_cheats 1").unwrap();
+        assert_eq!(run(&mut g, 0, "wheelie 1").unwrap(), "wheelie = 1");
+        assert!(run(&mut g, 1, "wheelie 1").is_err() && run(&mut g, 0, "wheelie 2").is_err());
+        assert!(g.players[0].steady && !g.players[1].steady);
+        run(&mut g, 0, "host_cheats 0").unwrap();
+        assert!(!g.players[0].steady, "it ends with the cheats");
+        run(&mut g, 0, "sv_cheats 1").unwrap();
+        assert!(run(&mut g, 1, "wheelie 1").is_ok() && g.players[1].steady);
+        run(&mut g, 1, "wheelie 0").unwrap();
+        assert!(!g.players[1].steady);
+    }
+
+    #[test]
     fn spawn_makes_a_car() {
         let mut g = playing();
         assert!(run(&mut g, 0, "spawn car 1").is_err());
@@ -704,13 +734,13 @@ mod tests {
         let mut g = playing();
         run(&mut g, 0, "sv_cheats 1").unwrap();
         assert_eq!(run(&mut g, 0, "noclip").unwrap(), "noclip ON for p1");
-        g.players[0].name = "Big Zosia".into();
-        assert_eq!(run(&mut g, 0, "noclip big zosia").unwrap(), "noclip OFF for Big Zosia");
+        g.players[0].name = "Big-Zosia_1".into();
+        assert_eq!(run(&mut g, 0, "noclip big-zosia_1").unwrap(), "noclip OFF for Big-Zosia_1");
         assert!(run(&mut g, 0, "noclip p1").is_ok() && run(&mut g, 0, "noclip zosia").is_err());
         let mut console = Console::default();
         assert_eq!(console.prompt(), "p1@fnak3:~$ ");
-        console.name = "Big Zosia".into();
-        assert_eq!(console.prompt(), "Big Zosia@fnak3:~$ ");
+        console.name = "Big-Zosia_1".into();
+        assert_eq!(console.prompt(), "Big-Zosia_1@fnak3:~$ ");
     }
 
     /// Press a key and let it go again, as the keyboard would
@@ -858,10 +888,10 @@ mod tests {
             .add_message::<MouseWheel>()
             .insert_resource(Running(game))
             .add_systems(Update, update);
-        type_in(&mut app, "Kuba 2137 and so on for ever");
+        type_in(&mut app, "Kuba_2137 and-so on for ever");
         tap(&mut app, KeyCode::Enter, Key::Enter, Some("\r"));
         let game = &app.world().resource::<Running>().0;
-        assert_eq!(game.name, "Kuba 2137 and so");
+        assert_eq!(game.name, "Kuba_2137and-soo");
         assert!(game.state == State::Join && game.request == Some(Request::Join));
     }
 

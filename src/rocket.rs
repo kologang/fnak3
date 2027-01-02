@@ -74,11 +74,13 @@ impl Game {
             let [x, y, z] = self.muzzle(index);
             in_metres(x, y, z)
         };
-        // (not from behind a wall that one stands right in front of)
-        let from = if self.trace_clear(chest, mouth) { mouth } else { chest };
+        // (not from behind a wall or fence that one stands right in front of)
+        let out = mouth - chest;
+        let past = self.fence_along(chest, out.normalize_or(way)).is_some_and(|far| far < out.length());
+        let from = if self.trace_clear(chest, mouth) && !past { mouth } else { chest };
         // what is there, past whoever fires: the camera is behind them
         let start = eye + way * ((chest - eye).dot(way).max(0.0) + 0.3);
-        let (far, _) = self.trace(start, way, SIGHTED, Some(index), None);
+        let (far, _) = self.rocket_trace(start, way, SIGHTED, index);
         let to = (start + way * far - from).normalize_or(way);
         let way = if far > 1.5 && to.dot(way) > 0.5 { to } else { way };
         if self.rockets.len() >= MAX_ROCKETS {
@@ -89,6 +91,15 @@ impl Game {
         self.rockets.push(Rocket { pos: from, way, owner: index, age: 0.0, gone: 0.0 });
     }
 
+    /// What a rocket meets first. Bullets go through the wire mesh fence, but it does not
+    fn rocket_trace(&self, from: Vec3, way: Vec3, range: f32, owner: usize) -> (f32, Option<Target>) {
+        let met = self.trace(from, way, range, Some(owner), None);
+        match self.fence_along(from, way) {
+            Some(far) if far < met.0 => (far, None),
+            _ => met,
+        }
+    }
+
     /// Move all rockets on by a tick
     pub fn fly_rockets(&mut self) {
         let mut ended = Vec::new();
@@ -96,7 +107,7 @@ impl Game {
         flying.retain_mut(|rocket| {
             let step = (SLOW + PUSH * rocket.age).min(FAST) * TICK;
             // (its nose is ahead of it)
-            let (far, target) = self.trace(rocket.pos, rocket.way, step + 0.2, Some(rocket.owner), None);
+            let (far, target) = self.rocket_trace(rocket.pos, rocket.way, step + 0.2, rocket.owner);
             let hits = far < step + 0.2;
             rocket.pos += rocket.way * far.min(step);
             rocket.gone += far.min(step);
@@ -278,6 +289,23 @@ mod tests {
         assert!(g.players[0].hearts == MAX_HEARTS - 2 && g.players[0].down.is_some());
         g.burst(at + Vec3::X, None);
         assert_eq!(g.players[0].hearts, 0);
+    }
+
+    #[test]
+    fn they_do_not_pass_the_fence() {
+        let mut g = armed();
+        // (one that nothing else is in the way of)
+        let places = g.map.fences.iter().map(|panel| (panel.base + Vec3::Y, panel.out()));
+        let clear = |&(middle, out): &(Vec3, Vec3)| {
+            g.trace_clear(middle - out * 2.0, middle + out)
+                && g.fence_along(middle - out * 2.0, out).is_some_and(|far| (far - 2.0).abs() < 0.01)
+        };
+        let (middle, out) = places.into_iter().find(clear).unwrap();
+        let from = middle - out * 2.0;
+        g.rockets.push(Rocket { pos: from, way: out, owner: 0, age: 0.0, gone: 0.0 });
+        hold(&mut g, 10, 0);
+        assert!(g.rockets.is_empty() && g.blasts.len() == 1 && g.blasts[0].0.distance(middle) < 0.3);
+        assert!(g.fence_along(from, out).is_none_or(|far| far > 2.1), "it has blown that panel down");
     }
 
     #[test]

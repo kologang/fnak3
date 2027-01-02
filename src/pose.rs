@@ -23,7 +23,7 @@ const LOADED: i32 = 104;
 const WAY_IN: i32 = 380; // and how far it comes, in stored units
 
 /// What a player looks like this tick
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub struct Pose {
     pub body: Vec<V3>,
     /// empty when no pistol is held

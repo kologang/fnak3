@@ -19,7 +19,7 @@ use bevy::{
 };
 use bevy_psx::prelude::*;
 
-use crate::data::{GameData, Map, MapTri, Model, Texture, UNITS, V3};
+use crate::data::{GameData, Gun, Map, MapTri, Model, Texture, UNITS, V3};
 use crate::game::{flash_shape, Game, State};
 use crate::pose::place_gun;
 
@@ -94,7 +94,7 @@ pub enum Stage {
     Shirt(usize),        // view: on the chosen character
     Item(usize, i32),    // view, place in the ring: 0 is the middle of the inventory
     EquippedGun,         // the small one in the corner of the full inventory
-    Backing(usize),      // view: the dim square behind the pistol
+    Frames(usize),       // view: around the items, and behind them
 }
 
 #[derive(Resource)]
@@ -117,6 +117,9 @@ pub struct Assets3d {
     flash_meshes: [Handle<Mesh>; 2],
     /// each item as the inventory shows it: in the middle, and darker further back
     items: [(Handle<Mesh>, [Handle<PsxMaterial>; 3]); 2],
+    /// the frames behind them on the whole screen, and in its upper and lower half
+    frames: [Handle<Mesh>; 3],
+    frame_material: Handle<PsxMaterial>,
     held_materials: [Handle<PsxMaterial>; 2],
 }
 
@@ -194,6 +197,59 @@ fn posed_mesh(verts: &[V3], tris: &[[usize; 3]], uvs: &[[i32; 2]]) -> Mesh {
     mesh
 }
 
+/// Something held, turning around its own middle, and "part" as large
+fn shown_mesh(gun: &Gun, scale: i32, part: f32) -> Mesh {
+    let verts = place_gun(gun, [0; 3], scale, 0, 0);
+    let mut mesh = posed_mesh(&verts, &gun.tris, &gun.uvs);
+    let (lo, hi) =
+        verts.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &v| (lo.min(local(v)), hi.max(local(v))));
+    mesh.transform_by(
+        Transform::from_scale(Vec3::splat(part)) * Transform::from_translation(-(lo + hi) / 2.0),
+    );
+    mesh
+}
+
+/// What the inventory's frames are drawn in
+const GREYS: [[u8; 3]; 5] = [[120; 3], [70; 3], [45; 3], [25; 3], [34, 34, 40]];
+
+/// Rectangles behind the items: x, y, width and height on a screen that is twice as
+/// high as "middle", and which of GREYS. Positions are in pixels from its middle
+fn frames_mesh(middle: i32, rects: &[([i32; 4], usize)]) -> Mesh {
+    let (mut positions, mut uvs) = (Vec::new(), Vec::new());
+    for &([x, y, w, h], grey) in rects {
+        let corner = |right: i32, down: i32| {
+            Vec3::new((x + right * w - 160) as f32, (middle - y - down * h) as f32, 0.0)
+        };
+        for (right, down) in [(0, 0), (0, 1), (1, 1), (0, 0), (1, 1), (1, 0)] {
+            positions.push(corner(right, down));
+            uvs.push([(grey as f32 + 0.5) / GREYS.len() as f32, 0.5]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_computed_flat_normals()
+}
+
+/// Those on the whole screen: the chosen item's with something dim in it, two on each
+/// side, and the one around what is in one's hands
+fn full_frames() -> Mesh {
+    let frames = [
+        ([100, 74, 120, 90], 0),
+        ([216, 26, 96, 42], 1),
+        ([44, 98, 40, 40], 2),
+        ([236, 98, 40, 40], 2),
+        ([-6, 104, 28, 28], 3),
+        ([286, 104, 28, 28], 3),
+    ];
+    let mut rects = vec![([101, 75, 118, 88], 4)];
+    for ([x, y, w, h], grey) in frames {
+        let lines = [[x, y, w, 1], [x, y + h - 1, w, 1], [x, y + 1, 1, h - 2], [x + w - 1, y + 1, 1, h - 2]];
+        rects.extend(lines.map(|line| (line, grey)));
+    }
+    frames_mesh(120, &rects)
+}
+
 /// The RPG's rocket by itself, around its middle, with its nose towards z
 pub fn rocket_mesh(data: &GameData) -> Mesh {
     let gun = &data.rpg;
@@ -258,6 +314,19 @@ pub fn flash_mesh(shape: &[[V3; 3]]) -> Mesh {
     mesh
 }
 
+/// Some of the map, by its middle and how far it reaches from there
+#[derive(Component)]
+pub struct Square(Vec3, f32);
+
+impl Square {
+    fn around(tris: &[&MapTri]) -> Square {
+        let corners = || tris.iter().flat_map(|t| t.pos).map(local);
+        let (lo, hi) = corners().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        let middle = (lo + hi) / 2.0;
+        Square(middle, corners().map(|p| p.distance(middle)).fold(0.0, f32::max))
+    }
+}
+
 /// What belongs to the map, and goes with it
 #[derive(Component)]
 pub struct OfMap;
@@ -300,13 +369,11 @@ pub fn show_map(
     for (tris, is_gate) in [(&map.tris, false), (&map.gate, true)] {
         for (i, (texture, masked)) in map_textures.iter().enumerate() {
             for two_sided in [false, true] {
-                // (a large map is in squares, so that what is not in view is left out)
+                // (in squares, so that what is not in view or lost in the fog is left out)
                 let mut parts: HashMap<[i32; 2], Vec<&MapTri>> = HashMap::new();
                 for t in tris.iter().filter(|t| t.tex == i && (t.flags & 1 != 0) == two_sided) {
-                    let square = map
-                        .chunk
-                        .map(|size| [0, 2].map(|k| (t.pos[0][k] as f32 / (size * UNITS)).floor() as i32));
-                    parts.entry(square.unwrap_or_default()).or_default().push(t);
+                    let square = [0, 2].map(|k| (t.pos[0][k] as f32 / (map.chunk * UNITS)).floor() as i32);
+                    parts.entry(square).or_default().push(t);
                 }
                 if parts.is_empty() {
                     continue;
@@ -322,6 +389,8 @@ pub fn show_map(
                     ));
                     if is_gate {
                         entity.insert((GateMesh, NoFrustumCulling));
+                    } else {
+                        entity.insert(Square::around(part));
                     }
                 }
             }
@@ -350,6 +419,21 @@ pub fn show_map(
     }
 }
 
+/// Leave out the parts of the map that are black with fog anyway, for everybody
+pub fn leave_out_far(
+    game: Res<crate::Running>,
+    cameras: Query<(&Camera, &Transform), With<View>>,
+    mut squares: Query<(&Square, &mut Visibility)>,
+) {
+    let game = &game.0;
+    let end = game.map.fog[is_split(game) as usize].1 / UNITS;
+    let eyes: Vec<Vec3> = cameras.iter().filter(|c| c.0.is_active).map(|c| c.1.translation).collect();
+    for (square, mut visibility) in &mut squares {
+        let near = eyes.iter().any(|eye| eye.distance(square.0) < end + square.1);
+        visibility.set_if_neq(if near { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
 pub fn setup(
     mut commands: Commands,
     game: Res<crate::Running>,
@@ -368,17 +452,17 @@ pub fn setup(
         data.models.iter().map(|m| images.add(image(&m.tex, nearest.clone()))).collect();
     let gun_texture = images.add(image(&data.gun.tex, nearest.clone()));
     // Those in the world disappear into the fog with it; on the stages there is none
-    let mut character = |texture: Handle<Image>, light: f32, fog: bool| {
-        let mut m = material(&settings, texture, true, false);
+    let character = |materials: &mut Assets<PsxMaterial>, texture: &Handle<Image>, light: f32, fog: bool| {
+        let mut m = material(&settings, texture.clone(), true, false);
         m.base.fog_enabled = fog;
         m.base.emissive = glow(light);
         materials.add(m)
     };
     let model_materials: Vec<[Handle<PsxMaterial>; 3]> = model_textures
         .iter()
-        .map(|t| [128.0, 84.0, 54.0].map(|light| character(t.clone(), light, false)))
+        .map(|t| [128.0, 84.0, 54.0].map(|light| character(&mut materials, t, light, false)))
         .collect();
-    let body_materials = [0, 1].map(|_| character(model_textures[0].clone(), 128.0, true));
+    let body_materials = [0, 1].map(|_| character(&mut materials, &model_textures[0], 128.0, true));
     let shirt_texture = images.add(image(&data.wardrobe.texture, nearest.clone()));
     let mut cloth = |fog: bool| {
         let mut m = material(&settings, shirt_texture.clone(), false, true);
@@ -387,18 +471,12 @@ pub fn setup(
     };
     let shirt_materials = [0, 1].map(|_| cloth(true));
     let stage_shirt = cloth(false);
-    let mut character = |texture: Handle<Image>, light: f32, fog: bool| {
-        let mut m = material(&settings, texture, true, false);
-        m.base.fog_enabled = fog;
-        m.base.emissive = glow(light);
-        materials.add(m)
-    };
     const LIGHTS: [f32; 3] = [128.0, 96.0, 58.0];
-    let gun_material = LIGHTS.map(|light| character(gun_texture.clone(), light, false));
-    let held_gun_material = character(gun_texture.clone(), 128.0, true);
+    let gun_material = LIGHTS.map(|light| character(&mut materials, &gun_texture, light, false));
+    let held_gun_material = character(&mut materials, &gun_texture, 128.0, true);
     let rpg_texture = images.add(image(&data.rpg.tex, nearest.clone()));
-    let held_materials = [held_gun_material.clone(), character(rpg_texture.clone(), 128.0, true)];
-    let rpg_material = LIGHTS.map(|light| character(rpg_texture.clone(), light, false));
+    let held_materials = [held_gun_material.clone(), character(&mut materials, &rpg_texture, 128.0, true)];
+    let rpg_material = LIGHTS.map(|light| character(&mut materials, &rpg_texture, light, false));
     let flame = Texture {
         size: 3,
         rgba: [[255, 240, 180, 255], [220, 110, 10, 255], [90, 20, 0, 255]].concat().repeat(3),
@@ -485,22 +563,23 @@ pub fn setup(
     }
 
     // Each view's stage
-    let full_gun = place_gun(&data.gun, [0, 24, 20], 0, 0, 0);
-    let full_gun = meshes.add(posed_mesh(&full_gun, &data.gun.tris, &data.gun.uvs));
-    // (much longer, and turning around its middle)
-    let full_rpg = place_gun(&data.rpg, [0, 30, 50], 2, 0, 0);
-    let full_rpg = meshes.add(posed_mesh(&full_rpg, &data.rpg.tris, &data.rpg.uvs));
-    let square = meshes.add(Rectangle::new(1.0, 1.0));
-    let mut dim = StandardMaterial::from_color(Color::BLACK);
-    dim.emissive = Color::srgb_u8(34, 34, 40).to_linear();
-    dim.reflectance = 0.0;
-    dim.fog_enabled = false;
-    let mut extension = PsxMaterialExtension::default();
-    extension.set_snap_enabled(false);
-    extension.set_use_palette(false);
-    extension.set_dither_enabled(false);
-    extension.set_quantize_enabled(false);
-    let dim = materials.add(PsxMaterial { base: dim, extension });
+    let full_gun = meshes.add(shown_mesh(&data.gun, 0, 0.85));
+    // (much longer)
+    let full_rpg = meshes.add(shown_mesh(&data.rpg, 2, 0.85));
+    let frames = [
+        full_frames(),
+        frames_mesh(60, &[([101, 22, 118, 58], 4)]),
+        frames_mesh(60, &[([101, 14, 118, 58], 4)]),
+    ]
+    .map(|mesh| meshes.add(mesh));
+    let greys = Texture {
+        size: GREYS.len() as u32,
+        rgba: GREYS.map(|[r, g, b]| [r, g, b, 255]).concat().repeat(GREYS.len()),
+    };
+    let mut greys = material(&settings, images.add(image(&greys, nearest.clone())), false, false);
+    greys.base.fog_enabled = false;
+    greys.extension.set_snap_enabled(false);
+    let greys = materials.add(greys);
 
     for view in 0..2 {
         let layer = RenderLayers::layer(1 + view);
@@ -523,12 +602,12 @@ pub fn setup(
             layer.clone(),
         ));
         let places = (-PLACES..=PLACES).map(|place| Stage::Item(view, place));
-        for part in places.chain([Stage::Backing(view)]) {
-            let backing = matches!(part, Stage::Backing(_));
+        for part in places.chain([Stage::Frames(view)]) {
+            let behind = matches!(part, Stage::Frames(_));
             commands.spawn((
                 part,
-                Mesh3d(if backing { square.clone() } else { full_gun.clone() }),
-                MeshMaterial3d(if backing { dim.clone() } else { gun_material[0].clone() }),
+                Mesh3d(if behind { frames[0].clone() } else { full_gun.clone() }),
+                MeshMaterial3d(if behind { greys.clone() } else { gun_material[0].clone() }),
                 Visibility::Hidden,
                 NoFrustumCulling,
                 layer.clone(),
@@ -572,6 +651,8 @@ pub fn setup(
         gun_meshes,
         flash_meshes,
         items,
+        frames,
+        frame_material: greys,
         held_materials,
     });
 }
@@ -699,6 +780,15 @@ pub fn update_views(
     }
 }
 
+/// What the meshes of a player were last made from
+#[derive(PartialEq)]
+pub struct Drawn {
+    look: (usize, usize),
+    first: bool,
+    fire: i32,
+    pose: crate::pose::Pose,
+}
+
 /// The players in the world, their pistols and flashes, and the gate
 pub fn update_world(
     game: Res<crate::Running>,
@@ -718,6 +808,7 @@ pub fn update_world(
         (Without<MuzzleLight>, Without<GateMesh>),
     >,
     mut looks: Query<(Option<&HeldGun>, Option<&Own>, &mut MeshMaterial3d<PsxMaterial>)>,
+    mut drawn: Local<[Option<Drawn>; 2]>,
     mut lights: Query<(&MuzzleLight, &mut Transform, &mut PointLight)>,
     mut gates: Query<
         &mut Transform,
@@ -734,7 +825,7 @@ pub fn update_world(
     let game = &game.0;
     let data = &game.data;
     for mut gate in &mut gates {
-        gate.translation = world(0, 0, game.gate_slide);
+        gate.set_if_neq(Transform::from_translation(world(0, 0, game.gate_slide)));
     }
 
     for (gun, own, mut look) in &mut looks {
@@ -757,6 +848,14 @@ pub fn update_world(
             continue;
         }
         let model = data.look(p.model, p.shirt);
+        // (the world moves on less often than it is drawn)
+        let now =
+            Drawn { look: (p.model, p.shirt), first: p.in_first(), fire: p.fire_time, pose: pose.clone() };
+        if drawn[i].as_ref() == Some(&now) {
+            muzzles[i] = pose.firing.then(|| flash_shape(data, pose, p.fire_time * 1100)[0][0]);
+            continue;
+        }
+        drawn[i] = Some(now);
         if let Some(mut mesh) = meshes.get_mut(&assets.body_meshes[i]) {
             *mesh = posed_mesh(&pose.body[..model.body_verts], &model.tris, &model.uvs);
         }
@@ -842,8 +941,8 @@ pub fn update_world(
             let p = &game.players[i];
             let there = there && game.state == State::Play && p.is_playing() && p.in_first();
             let there = there && p.car.is_none() && !game.poses[i].gun.is_empty();
-            *visibility = if there { Visibility::Inherited } else { Visibility::Hidden };
-            *transform = held(i);
+            visibility.set_if_neq(if there { Visibility::Inherited } else { Visibility::Hidden });
+            transform.set_if_neq(held(i));
             continue;
         }
         let (i, visible) = if let Some(body) = body {
@@ -862,8 +961,8 @@ pub fn update_world(
             && game.state == State::Play
             && p.is_playing()
             && (p.car.is_none() || p.entry.is_some() || rides(p));
-        *visibility = if visible { Visibility::Inherited } else { Visibility::Hidden };
-        *transform = place(i);
+        visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
+        transform.set_if_neq(place(i));
     }
     for (light, mut transform, mut lamp) in &mut lights {
         match muzzles[light.0] {
@@ -873,7 +972,8 @@ pub fn update_world(
                 transform.translation = at.transform_point(local(muzzle));
                 lamp.intensity = 60_000.0;
             }
-            None => lamp.intensity = 0.0,
+            None if lamp.intensity > 0.0 => lamp.intensity = 0.0,
+            None => {}
         }
     }
 }
@@ -892,7 +992,7 @@ fn dressing(game: &Game, view: usize) -> (usize, usize, i32) {
 const PLACES: i32 = 3;
 
 /// How far to the side something in the ring is on the screen, and how large: those
-/// places are where hud.rs draws their frames
+/// places are where their frames are
 fn in_ring(at: f32) -> (f32, f32) {
     const RING: [(f32, f32); 4] = [(0.0, 1.0), (96.0, 0.34), (140.0, 0.22), (172.0, 0.0)];
     let far = at.abs().min(2.999);
@@ -903,8 +1003,10 @@ fn in_ring(at: f32) -> (f32, f32) {
 /// The character select and inventory screens
 pub fn update_stage(
     game: Res<crate::Running>,
+    render: Res<PsxRenderSettings>,
     mut assets: ResMut<Assets3d>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<PsxMaterial>>,
     mut parts: Query<(
         &Stage,
         &mut Transform,
@@ -922,6 +1024,13 @@ pub fn update_stage(
     let on_screen = |sx: f32, sy: f32, distance: f32| {
         Vec3::new((sx - 160.0) * distance / focal, -(sy - middle) * distance / focal, -distance) / UNITS
     };
+
+    // (bevy_psx switches that on for all of them when the window gets another size, and
+    // lines that are a pixel wide can't do with it)
+    let snapped = materials.get(&assets.frame_material).is_some_and(|m| m.extension.get_snap_enabled());
+    if let Some(mut frames) = materials.get_mut(&assets.frame_material).filter(|_| snapped) {
+        frames.extension.set_snap_enabled(false);
+    }
 
     // Whoever is being dressed, as they are then
     for view in 0..2 {
@@ -965,11 +1074,14 @@ pub fn update_stage(
                             Quat::from_rotation_y(-(at.x / -at.z).atan())
                         };
                         if let Some(material) = &mut material {
-                            material.0 = assets.model_materials[model][light].clone();
+                            material.set_if_neq(MeshMaterial3d(assets.model_materials[model][light].clone()));
                         }
                         placed = Some(Transform::from_translation(at).with_rotation(facing));
                     }
                     Shows::Join if model == chosen => {
+                        if let Some(material) = &mut material {
+                            material.set_if_neq(MeshMaterial3d(assets.model_materials[model][0].clone()));
+                        }
                         let at = on_screen(160.0, middle, 960.0) - Vec3::Y * (140.0 / UNITS);
                         placed = Some(Transform::from_translation(at).with_rotation(turn(spin)));
                     }
@@ -1013,15 +1125,18 @@ pub fn update_stage(
                     placed = Some(Transform::from_translation(at).with_rotation(turn(3072)));
                 }
             }
-            Stage::Backing(view) => {
+            Stage::Frames(view) => {
                 if shows(game, view) == Shows::Inventory {
-                    let top = if view == 1 { 4.0 } else { 12.0 };
-                    let (y, h) = if split { (top + 10.0, 58.0) } else { (75.0, 88.0) };
-                    // far enough back to stay behind the pistol
-                    let distance = 3000.0;
-                    let size = Vec3::new(118.0, h, 0.0) * distance / focal / UNITS;
-                    let at = on_screen(160.0, y + h / 2.0, distance);
-                    placed = Some(Transform::from_translation(at).with_scale(size.with_z(1.0)));
+                    mesh.set_if_neq(Mesh3d(assets.frames[if split { 1 + view } else { 0 }].clone()));
+                    // far enough back to stay behind everything
+                    let distance = 6000.0;
+                    let pixel = distance / focal / UNITS;
+                    // (on whole pixels, as hud.rs is, when the middle is not between two)
+                    let size = render.render_resolution;
+                    let odd = UVec2::new(size.x, if split { size.y / 2 } else { size.y }) % 2;
+                    let at =
+                        Vec3::new(odd.x as f32 * -0.5 * pixel, odd.y as f32 * 0.5 * pixel, -distance / UNITS);
+                    placed = Some(Transform::from_translation(at).with_scale(Vec3::new(pixel, pixel, 1.0)));
                 }
             }
         }
@@ -1030,9 +1145,9 @@ pub fn update_stage(
             mesh.set_if_neq(Mesh3d(look.clone()));
             material.set_if_neq(MeshMaterial3d(paint[back].clone()));
         }
-        *visibility = if placed.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        visibility.set_if_neq(if placed.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(t) = placed {
-            *transform = t;
+            transform.set_if_neq(t);
         }
     }
 }
