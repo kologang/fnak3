@@ -30,7 +30,7 @@ const BURN_TIME: f32 = 5.0;
 const CRASH_HARM: f32 = 21.0;
 const HARMLESS: f32 = 3.5;
 /// So fast into something, and whoever rides a motorbike goes on without it
-const THROWN_OFF: f32 = 9.0;
+const THROWN_OFF: f32 = 17.0;
 pub const SEATS: usize = 4;
 /// Seconds a full tank of nitro lasts, and that it takes to fill again
 const NITRO_TIME: f32 = 6.0;
@@ -267,14 +267,13 @@ const MOST_LEAN: f32 = 0.42;
 /// How high the nose goes on the rear wheel, and how fast it has to be for that
 const WHEELIE: f32 = 0.72;
 const WHEELIE_FROM: f32 = 1.5;
-/// Without "wheelie 1" that has to be balanced, like a stick on a finger: below BALANCE
-/// the nose is pulled down, over it up, and from FALLS on the rider is off.
-/// How hard that pulls, and what the rider does: leaning back, riding on, without any
-/// gas, and braking
-const BALANCE: f32 = 0.75;
-const FALLS: f32 = 1.15;
-const TOPPLES: f32 = 3.6;
-const RIDER: [f32; 4] = [4.6, -2.2, -3.4, -9.0];
+/// Without "wheelie 1" it does not stay there: whoever goes on leaning back creeps
+/// further over, so fast, and from FALLS on is off. That takes some seconds
+const CREEPS: f32 = 0.045;
+/// (its tail is on the ground a little later)
+const FALLS: f32 = 1.0;
+/// How fast the nose comes down: riding on, without any gas, and braking
+const COMES_DOWN: [f32; 3] = [-0.45, -0.8, -2.0];
 /// How hard falling off like that is, as if into something at this speed
 const FALLS_OFF: f32 = 5.0;
 
@@ -363,7 +362,7 @@ pub struct Car {
     pub age: f32,
     /// how far a motorbike leans into its bend, to its left
     tilt: f32,
-    /// how fast its nose goes up while its rider balances it, and whether that went wrong
+    /// how high its rider wants the nose while balancing it, and whether that went wrong
     rear: f32,
     looped: bool,
     /// how fast the engine turns, 0 to 1
@@ -846,7 +845,13 @@ impl Game {
                 on_rear = Some(normal);
             }
 
-            let closing = -car.velocity_at(contact).dot(up);
+            // (on its rear wheel a motorbike's springs are far from upright, and riding
+            // on is not being pressed into the ground)
+            let closing = if h.two_wheels {
+                -car.velocity_at(contact).dot(normal) / up.dot(normal).max(0.35)
+            } else {
+                -car.velocity_at(contact).dot(up)
+            };
             let stop = (pressed - h.sag - h.travel).max(0.0) * spring * 3.0;
             let load = (pressed * spring + stop + closing * h.damping).clamp(0.0, GRAVITY * 1.5);
             car.push(contact, normal * load * STEP);
@@ -912,20 +917,30 @@ impl Game {
                 let wanted = if c.steady {
                     ((WHEELIE - nose) * 5.0).clamp(-2.0, 2.4)
                 } else {
-                    let rider = if c.wheelie && gas {
-                        RIDER[0]
+                    let way = if c.wheelie && gas {
+                        if car.rear < WHEELIE {
+                            2.0
+                        } else {
+                            CREEPS
+                        }
                     } else if c.pedal < 0.0 || c.handbrake {
-                        RIDER[3]
+                        COMES_DOWN[2]
                     } else {
-                        RIDER[if c.pedal > 0.0 { 1 } else { 2 }]
+                        COMES_DOWN[(c.pedal == 0.0) as usize]
                     };
-                    let least = if nose < 0.15 { 1.2 } else { -2.0 };
-                    car.rear += ((nose - BALANCE) * TOPPLES + rider) * STEP;
-                    car.rear = car.rear.clamp(least, 2.0);
-                    car.looped = nose > FALLS;
-                    car.rear
+                    car.rear = (car.rear + way * STEP).clamp(-0.3, FALLS + 0.2);
+                    // (not for going over the edge of a slope)
+                    car.looped = nose.min(forward.y.asin()) > FALLS;
+                    ((car.rear - nose) * 8.0).clamp(-2.2, 2.4)
                 };
-                car.spin -= left * (wanted + car.spin.dot(left)) * (STEP * 45.0);
+                let more = -left * (wanted + car.spin.dot(left)) * (STEP * 45.0);
+                car.spin += more;
+                if let Some(normal) = on_rear {
+                    // (about the rear wheel, which neither leaves the ground for that nor
+                    // is pressed into it)
+                    let wheel = car.point(model.hubs[2].with_x(0.0)) - car.pos;
+                    car.vel -= normal * more.cross(wheel).dot(normal);
+                }
                 if grounded < 4 {
                     // (the front wheel is not there to pull or to steer)
                     car.vel += forward.with_y(0.0) * (drive * 0.4 * STEP);
@@ -936,12 +951,14 @@ impl Game {
                     car.vel += (Vec3::Y * more).cross(forward) * 0.74;
                 }
             } else if car.driver().is_some() && grounded < 4 && up.y > -0.3 {
-                car.rear = 0.0;
                 // (and comes down, or through the air, until it is level, or lands on the
                 // rear wheel again)
                 let level = if c.wheelie && gas && c.steady { WHEELIE * 0.85 } else { 0.0 };
                 let wanted = ((forward.y.asin() - level) * 3.0).clamp(-1.6, 1.6);
                 car.spin += left * (wanted - car.spin.dot(left)) * (STEP * 9.0);
+            }
+            if !riding || c.steady {
+                car.rear = nose.clamp(0.0, WHEELIE);
             }
         }
 
@@ -958,10 +975,13 @@ impl Game {
         let (mut lift, mut out, mut walls) = (0.0f32, Vec3::ZERO, 0.0f32);
         for local in body_points(h) {
             let p = car.point(local);
+            // (a motorbike's rider takes a landing better than a wall)
+            let mut softer = 1.0;
             let (normal, rub) = match self.probe(p, car.pos) {
                 Probe::Free => continue,
                 Probe::Ground(floor) => {
                     lift = lift.max(floor - p.y);
+                    softer = if h.two_wheels { 0.5 } else { 1.0 };
                     (self.floor_normal(p, floor), 0.5)
                 }
                 Probe::Wall => {
@@ -979,8 +999,8 @@ impl Game {
             }
             let bounce = if into > 2.0 { 0.25 } else { 0.0 };
             let hit = (1.0 + bounce) * into / car.give(p, normal);
-            if into > hardest.0 {
-                hardest = (into, local);
+            if into * softer > hardest.0 {
+                hardest = (into * softer, local);
             }
             car.push(p, normal * hit);
             let v = car.velocity_at(p);
@@ -1919,7 +1939,7 @@ mod tests {
         let way = g.cars[0].forward().with_y(0.0);
         hold(&mut g, 30, [UP | AIM | LEFT, 0]);
         let car = &g.cars[0];
-        let turned = way.cross(car.forward().with_y(0.0)).y;
+        let turned = way.angle_between(car.forward().with_y(0.0));
         println!("nose {} turned {turned}", nose(&g));
         assert!(turned > 0.3 && nose(&g) > 0.4);
         // and comes down again, with its rider and unhurt
@@ -1970,6 +1990,10 @@ mod tests {
                     break;
                 }
                 let floor = g.car_floor(car.pos, car.pos.y).unwrap_or(car.pos.y);
+                // (the far side of a ditch is a ramp to jump from)
+                if floor < -1.5 {
+                    break;
+                }
                 high = high.max(car.pos.y - floor);
                 long = long.max(car.air_time);
             }
@@ -1980,31 +2004,32 @@ mod tests {
     #[test]
     fn the_rear_wheel_has_to_be_balanced() {
         let nose = |g: &Game| g.cars[0].forward().y.asin();
-        // leaning back all the time ends on one's own back
+        // leaning back all the time ends on one's own back, but not soon
         let mut g = riding(30);
         let mut ticks = 0;
         while g.cars[0].driver().is_some() {
             g.tick([UP | AIM, 0]);
+            // (slowly, for the field is only so long)
+            g.cars[0].vel = g.cars[0].vel.clamp_length_max(6.0);
             ticks += 1;
-            assert!(ticks < 90);
+            assert!(ticks < 360);
         }
         println!("fell off after {ticks} ticks, with {} hearts", g.players[0].hearts);
-        assert!(ticks > 20 && g.players[0].down.is_some() && g.players[0].hearts > 0);
+        assert!(ticks > 150 && g.players[0].down.is_some() && g.players[0].hearts > 0);
         // letting go in time puts the nose down again
         let mut g = riding(30);
         hold(&mut g, 15, [UP | AIM, 0]);
         let up = nose(&g);
-        hold(&mut g, 45, [UP, 0]);
+        hold(&mut g, 60, [UP, 0]);
         println!("from {up} to {}", nose(&g));
         assert!(up > 0.4 && nose(&g).abs() < 0.2 && g.cars[0].driver() == Some(0));
         // and who does both as it is needed stays up there
         let mut g = riding(30);
-        let (mut before, mut low, mut high) = (0.0, 9.0f32, 0.0f32);
+        let (mut low, mut high) = (9.0f32, 0.0f32);
         for t in 0..180 {
-            let now = nose(&g);
-            let back = now + (now - before) * 12.0 < 0.7;
-            before = now;
-            g.tick([if back { UP | AIM } else { UP }, 0]);
+            // (without looking: half a second of each)
+            g.tick([if t % 30 < 15 { UP | AIM } else { UP }, 0]);
+            g.cars[0].vel = g.cars[0].vel.clamp_length_max(8.0);
             assert!(g.cars[0].driver().is_some(), "fell off after {t}");
             if t > 40 {
                 (low, high) = (low.min(nose(&g)), high.max(nose(&g)));
@@ -2024,6 +2049,45 @@ mod tests {
                 // (its middle is 0.9 higher like that)
                 assert!(with.0 < without.0.max(2.0) + 1.3 && with.1 < without.1 + 0.8);
             }
+        }
+    }
+
+    #[test]
+    fn the_rear_wheel_does_not_hop() {
+        for steady in [true, false] {
+            let mut g = riding(30);
+            (g.sv_cheats, g.players[0].steady) = (steady, steady);
+            let hub = g.data.cars[4].hubs[2];
+            let (mut low, mut high) = (9.0f32, 0.0f32);
+            for t in 0..120 {
+                g.tick([UP | AIM, 0]);
+                g.cars[0].vel = g.cars[0].vel.clamp_length_max(12.0);
+                let axle = g.cars[0].point(hub).y;
+                if t > 20 {
+                    (low, high) = (low.min(axle), high.max(axle));
+                }
+                assert!(g.cars[0].air_time == 0.0, "in the air after {t}");
+            }
+            println!("the rear axle stays between {low} and {high}");
+            // (it was 0.5)
+            assert!(high - low < 0.08);
+        }
+    }
+
+    #[test]
+    fn only_a_hard_crash_throws_the_rider_off() {
+        for (speed, stays) in [(14.0, true), (25.0, false)] {
+            let mut g = riding(5);
+            let edge = g.map.grid_x0 as f32 / UNITS;
+            let car = &mut g.cars[0];
+            car.rot = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+            (car.pos.x, car.vel, car.spin) = (edge + 6.0, Vec3::X * -speed, Vec3::ZERO);
+            let mut crash = false;
+            for _ in 0..40 {
+                g.tick([0; 2]);
+                crash |= g.heard(Sound::Crash);
+            }
+            assert!(crash && g.cars[0].driver().is_some() == stays, "at {speed}");
         }
     }
 

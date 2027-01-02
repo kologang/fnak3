@@ -232,7 +232,8 @@ can reach the port can take the place of the other computer.
 ## The skibidi virus
 
 `spawn skibidi-virus` leaves one hanging in the air, at the height of one's belly. It grows
-by a third of a metre every second, and goes through all colours of the rainbow. As soon as a player or a vehicle touches it, it goes off
+by more than half a metre every second, and goes through all colours of the rainbow. As soon as a
+player or a vehicle touches it, it goes off
 like a nuclear bomb: that kills everybody and destroys every vehicle within about 22 metres,
 and hurts up to 55. The larger it has become, the further that reaches. There can be eight at a
 time, and an explosion takes those close by with it.
@@ -275,12 +276,12 @@ and turn a little towards whoever is nearly in front of them. They hurt enemies,
 other players and vehicles.
 
 The bike stays upright by itself and leans into bends a little, with its handlebars and
-front wheel turned. Whoever hits something with it at more than 9 metres a second goes on
+front wheel turned. Whoever hits something with it at more than 17 metres a second goes on
 without it.
 
 A wheelie needs a little speed and, as in GTA San Andreas, some balance. Leaning back raises the
-nose, and letting go lowers it. The higher it is, the less it wants to come down, and too far back
-the rider falls off: lean back and let go in turns to stay up there. The brake brings it down
+nose, and letting go lowers it slowly. Whoever never lets go creeps further over and falls off
+after about seven seconds: let go for a moment now and then to stay up there. The brake brings it down
 quickly, and the bike can be steered meanwhile. The stick back without any gas is the brake too.
 With the cheat `wheelie 1` holding the button is enough.
 

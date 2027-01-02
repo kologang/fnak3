@@ -11,7 +11,7 @@ use crate::wire::wire;
 /// How far its longest spikes reach at first, how much further they do every
 /// second, and at most
 const SMALL: f32 = 0.35;
-const GROWTH: f32 = 0.3;
+const GROWTH: f32 = 0.6;
 const LARGE: f32 = 45.0;
 /// How much of that is solid: there is air between the spikes
 const SOLID: f32 = 0.85;
@@ -185,7 +185,7 @@ mod tests {
         let mut size = g.viruses[0].size();
         for _ in 0..3 {
             hold(&mut g, 30);
-            assert!(g.viruses[0].size() > size + 0.25 && g.viruses[0].pos == at);
+            assert!(g.viruses[0].size() > size + 0.55 && g.viruses[0].pos == at);
             size = g.viruses[0].size();
         }
         // it gets to them in the end, and that is the end of them
@@ -195,7 +195,7 @@ mod tests {
             ticks += 1;
         }
         println!("after {} s", ticks / 30);
-        assert!((240..1000).contains(&ticks) && g.viruses.is_empty() && g.heard(Sound::Nuke));
+        assert!((200..600).contains(&ticks) && g.viruses.is_empty() && g.heard(Sound::Nuke));
         assert_eq!(g.players[0].hearts, 0);
         hold(&mut g, (NUKE_TIME / TICK) as usize + 2);
         assert!(g.nukes.is_empty() && g.players[0].hearts == MAX_HEARTS);
