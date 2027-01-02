@@ -129,7 +129,7 @@ impl Game {
     /// away. Level shots go at it from the hip, or they would pass over most
     pub fn shoot_car(&mut self, index: usize, eye: Vec3, way: Vec3, level: bool, near: f32) -> bool {
         let p = &self.players[index];
-        let chest = in_metres(p.px, p.py - 300, p.pz);
+        let chest = in_metres(p.px, p.py - p.chest(), p.pz);
         let (x, _, z) = (eye.x as i32, 0, eye.z as i32);
         let eye = in_metres(x, eye.y as i32, z);
         let way = (way * Vec3::new(1.0, -1.0, -1.0)).normalize_or(Vec3::Z);

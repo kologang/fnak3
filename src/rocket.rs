@@ -66,7 +66,7 @@ impl Game {
         let (eye, way) = self.sight_line(p);
         let eye = in_metres(eye.x as i32, eye.y as i32, eye.z as i32);
         let way = (way * Vec3::new(1.0, -1.0, -1.0)).normalize_or(Vec3::Z);
-        let chest = in_metres(p.px, p.py - 330, p.pz);
+        let chest = in_metres(p.px, p.py - p.chest() - 30, p.pz);
         let mouth = if p.in_first() {
             let right = way.cross(Vec3::Y).normalize_or(Vec3::X);
             eye + way * 0.8 + right * 0.16 - Vec3::Y * 0.08

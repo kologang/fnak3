@@ -961,6 +961,9 @@ mod tests {
                 let _ = a.spawn_car(tick / 300 % 2, tick / 300 % 3);
                 let _ = a.spawn_enemy(tick / 300 % 2);
             }
+            if tick % 400 == 0 {
+                (0..2).for_each(|i| a.players[i].equipped = true);
+            }
             if tick % 700 == 0 {
                 let _ = a.flip_car(0);
             }

@@ -4,6 +4,8 @@
 use crate::data::{
     GameData, Gun, Model, NUM_FRAMES, NUM_JUMP_FRAMES, NUM_RISE_FRAMES, NUM_RUN_FRAMES, NUM_SIT_FRAMES, V3,
 };
+use bevy::math::{Quat, Vec3};
+
 use crate::game::{RELOAD, RPG};
 use crate::math::{icos, isin, ramp};
 
@@ -47,6 +49,20 @@ pub struct Lying {
     pub rise: Option<i32>,
 }
 
+/// How somebody looks who dives while aiming, or lies there after that
+#[derive(Clone, Copy, Debug)]
+pub struct Diving {
+    /// how far they are turned over, 1024 being flat, with the head to which side of
+    /// where they face
+    pub angle: i32,
+    pub side: i32,
+    /// how far the free arm and the legs are flung, and the knees bent, out of 256
+    pub fling: i32,
+    pub legs: i32,
+    /// how far they have got up again, in 256ths of a frame
+    pub rise: Option<i32>,
+}
+
 /// Turn somebody over, and put whatever is lowest of them on the floor
 pub fn lay_down(verts: &mut [V3], lying: &Lying) {
     let (c, s) = (icos(lying.angle), isin(lying.angle));
@@ -83,6 +99,8 @@ pub struct PoseInput {
     pub sway: i32,
     /// knocked over
     pub down: Option<Lying>,
+    /// or diving
+    pub dive: Option<Diving>,
     pub equipped: bool,
     pub weapon: usize,
     pub cock: i32,
@@ -357,6 +375,110 @@ impl Pose {
     }
 }
 
+/// Diving: the body goes over with the head first, whichever way that is, while the
+/// weapon and the eyes stay on what is aimed at
+fn dive_pose(data: &GameData, p: &PoseInput, dive: &Diving) -> Pose {
+    let model = data.look(p.model, p.shirt);
+    let vec = |v: V3| Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+    let units = |v: Vec3| [v.x.round() as i32, v.y.round() as i32, v.z.round() as i32];
+    let angle = |a: i32| a as f32 * std::f32::consts::TAU / 4096.0;
+    let part = |v: i32| v as f32 / 256.0;
+
+    // Flung out, as in the first frame of getting up, or on the way up
+    let first = NUM_FRAMES + NUM_RUN_FRAMES + 2 * NUM_JUMP_FRAMES + NUM_SIT_FRAMES;
+    let mut body = match dive.rise {
+        Some(at) => {
+            let frame = (at >> 8).clamp(0, NUM_RISE_FRAMES - 2);
+            blend_frames(model, first + frame, first + frame + 1, (at - frame * 256).clamp(0, 256))
+        }
+        None => blend_frames(model, 0, first, dive.fling * 5 / 8),
+    };
+    // one knee bent more than the other
+    for v in &mut body {
+        let below = (v[1] + 95).max(0) as f32;
+        let bend = part(dive.legs) * if v[0] > 0 { 1.1 } else { 0.45 };
+        if below > 0.0 {
+            v[2] += (below * bend.sin()) as i32;
+            v[1] -= (below * (1.0 - bend.cos())) as i32;
+        }
+    }
+
+    // How it is turned over, and how the weapon is aimed. Both hands are there already,
+    // as if they stood
+    let head_first = Vec3::new(-angle(dive.side).sin(), 0.0, -angle(dive.side).cos());
+    let over = Quat::from_axis_angle(Vec3::NEG_Y.cross(head_first).normalize(), angle(dive.angle));
+    let kick = if p.fire_time < 16 { (16 - p.fire_time) * 9 } else { 0 };
+    let rpg = p.weapon == RPG;
+    let loads = ramp(p.fire_time, 24, LOADS - 8) - ramp(p.fire_time, LOADED, RELOAD);
+    let pitch = -p.pitch - kick + if rpg { (loads * 170) >> 8 } else { 0 };
+    let aimed = Quat::from_rotation_x(angle(pitch));
+    let hips = Vec3::new(0.0, -185.0, 0.0);
+    let turned = |v: Vec3| over * (v - hips);
+    let up = if dive.rise.is_some() { 0 } else { p.aim };
+
+    let (mut low, mut high) = (body.clone(), body.clone());
+    let mut out = Pose { weapon: p.weapon, loaded: true, ..Default::default() };
+    let (shoulder, arms, guns, hands);
+    if rpg {
+        shoulder = Vec3::new(0.0, -315.0, 0.0);
+        arms = model.arm_verts.len();
+        out.loaded = p.fire_time >= LOADS;
+        let out_of_it = ((256 - ramp(p.fire_time, LOADS, LOADED)) * WAY_IN) >> 8;
+        hands = [hold_rpg(model, &mut low, 256, RPG_LOW), hold_rpg(model, &mut high, 256, 0)];
+        guns = [(hands[0], RPG_LOW), (hands[1], 0)].map(|(at, a)| place_gun(&data.rpg, at, 2, -out_of_it, a));
+    } else {
+        shoulder = Vec3::new(-55.0, -315.0, 0.0);
+        arms = model.arm_right;
+        let [a, b] =
+            [(&mut low, 0), (&mut high, 256)].map(|(body, aim)| hold_gun(model, body, COCK_TIME, aim, 0));
+        hands = [a.0, b.0];
+        let back = if p.fire_time < 6 { 40 } else { 0 };
+        guns = [(a.0, a.1), (b.0, b.1)].map(|(at, a)| place_gun(&data.gun, at, 2, back, a));
+    }
+    let held = p.equipped;
+    let pivot = turned(shoulder);
+    // From the body's own way to that of the aim, by how much of it follows
+    let follow = |low: V3, high: V3, much: f32| {
+        pivot + over.slerp(aimed, much) * (vec(low).lerp(vec(high), much) - shoulder)
+    };
+
+    let mut weights = vec![0; body.len()];
+    if held {
+        for (&i, &weight) in model.arm_verts[..arms].iter().zip(&model.arm_weights) {
+            weights[i] = weight;
+        }
+    }
+    let neck = Vec3::new(0.0, -322.0, 0.0);
+    let nod = over.slerp(aimed, 0.7 * part(up));
+    let mut lowest = f32::MIN;
+    let placed: Vec<Vec3> = (0..body.len())
+        .map(|i| {
+            let weight = weights[i];
+            if weight > 0 {
+                return follow(low[i], high[i], weight as f32 / 255.0 * part(up));
+            }
+            let v = vec(body[i]);
+            let at = if v.y < neck.y && v.x.abs() < 50.0 {
+                turned(neck) + over.slerp(nod, ((neck.y - v.y) / 16.0).min(1.0)) * (v - neck)
+            } else {
+                turned(v)
+            };
+            lowest = lowest.max(at.y);
+            at
+        })
+        .collect();
+    let down = Vec3::Y * lowest;
+    out.body = placed.into_iter().map(|v| units(v - down)).collect();
+    if held {
+        let much = part(up);
+        out.hand = units(follow(hands[0], hands[1], much) - down);
+        out.pitch = pitch;
+        out.firing = p.fire_time < 6 && p.death.is_none();
+        out.gun = guns[0].iter().zip(&guns[1]).map(|(&a, &b)| units(follow(a, b, much) - down)).collect();
+    }
+    out
+}
+
 pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
     let model = data.look(p.model, p.shirt);
     let walk_length = (NUM_FRAMES - 1) * 18;
@@ -387,6 +509,9 @@ pub fn pose(data: &GameData, p: &PoseInput) -> Pose {
         ..Default::default()
     };
 
+    if let Some(dive) = &p.dive {
+        return dive_pose(data, p, dive);
+    }
     if let Some(lying) = &p.down {
         out.body = match lying.rise {
             Some(at) => {

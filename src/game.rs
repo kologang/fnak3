@@ -11,12 +11,12 @@ use crate::console::Line;
 use crate::controls;
 use crate::data::{GameData, Map, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
 use crate::desk::Desk;
-use crate::enemy::{Enemy, MAX_ENEMIES};
+use crate::enemy::{off_by, towards, Enemy, MAX_ENEMIES};
 use crate::fence::Fence;
 use crate::hud::Crosshair;
 use crate::hud::CREDITS_WAY;
 use crate::math::{icos, isin, isqrt, ramp};
-use crate::pose::{self, Lying, Pose, PoseInput, COCK_TIME};
+use crate::pose::{self, Diving, Lying, Pose, PoseInput, COCK_TIME};
 use crate::rocket::Rocket;
 use crate::virus::{Nuke, Virus};
 use crate::wire::{wire, wire_enum, Wire};
@@ -45,13 +45,13 @@ pub const NOCLIP: u32 = 1 << 21; // V, for those who may
 pub const DUCK: u32 = 1 << 22; // Ctrl: flies down in noclip, and aims otherwise
 pub const VIEW: u32 = 1 << 23; // C, or both sticks pressed: first person or not
 pub const AIM: u32 = 1 << 25; // the right mouse button: aims, and lifts a motorbike's front wheel
-/// How many can play, and the first of them who is at the other computer
-pub const PLAYERS: usize = 4;
-pub const GUEST: usize = 2;
-
 pub const BACKWARD: u32 = 1 << 26; // the left stick or D-pad back, or the stick pressed in: a wheelie, on the gas
 pub const LEGEND: u32 = 1 << 24; // L, or Select: whether the screen names the buttons
 pub const INFO: u32 = 1 << 16; // H: coordinates and frames a second
+
+/// How many can play, and the first of them who is at the other computer
+pub const PLAYERS: usize = 4;
+pub const GUEST: usize = 2;
 
 /// Pixels a second that the credits go by themselves, and with a button
 const CREDITS_SPEED: f32 = 15.0;
@@ -69,6 +69,8 @@ const EYES: i32 = 362; // over the floor, in first person
 const SIGHT_DIST: i32 = 400; // how far behind the camera is while aiming
 const SIGHT_SIDE: i32 = 62; // how far past the pistol, to keep the arm in view
 const SIGHT_HEIGHT: i32 = 400; // and how far over the floor it turns up and down
+const SIGHT_LOW: i32 = 270; // the same when one lies there
+const SIGHT_FAR: i32 = 300; // and how much further behind, to see all of it
 /// Looking up or down, until it is moved: the crosshair is then on somebody's chest
 const REST_PITCH: i32 = -28;
 pub const MAX_PITCH: i32 = 600; // about 53 degrees
@@ -214,6 +216,8 @@ pub struct Down {
     pub length: i32,
     /// how long a car has been on top of them
     pub under: i32,
+    /// they jumped themselves, aiming: which way that went, as an angle
+    pub dive: Option<i32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -237,7 +241,69 @@ pub struct Body {
     pub floor: i32,
 }
 
+/// Diving while one aims, as Max Payne does: how fast, along the floor and up, how long
+/// the body takes to go over, and how much quicker than others one is back up
+const DIVE: [f32; 2] = [6.4, 3.0];
+const DIVE_TURN: i32 = 30;
+const DIVE_RISE: i32 = 3; // halves
+const ROLL: i32 = 20; // onto the stomach or back, before getting up
+
 impl Down {
+    /// A jump to the side, or any other way
+    fn dive(way: i32) -> Down {
+        let angle = way as f32 * std::f32::consts::TAU / 4096.0;
+        let vel = Vec3::new(-angle.sin() * DIVE[0], DIVE[1], angle.cos() * DIVE[0]);
+        Down { stage: DownStage::Thrown, time: 0, vel, turn: 0, length: DIVE_TURN, under: 0, dive: Some(way) }
+    }
+
+    /// Whether they can aim and shoot meanwhile
+    fn shoots(&self) -> bool {
+        self.dive.is_some() && self.stage != DownStage::Rising
+    }
+
+    /// How near the floor the eyes are, out of 256
+    fn low(&self) -> i32 {
+        match self.stage {
+            DownStage::Thrown => ramp(self.time, 0, 40),
+            DownStage::Lying => 256,
+            DownStage::Rising => 256 - ramp(self.time, 16, RISE * 3 / 4),
+        }
+    }
+
+    /// How somebody who dived looks, who faces "yaw"
+    fn diving(&self, yaw: i32) -> Option<Diving> {
+        let side = ((self.dive? - yaw + 2048) & 4095) - 2048;
+        Some(match self.stage {
+            DownStage::Thrown => {
+                let t = ramp(self.time, 0, DIVE_TURN);
+                let angle = (1024 * (512 * t - t * t) / 256) / 256;
+                Diving {
+                    angle,
+                    side,
+                    fling: ramp(self.time, 0, 20),
+                    legs: ramp(self.time, 2, 18),
+                    rise: None,
+                }
+            }
+            DownStage::Lying => {
+                Diving { angle: 1024, side, fling: 256, legs: 256 - ramp(self.time, 0, 16), rise: None }
+            }
+            DownStage::Rising => {
+                // (rolled over by now, see "get_up")
+                let t = (self.time - ROLL).max(0);
+                let angle = 1024 * (256 - ramp(t, 2, (RISE - ROLL) * 3 / 5)) / 256;
+                let at = t * (NUM_RISE_FRAMES - 1) * 256 / (RISE - ROLL);
+                Diving { angle, side, fling: 256, legs: 0, rise: Some(at) }
+            }
+        })
+    }
+
+    /// Which way they turn while they roll over: onto the nearer of stomach and back
+    fn rolled(&self, yaw: i32) -> Option<i32> {
+        let side = ((self.dive? - yaw + 2048) & 4095) - 2048;
+        Some(if side.abs() > 1400 { (self.dive? + 2048) & 4095 } else { self.dive? })
+    }
+
     pub fn lying(&self) -> Lying {
         // (they end up flat, whichever way round)
         let flat = if self.turn < 0 { -1024 } else { 1024 };
@@ -262,6 +328,7 @@ impl Down {
             && self.turn.abs() < 20000
             && (1..1000).contains(&self.length)
             && (0..=SQUEEZE).contains(&self.under)
+            && self.dive.is_none_or(|way| (0..4096).contains(&way))
     }
 }
 
@@ -454,6 +521,11 @@ impl Player {
         self.first && self.hearts > 0 && self.down.is_none() && self.entry.is_none()
     }
 
+    /// How high over what is lowest of them their chest is
+    pub fn chest(&self) -> i32 {
+        300 - self.down.map_or(0, |down| down.low() * 210 / 256)
+    }
+
     /// Turn somebody to look some way
     pub fn face(&mut self, yaw: i32) {
         (self.yaw, self.cam_yaw) = (yaw & 4095, yaw & 4095);
@@ -555,7 +627,7 @@ wire_enum!(Gate { Closed, Opening, Open, Closing });
 wire_enum!(JumpStage { TakeOff, Air, Landing });
 wire!(Jump { leap, stage, time, up });
 wire_enum!(DownStage { Thrown, Lying, Rising });
-wire!(Down { stage, time, vel, turn, length, under });
+wire!(Down { stage, time, vel, turn, length, under, dive });
 wire!(Entry { leaving, time, from, yaw });
 wire!(Player {
     name,
@@ -1372,7 +1444,7 @@ impl Game {
     fn shoot(&mut self, index: usize) {
         let p = self.players[index].clone();
         let (eye, way) = self.sight_line(&p);
-        let chest = Vec3::new(p.px as f32, (p.py - 300) as f32, p.pz as f32);
+        let chest = Vec3::new(p.px as f32, (p.py - p.chest()) as f32, p.pz as f32);
         // Until the aim is moved up or down the pistol is level, which has to do
         // for those who cannot, or do not care to
         let level = p.pitch == REST_PITCH && !p.in_first();
@@ -1471,7 +1543,8 @@ impl Game {
     fn update_player(&mut self, index: usize, dt: i32) {
         let mut p = self.players[index].clone();
         let dead = p.hearts <= 0;
-        let (held, hit) = if dead || p.down.is_some() { (0, 0) } else { (p.held, p.hit) };
+        let helpless = p.down.is_some_and(|down| !down.shoots());
+        let (held, hit) = if dead || helpless { (0, 0) } else { (p.held, p.hit) };
 
         if p.inventory {
             p.spin = (p.spin + 16 * dt) & 4095;
@@ -1563,6 +1636,7 @@ impl Game {
             && p.fall_speed == 0
             && !cocking
             && !aiming
+            && p.down.is_none()
             && !p.noclip
             && !self.can_open_gate(&p)
             && self.desk_at(&p).is_none()
@@ -1576,13 +1650,22 @@ impl Game {
             p.jump = Some(Jump { leap, stage: JumpStage::TakeOff, time: 0, up: JUMP_SPEED });
             p.ease = 3;
         }
+        // Or dive that way while aiming, and shoot on the way
+        if hit & JUMP != 0 && aiming && p.down.is_none() && !p.falling && p.fall_speed == 0 && !p.noclip {
+            let way = way.map_or(p.cam_yaw, |(x, z)| towards(x, z));
+            p.down = Some(Down::dive(way));
+            (p.vx, p.vz, p.ease) = (0, 0, 2);
+        }
         if p.jump.is_some() {
             self.advance_jump(&mut p, way.is_some(), dead, dt);
         }
 
         // The body turns to where one looks, unless one only stands there
         let behind = ((p.cam_yaw - p.yaw + 2048) & 4095) - 2048;
-        if first {
+        if let Some(rolled) = p.down.filter(|d| d.stage == DownStage::Rising).and_then(|d| d.rolled(p.yaw)) {
+            let most = 1024 * dt / ROLL + 1;
+            p.yaw = (p.yaw + off_by(p.yaw, rolled).clamp(-most, most)) & 4095;
+        } else if first {
             p.yaw = p.cam_yaw;
         } else if aiming || way.is_some() && !p.noclip || p.jump.is_some_and(|j| j.leap) {
             let most = if aiming { 200 } else { 120 } * dt;
@@ -1646,7 +1729,7 @@ impl Game {
             }
             p.fire_time = (p.fire_time + dt).min(RELOAD);
         }
-        let trigger = hit & (FIRE | R1) != 0 || aiming && hit & CROSS != 0;
+        let trigger = hit & (FIRE | R1) != 0;
         let delay = if p.weapon == RPG { RELOAD } else { FIRE_DELAY };
         let fired = (aiming || armed) && p.aim == 256 && trigger && p.fire_time >= delay;
         if fired {
@@ -1663,6 +1746,15 @@ impl Game {
 
         if let Some(mut down) = p.down {
             let mut body = Body { fx: p.fx, fz: p.fz, y: p.py, floor: p.height };
+            if down.dive.is_some() && down.stage == DownStage::Lying && !dead {
+                // They stay there for as long as they aim, and can shoot all around
+                let time = down.time + dt;
+                let wait = time < 20 || aiming && hit & JUMP == 0 || down.under != 0;
+                (down.time, down.stage) =
+                    if wait { (time.min(LIE - 2 * dt), down.stage) } else { (0, DownStage::Rising) };
+            } else if down.dive.is_some() && down.stage == DownStage::Rising {
+                down.time += dt * (DIVE_RISE - 2) / 2;
+            }
             let up = self.tumble(&mut body, &mut down, dead, dt);
             (p.fx, p.fz, p.py, p.height) = (body.fx, body.fz, body.y, body.floor);
             (p.px, p.pz) = (p.fx >> 12, p.fz >> 12);
@@ -1712,7 +1804,7 @@ impl Game {
         }
 
         // The action button opens the gate
-        let busy = cocking || aiming || armed && hit & FIRE != 0;
+        let busy = cocking || aiming || p.down.is_some() || armed && hit & FIRE != 0;
         if hit & (CROSS | USE) != 0 && self.can_open_gate(&p) && !busy {
             self.gate = Gate::Opening;
             self.gate_time = 0;
@@ -1798,9 +1890,12 @@ impl Game {
 
         // (it goes round the shoulder as the aim goes up and down)
         let sighted = |usual: i32, sighted: i32| usual + (((sighted - usual) * p.look) >> 8);
-        let behind = dist.min(SIGHT_DIST);
         let (pitch_c, pitch_s) = (icos(p.pitch), isin(p.pitch));
-        let sight_y = (p.cam_h - SIGHT_HEIGHT + ((behind * pitch_s) >> 12)).min(p.py - 50);
+        // (and lower next to somebody who dives)
+        let low = p.down.filter(|d| d.dive.is_some()).map_or(0, |d| d.low());
+        let behind = dist.min(SIGHT_DIST + ((SIGHT_FAR * low) >> 8));
+        let sight_height = SIGHT_HEIGHT - (((SIGHT_HEIGHT - SIGHT_LOW) * low) >> 8);
+        let sight_y = (p.cam_h - sight_height + ((behind * pitch_s) >> 12)).min(p.py - 50);
         let level_y = p.cam_h - CAM_HEIGHT;
         // Look at a point a little below the character's chest, so that the view
         // tilts down when the camera is higher than usual
@@ -1849,7 +1944,7 @@ impl Game {
 
         // (next to a car Triangle is for its doors)
         let items = hit & ITEMS != 0 || hit & TRIANGLE != 0 && !self.at_car(&p);
-        if items && !cocking && !p.falling && p.jump.is_none() {
+        if items && !cocking && !p.falling && p.jump.is_none() && p.down.is_none() {
             p.inventory = true;
             (p.spin, p.glide) = (3072, 0);
         }
@@ -2091,7 +2186,8 @@ impl Game {
                 riding,
                 grips,
                 sway,
-                down: p.down.map(|d| d.lying()),
+                down: p.down.filter(|d| d.dive.is_none()).map(|d| d.lying()),
+                dive: p.down.and_then(|d| d.diving(p.yaw)),
                 anim: p.anim,
                 jump,
                 equipped: p.equipped && entry.is_none() && !riding,
@@ -3104,11 +3200,14 @@ mod tests {
         press(&mut g, 0, CROSS);
         assert!(g.players[0].equipped && g.players[0].jump.is_none());
         hold(&mut g, 60, [R2, 0]);
-        for button in [CROSS, FIRE] {
+        for button in [R1, FIRE] {
             g.tick([R2 | button, 0]);
-            assert!(g.heard(Sound::Shot) && g.players[0].jump.is_none());
+            assert!(g.heard(Sound::Shot) && g.players[0].jump.is_none() && g.players[0].down.is_none());
             hold(&mut g, 30, [R2, 0]);
         }
+        // while Cross, which jumps, is a dive then
+        g.tick([R2 | CROSS, 0]);
+        assert!(!g.heard(Sound::Shot) && g.players[0].down.is_some_and(|d| d.dive.is_some()));
     }
 
     #[test]
@@ -3157,7 +3256,7 @@ mod tests {
         g.players[0].face(2048);
         hold(&mut g, 20, [R2, 0]);
         for shot in 1..=5 {
-            g.tick([R2 | CROSS, 0]);
+            g.tick([R2 | FIRE, 0]);
             assert!(g.heard(Sound::Shot));
             assert!(g.heard(Sound::Hurt), "shot {shot} missed");
             assert_eq!(g.players[1].hearts, MAX_HEARTS - shot);
@@ -3185,7 +3284,7 @@ mod tests {
         press(&mut g, 0, TRIANGLE);
         press(&mut g, 0, CROSS);
         hold(&mut g, 60, [R2, 0]);
-        g.tick([R2 | CROSS, 0]);
+        g.tick([R2 | FIRE, 0]);
         assert!(g.sounds.len() == 1 && g.heard(Sound::Shot));
         assert_eq!(g.players[1].hearts, MAX_HEARTS);
     }
@@ -3219,6 +3318,59 @@ mod tests {
         assert!(g.players[0].py < 0);
         hold(&mut g, 60, [0, 0]);
         assert_eq!(g.players[0].py, 0);
+    }
+
+    #[test]
+    fn dives_while_aiming() {
+        for (way, x, z) in [(UP, 0, -1), (DOWN, 0, 1), (LEFT, 1, 0), (RIGHT, -1, 0), (0, 0, -1)] {
+            let mut g = playing();
+            g.players[0].equipped = true;
+            g.players[0].face(0);
+            hold(&mut g, 20, [R2, 0]);
+            let (from, yaw) = ((g.players[0].px, g.players[0].pz), g.players[0].yaw);
+            press(&mut g, 0, R2 | way | JUMP);
+            assert!(g.players[0].jump.is_none() && g.players[0].down.is_some_and(|d| d.dive.is_some()));
+            hold(&mut g, 9, [R2, 0]);
+            // in the air, still on what they aim at, and can shoot there
+            let floor = -g.surface(g.players[0].px, g.players[0].pz, g.players[0].height);
+            assert!(g.players[0].py < floor - 60 && g.players[0].yaw == yaw && g.players[0].sighting());
+            g.players[0].aim = 256;
+            g.tick([R2 | FIRE, 0]);
+            assert!(g.heard(Sound::Shot) && g.poses[0].firing);
+            assert!(!g.poses[0].gun.is_empty() && g.poses[0].hand[2] < 60, "{:?}", g.poses[0].hand);
+            // they stay there for as long as they aim
+            hold(&mut g, 120, [R2, 0]);
+            let p = &g.players[0];
+            let went = (p.px - from.0, p.pz - from.1);
+            println!("dived {went:?}");
+            assert!(went.0 * x + went.1 * z > 700 && (went.0 * z).abs() + (went.1 * x).abs() < 40);
+            assert!(p.down.is_some_and(|d| d.stage == DownStage::Lying));
+            let lies = g.poses[0].body.iter().map(|v| -v[1]).max().unwrap();
+            assert!(lies < 260, "{lies}");
+            g.tick([R2 | FIRE, 0]);
+            assert!(g.heard(Sound::Shot));
+            // and then get up, with all of their hearts
+            hold(&mut g, 50, [0, 0]);
+            let p = &g.players[0];
+            assert!(p.down.is_none() && p.on_feet() && p.hearts == MAX_HEARTS && p.equipped);
+        }
+        // without the aim it is a jump, and with nothing in one's hands too
+        let mut g = playing();
+        press(&mut g, 0, R2 | JUMP);
+        assert!(g.players[0].down.is_none() && g.players[0].jump.is_some());
+    }
+
+    #[test]
+    fn dies_in_the_middle_of_a_dive() {
+        let mut g = playing();
+        g.players[0].equipped = true;
+        hold(&mut g, 20, [R2, 0]);
+        press(&mut g, 0, R2 | JUMP);
+        g.hurt(0, MAX_HEARTS, (0, 0));
+        hold(&mut g, 100, [R2, 0]);
+        assert!(g.players[0].down.is_some() && g.players[0].hearts == 0);
+        hold(&mut g, 60, [0, 0]);
+        assert!(g.players[0].down.is_none() && g.players[0].hearts == MAX_HEARTS);
     }
 
     #[test]

@@ -124,11 +124,11 @@ pub struct Look {
 }
 
 /// The angle from one place to another
-fn towards(dx: i32, dz: i32) -> i32 {
+pub fn towards(dx: i32, dz: i32) -> i32 {
     ((-dx as f32).atan2(-dz as f32) * 4096.0 / std::f32::consts::TAU).round() as i32 & 4095
 }
 
-fn off_by(from: i32, to: i32) -> i32 {
+pub fn off_by(from: i32, to: i32) -> i32 {
     ((to - from + 2048) & 4095) - 2048
 }
 
@@ -692,14 +692,14 @@ impl Game {
             .map(|i| {
                 let p = &self.players[i];
                 let off = off_by(e.yaw, towards(p.px - e.x(), p.pz - e.z())).abs();
-                (off, i, [p.px, p.py - 290, p.pz])
+                (off, i, [p.px, p.py - p.chest() + 10, p.pz])
             })
             .filter(|t| t.0 < 250 && self.clear(e.eyes(), vector(t.2)))
             .min();
         let Some((_, i, _)) = target else { return };
         // They miss most of the time, and more so from afar or if one keeps moving
         let p = &self.players[i];
-        let moving = p.car.is_some() || p.sprint || p.jump_is_on();
+        let moving = p.car.is_some() || p.sprint || p.jump_is_on() || p.down.is_some();
         let chance = (250.0 - far * 0.05).max(50.0) as i32 * if moving { 1 } else { 2 } / 2;
         if self.roll(1000) < chance {
             self.hurt(i, 1, (e.x(), e.z()));
@@ -850,7 +850,7 @@ mod tests {
         let mut ticks = 0;
         while g.enemies[0].dead.is_none() && ticks < 400 {
             g.players[0].hearts = MAX_HEARTS;
-            g.tick([R2 | if ticks % 20 == 0 { CROSS } else { 0 }, 0]);
+            g.tick([R2 | if ticks % 20 == 0 { FIRE } else { 0 }, 0]);
             ticks += 1;
         }
         assert!(g.enemies[0].dead.is_some() && ticks > 40, "{ticks}");

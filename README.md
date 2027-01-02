@@ -48,7 +48,8 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | Jump                | Cross / A    | Space                  |
 | Handbrake in a car  | R1 / RB      | Space                  |
 | Select in menus     | Cross / A    | Space or Enter         |
-| Fire while aiming   | R1 / RB or Cross / A | Left click or Enter |
+| Fire while aiming   | R1 / RB      | Left click or Enter    |
+| Dive while aiming   | Cross / A    | Space                  |
 | Open the gate       | Cross / A    | E                      |
 | Inventory           | Triangle / Y | Tab                    |
 | Get in or out of a car | Triangle / Y | F                   |
@@ -102,6 +103,11 @@ select button takes it in hand or puts it away. A rocket flies to what is under 
 crosshair, unless a wall, a vehicle or the wire mesh fence is in its way, and its explosion kills within 3 metres, whoever fired it too, and hurts and
 throws people over within 7. It blows up a vehicle that it hits, and those near it lose
 health. The next one goes in by itself, in two seconds.
+
+Jumping while aiming is a dive, as in Max Payne: forwards, backwards or to either side, head first,
+with the weapon on the crosshair all the way. One can shoot in the air and on the floor, turn
+around there, and stays down for as long as one aims. Letting go, or jumping again, gets up.
+In first person one sees oneself from behind meanwhile.
 
 While aiming, the shot goes where the crosshair is. All menus can be used with the
 mouse too.

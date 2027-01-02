@@ -1512,6 +1512,7 @@ impl Game {
             turn: if behind { turns } else { -turns },
             length,
             under: 0,
+            dive: None,
         };
         (down, if behind { along } else { (along + 2048) & 4095 })
     }
@@ -1567,7 +1568,9 @@ impl Game {
             return;
         }
         let at = in_metres(p.px, p.py, p.pz) + Vec3::Y * 0.5;
-        if let Some(mut down) = p.down {
+        // (who dives against one is stopped, or knocked over by it)
+        let flies = |down: &Down| down.dive.is_some() && down.stage == DownStage::Thrown;
+        if let Some(mut down) = p.down.filter(|down| !flies(down)) {
             let mut y = p.py;
             let squeezed = self.car_on_top(&mut down, at, &mut y);
             let p = &mut self.players[index];

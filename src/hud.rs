@@ -913,7 +913,7 @@ fn legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
             c.text(176, 200, "X:JUMP TRI:ITEMS");
         }
         if p.equipped && !driving {
-            c.text(184, 188, "R2:AIM  R1:FIRE");
+            right_to(c, 188, "R2:AIM R1:FIRE R2+X:DIVE");
         }
         if !driving {
             c.text(80, 212, "L.STICK:MOVE R:LOOK SQUARE:RUN");
@@ -932,7 +932,8 @@ fn legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
             right_to(c, 200, &format!("{}:JUMP {}:ITEMS", key(Do::Jump), key(Do::Items)));
         }
         if p.equipped && !driving {
-            right_to(c, 188, &format!("{}:AIM {}:FIRE", key(Do::Aim), key(Do::Fire)));
+            let [aim, fire, jump] = [Do::Aim, Do::Fire, Do::Jump].map(key);
+            right_to(c, 188, &format!("{aim}:AIM {fire}:FIRE {aim}+{jump}:DIVE"));
         }
         if !driving {
             right_to(c, 212, &format!("{}:MOVE {}:RUN", names.controls.walk(), key(Do::Run)));
