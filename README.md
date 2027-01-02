@@ -27,6 +27,17 @@ On Linux:
     cp target/release/kologang .
     ./kologang
 
+That only starts on systems with the same glibc or a newer one; elsewhere it says "version
+`GLIBC_2.43' not found". For others, such as Linux Mint or Ubuntu, this builds one that starts from
+Mint 20 and Ubuntu 20.04 on, and packs it with the `assets`. It needs [zig](https://ziglang.org):
+
+    ./package.sh
+
+Copy `target/kologang-linux.tar.gz` to the other computer, and there:
+
+    tar xzf kologang-linux.tar.gz
+    kologang/kologang
+
 On Windows:
 
     cargo build --release
