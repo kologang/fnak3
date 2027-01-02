@@ -309,9 +309,9 @@ fn read_message(from: &mut impl Read) -> std::io::Result<Vec<u8>> {
 fn candidates() -> Vec<(Command, PathBuf)> {
     let mut out = Vec::new();
     let own = crate::settings::path().and_then(|p| Some(p.parent()?.join("browser")));
-    let own = own.unwrap_or_else(|| std::env::temp_dir().join("fnak3-browser"));
+    let own = own.unwrap_or_else(|| std::env::temp_dir().join("kologang-browser"));
     let mut add = |program: PathBuf| out.push((Command::new(program), own.clone()));
-    if let Some(chosen) = std::env::var_os("FNAK3_BROWSER").filter(|b| !b.is_empty()) {
+    if let Some(chosen) = std::env::var_os("KOLOGANG_BROWSER").filter(|b| !b.is_empty()) {
         add(chosen.into());
     }
     let folders: Vec<PathBuf> =
@@ -340,7 +340,10 @@ fn candidates() -> Vec<(Command, PathBuf)> {
             if installed.iter().any(|f| f.exists()) {
                 let mut command = Command::new("flatpak");
                 command.args(["run", "--die-with-parent", id]);
-                out.push((command, home.join(".var/app").join(id).join("data/fnak3-browser")));
+                let data = home.join(".var/app").join(id).join("data");
+                let profile = data.join("kologang-browser");
+                crate::settings::move_old(&data.join("fnak3-browser"), &profile);
+                out.push((command, profile));
             }
         }
     }
@@ -499,7 +502,7 @@ impl Talk<'_> {
 fn run(shared: &Shared) -> Result<(), String> {
     // (nobody can guess the title, so no page can listen to others with it)
     let chance = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0);
-    let title = format!("fnak3-{chance:x}");
+    let title = format!("kologang-{chance:x}");
     let (host, path) = start(shared, &title)?;
 
     let fail = |_| "CANNOT TALK TO THE BROWSER".to_string();

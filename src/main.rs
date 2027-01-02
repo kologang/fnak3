@@ -1,4 +1,4 @@
-//! fnak3: the PS1 game, ported to Bevy and drawn with bevy_psx.
+//! kologang: the PS1 game, ported to Bevy and drawn with bevy_psx.
 
 mod browser;
 mod car;
@@ -141,6 +141,9 @@ fn point(
 struct Overlay(Handle<Image>);
 
 fn main() {
+    if let Some(new) = settings::path().as_deref().and_then(std::path::Path::parent) {
+        settings::move_old(&new.with_file_name("fnak3"), new);
+    }
     let settings = settings::path().map(|path| Settings::load(&path)).unwrap_or_default();
     let mut game = Game::new(Arc::new(data::GameData::load()));
     game.color = settings.color;
@@ -157,7 +160,7 @@ fn main() {
             DefaultPlugins
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "fnak3".into(),
+                        title: "kologang".into(),
                         mode: WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
                         resolution: WindowResolution::new(WINDOW.x, WINDOW.y),
                         ..default()

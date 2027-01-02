@@ -24,7 +24,7 @@ use crate::wire::{wire_enum, Wire};
 
 pub const PORT: u16 = 6969;
 /// Sent first, so that other programs and versions are told apart
-const HELLO: &str = concat!("fnak3 ", env!("CARGO_PKG_VERSION"));
+const HELLO: &str = concat!("kologang ", env!("CARGO_PKG_VERSION"));
 const PATIENCE: Duration = Duration::from_secs(8);
 /// The longest message from the host, and from who joins
 const MOST: [usize; 2] = [1 << 18, 1 << 10];

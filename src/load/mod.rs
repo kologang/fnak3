@@ -34,7 +34,7 @@ pub fn asset_dir() -> PathBuf {
     let program = if cfg!(windows) { program } else { program.canonicalize().unwrap_or(program) };
     find_assets(&program).or_else(|| find_assets(&std::env::current_dir().ok()?.join("here"))).unwrap_or_else(
         || {
-            eprintln!("fnak3 needs its \"assets\" folder next to it, in {}", program.display());
+            eprintln!("kologang needs its \"assets\" folder next to it, in {}", program.display());
             std::process::exit(1)
         },
     )
@@ -98,10 +98,12 @@ mod tests {
     fn assets_are_found_from_the_program() {
         let project = Path::new(env!("CARGO_MANIFEST_DIR"));
         let assets = Some(project.join("assets"));
-        for program in ["fnak3", "fnak3.exe", "target/release/fnak3", "target/x/release/fnak3.exe"] {
+        for program in
+            ["kologang", "kologang.exe", "target/release/kologang", "target/x/release/kologang.exe"]
+        {
             assert_eq!(find_assets(&project.join(program)), assets, "{program}");
         }
-        assert_eq!(find_assets(Path::new("/fnak3")), None);
+        assert_eq!(find_assets(Path::new("/kologang")), None);
     }
 }
 

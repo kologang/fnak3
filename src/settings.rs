@@ -1,5 +1,5 @@
 //! What is kept from one run to the next, in a small text file:
-//! `~/.config/fnak3/settings.txt` on Linux.
+//! `~/.config/kologang/settings.txt` on Linux.
 
 use std::path::{Path, PathBuf};
 
@@ -53,7 +53,17 @@ pub fn path() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let folder =
         var("XDG_CONFIG_HOME").or_else(|| var("APPDATA")).or_else(|| Some(var("HOME")?.join(".config")))?;
-    Some(folder.join("fnak3").join("settings.txt"))
+    Some(folder.join("kologang").join("settings.txt"))
+}
+
+/// The game was called fnak3 once: what it kept under that name goes under the new one,
+/// unless there is something already
+pub fn move_old(old: &Path, new: &Path) {
+    if old.exists() && !new.exists() {
+        if let Err(error) = std::fs::rename(old, new) {
+            eprintln!("could not move {} to {}: {error}", old.display(), new.display());
+        }
+    }
 }
 
 impl Settings {
@@ -121,8 +131,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_from_the_old_name_are_kept() {
+        let folder = std::env::temp_dir().join(format!("kologang-old-{}", std::process::id()));
+        let (old, new) = (folder.join("fnak3"), folder.join("kologang"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("settings.txt"), "volume=3\n").unwrap();
+        move_old(&old, &new);
+        assert!(!old.exists() && Settings::load(&new.join("settings.txt")).volume == 3);
+        // but never over newer ones
+        std::fs::create_dir_all(&old).unwrap();
+        move_old(&old, &new);
+        assert!(old.exists() && Settings::load(&new.join("settings.txt")).volume == 3);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn settings_are_kept() {
-        let folder = std::env::temp_dir().join(format!("fnak3-test-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("kologang-test-{}", std::process::id()));
         let file = folder.join("new").join("settings.txt");
         assert_eq!(Settings::load(&file), Settings::default());
         let mut controls = Controls::default();

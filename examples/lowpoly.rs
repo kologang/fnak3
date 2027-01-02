@@ -489,7 +489,7 @@ fn main() {
     let extras: serde_json::Value = extras.and_then(|e| serde_json::from_str(&e).ok()).unwrap_or_default();
     let roots: Vec<usize> = (0..nodes.len()).collect();
     let document = json!({
-        "asset": {"version": "2.0", "generator": "fnak3 lowpoly", "extras": extras},
+        "asset": {"version": "2.0", "generator": "kologang lowpoly", "extras": extras},
         "scene": 0, "scenes": [{"nodes": roots}], "nodes": nodes, "meshes": meshes,
         "materials": materials, "textures": textures, "images": images,
         "samplers": [{"magFilter": 9728, "minFilter": 9728, "wrapS": 10497, "wrapT": 10497}],

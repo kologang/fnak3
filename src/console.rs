@@ -20,7 +20,7 @@ use crate::paint::{colour, COLOURS};
 use crate::Running;
 
 /// After the name of the player who types
-pub const PROMPT: &str = "@fnak3:~$ ";
+pub const PROMPT: &str = "@kologang:~$ ";
 const SLIDE: f32 = 0.25; // seconds to open or close
 const MAX_LINES: usize = 500;
 /// Rows for each step of the mouse wheel
@@ -838,9 +838,9 @@ mod tests {
         assert_eq!(run(&mut g, 0, "noclip big-zosia_1").unwrap(), "noclip OFF for Big-Zosia_1");
         assert!(run(&mut g, 0, "noclip p1").is_ok() && run(&mut g, 0, "noclip zosia").is_err());
         let mut console = Console::default();
-        assert_eq!(console.prompt(), "p1@fnak3:~$ ");
+        assert_eq!(console.prompt(), "p1@kologang:~$ ");
         console.name = "Big-Zosia_1".into();
-        assert_eq!(console.prompt(), "Big-Zosia_1@fnak3:~$ ");
+        assert_eq!(console.prompt(), "Big-Zosia_1@kologang:~$ ");
     }
 
     /// Press a key and let it go again, as the keyboard would

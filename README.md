@@ -1,6 +1,6 @@
-# FNAK 3
+# Kologang
 
-The PS1 FNAK 3 game, ported to Bevy 0.20 and drawn through
+Kologang is a PS1 game, ported to Bevy 0.20 and drawn through
 [`bevy_psx`](https://github.com/tajo48/bevy_psx) at 320x240 with vertex snapping. The picture widens to fill the window or
 screen: about 427x240 at 16:9.
 
@@ -24,17 +24,17 @@ To start the game by itself, build it and put the program next to the `assets` f
 On Linux:
 
     cargo build --release
-    cp target/release/fnak3 .
-    ./fnak3
+    cp target/release/kologang .
+    ./kologang
 
 On Windows:
 
     cargo build --release
-    copy target\release\fnak3.exe .
-    fnak3.exe
+    copy target\release\kologang.exe .
+    kologang.exe
 
 The program looks for `assets` in its own folder and those that one is in, and then from where
-it was started, so `target/release/fnak3` works as well. To give the game to
+it was started, so `target/release/kologang` works as well. To give the game to
 somebody, the program and the `assets` folder (without `assets/models/originals`) are all it takes.
 
 ## Controls
@@ -318,7 +318,7 @@ Esc or player 1's Start opens the pause menu over the world: resume, options, sk
 and quit to the main menu. The world waits behind it, except online.
 
 All of that, the controls, the gamepads' players and the address last joined are saved in
-`~/.config/fnak3/settings.txt`, and on Windows in `%APPDATA%\fnak3\settings.txt`.
+`~/.config/kologang/settings.txt`, and on Windows in `%APPDATA%\kologang\settings.txt`.
 
 ## The PC
 
@@ -341,7 +341,7 @@ them anywhere, up to seven. They all show the same pages, and one hears the near
 | Copy, cut, paste     |                | Ctrl+C, X, V          |
 
 It needs Chromium, Chrome, Brave or Edge installed, from a package, from Flatpak or as
-usual on Windows and macOS. `FNAK3_BROWSER` can name another program of that kind. The
+usual on Windows and macOS. `KOLOGANG_BROWSER` can name another program of that kind. The
 game runs it without a window, with a profile of its own, and closes it at the end.
 Downloads are off. One player at a time can use the PC, only player 1 can type, and
 in a network game everybody has their own pages and sound.

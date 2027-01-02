@@ -2670,18 +2670,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fnak3"
-version = "0.0.41"
-dependencies = [
- "base64",
- "bevy",
- "bevy_psx",
- "gltf",
- "image",
- "serde_json",
-]
-
-[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3419,6 +3407,18 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
+
+[[package]]
+name = "kologang"
+version = "0.0.42"
+dependencies = [
+ "base64",
+ "bevy",
+ "bevy_psx",
+ "gltf",
+ "image",
+ "serde_json",
+]
 
 [[package]]
 name = "ktx2"
