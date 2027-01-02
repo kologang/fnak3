@@ -52,7 +52,7 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | Dive while aiming   | Cross / A    | Space                  |
 | Reload the pistol   | Square / X while aiming | R           |
 | Drop the weapon     | Square / X in the inventory | G       |
-| Open the gate       | Cross / A    | E                      |
+| Open the gate, take a note | Cross / A | E                  |
 | Inventory           | Triangle / Y | Tab                    |
 | Get in or out of a car | Triangle / Y | F                   |
 | Noclip, if allowed  | Select       | V                      |
@@ -137,6 +137,20 @@ full screen.
 The button names on screen follow what player 1 pressed last: keyboard or
 mouse, or gamepad.
 
+## The story
+
+On the deathmatch map there is something to do. The game starts with a look at you from above,
+and once the gate opens, or somebody walks round the fence, four sticky notes have to be found. They are on
+the walls of the abandoned buildings, somewhere else each time. Each has a number, and under it
+which part of an IP address that is. Near one, and looking at it, E or X on a gamepad takes
+it, for everybody who plays. With all four, the address goes into the PC.
+
+Meanwhile a monster hunts whoever is nearest. It always knows where that is, and is faster than one
+runs. Nothing kills it, but a bullet or an explosion stops it for three seconds. It cannot jump:
+walls up to about 1.1 metres, which one can jump onto, make it go round. When it
+touches somebody, the whole level starts again for everybody, with other notes. It goes away
+when somebody sits down at the PC with all the notes.
+
 ## Console
 
 The backtick key slides a Yakuake style console down from the top, and back
@@ -168,7 +182,9 @@ right move the cursor. The mouse wheel scrolls through what is there.
 | `spawn weapon 2` | An RPG, or more rockets for it: also `spawn rpg`, `spawn weapon rpg` |
 | `spawn pc`       | Puts a PC on a table in front of you, which works like the one in the ruin |
 | `spawn skibidi-virus` | Puts a skibidi virus in the air in front of you. Also `spawn skibidi` |
-| `spawn enemy`    | Puts an armed enemy in front of you                          |
+| `spawn enemy`    | Puts an armed enemy in front of you. Also `spawn npc enemy`, `spawn npc 1` |
+| `spawn monster`  | The same with the monster. Also `spawn npc monster`, `spawn npc 2`. There can be four |
+| `ai 0`           | Enemies and monsters do nothing any more (`1`: they do again). Needs cheats or a party |
 
 Changing the map starts everybody again at its beginning, without the cars, enemies and PCs
 that were there. The large city takes some seconds to read; the game goes on meanwhile.
@@ -190,7 +206,7 @@ F1, or L1 and Select together on a gamepad, opens a menu like the one in Garry's
 player has their own. Its pages, which Q and E or L1 and R1 go through, are:
 
 - SPAWN: everything that `spawn` can make, with a picture of each. Up and down, or the mouse, go
-  through its kinds: CARS, MOTORCYCLES, WEAPONS and OTHERS
+  through its kinds: CARS, MOTORCYCLES, WEAPONS, NPC and OTHERS
 - RESPRAY: the 64 colours for the vehicle one is in; the first place is its own colour
 - VEHICLE: `flip` and `wheelie`
 - MAPS: the host goes to the chosen map, and anybody else starts a vote for it
@@ -363,6 +379,9 @@ in a network game everybody has their own pages and sound.
 - `src/rocket.rs`: the RPG's rockets
 - `src/drop.rs`: weapons that lie on the floor
 - `src/desk.rs`: where the PCs are
+- `src/story.rs`: the first look, the notes and what is to be done
+- `src/monster.rs`, `src/monsterview.rs`: the monster, and drawing it and the notes
+- `src/nav.rs`: the ways it takes through a map
 - `src/virus.rs`, `src/virusview.rs`: the skibidi virus and its explosion
 - `src/paint.rs`: the colours of `respray`
 - `src/pc.rs`: the PC: its screen, mouse, keyboard and sound
@@ -396,6 +415,7 @@ loader (`src/load`) still expects things about them:
   The skin menu shows five.
 - `enemy.glb`: `src/load/enemy.rs` works out the poses from the skeleton and the
   animations whose names start with `SMG`.
+- `monster.glb`: `src/load/monster.rs` says how tall it is and which way it faces.
 - `lambo.glb`, `bmw.glb`: `src/load/car.rs` says which way round they are, and
   what their wheels and doors are called.
 - `gun-truck.glb`, `cross.glb`: their wheels are not parts of their own, and are found
@@ -449,6 +469,9 @@ by Riyan, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
 
 The RPG is [PSX Rocket Launcer - RPG](https://sketchfab.com/3d-models/psx-rocket-launcer-rpg-e2b0915570c04bdfb79cf1e76e05ca20)
 by dohnjoe/raydev, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
+
+The monster is [psx ghost](https://sketchfab.com/3d-models/psx-ghost-b1151988033c4baf82c3510dcd0f78a6)
+by petya-petyavich, under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
 
 The skibidi virus is by medusa, who allowed this game to use it for free.
 

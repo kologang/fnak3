@@ -17,9 +17,11 @@ use crate::fence::Fence;
 use crate::hud::Crosshair;
 use crate::hud::CREDITS_WAY;
 use crate::math::{icos, isin, isqrt, ramp};
+use crate::monster::Monster;
 use crate::pose::{self, Diving, Lying, Pose, PoseInput, COCK_TIME};
 use crate::rocket::Rocket;
 use crate::spawnmenu::SpawnMenu;
+use crate::story::{Story, INTRO};
 use crate::virus::{Nuke, Virus};
 use crate::vote::Vote;
 use crate::wire::{wire, wire_enum, Wire};
@@ -111,6 +113,8 @@ const RELOADS: i32 = 46;
 const TAKE_OFF: [i32; 2] = [6, 4];
 const LANDING: [i32; 2] = [18, 14];
 const JUMP_SPEED: i32 = 255;
+/// How far over their feet somebody who jumps still gets onto something
+const GRAB: i32 = 60;
 // Walking as in Counter-Strike 1.6: its friction and acceleration, and its speeds
 // for the characters' size. Speeds are in units per 60th of a second
 const WALK: i32 = 10;
@@ -135,7 +139,7 @@ const TITLE_FADE: i32 = 45;
 const TITLE_STAY: i32 = 180; // 3 seconds, from when it starts to appear
 /// 60ths of a second to lean in to the PC's screen
 pub const ZOOM: i32 = 40;
-const TITLE_END: i32 = TITLE_START + TITLE_STAY + TITLE_FADE;
+pub const TITLE_END: i32 = TITLE_START + TITLE_STAY + TITLE_FADE;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
@@ -474,6 +478,8 @@ pub struct Player {
     pub zoom: i32,
     /// which of the PCs that is
     pub desk: usize,
+    /// what is left of the first look at them, in which they do nothing
+    pub intro: i32,
 }
 
 impl Player {
@@ -505,6 +511,7 @@ impl Player {
             && (0..(NUM_FRAMES - 1) * 18).contains(&self.anim)
             && (0..=MAX_HEARTS).contains(&self.hearts)
             && (0..=ZOOM).contains(&self.zoom)
+            && (0..=INTRO).contains(&self.intro)
             && (-1..=1).contains(&self.fall_dir)
             && (-MAX_LOOK..=MAX_LOOK).contains(&self.pitch)
             && [
@@ -840,13 +847,15 @@ wire!(Player {
     tilt_s,
     using,
     desk,
-    zoom
+    zoom,
+    intro
 });
 
 /// Somebody who can be shot, by their number
 #[derive(Clone, Copy)]
 enum Target {
     Enemy(usize),
+    Monster(usize),
     Player(usize),
 }
 
@@ -925,6 +934,12 @@ pub struct Game {
     pub desks: Vec<Desk>,
     pub enemies: Vec<Enemy>,
     pub next_enemy: u32,
+    pub monsters: Vec<Monster>,
+    /// "ai 0": nobody of them thinks
+    pub ai: bool,
+    /// what there is to do on the first map, and whether there is anything
+    pub story: Story,
+    pub with_story: bool,
     /// for the enemies' chances
     pub dice: u32,
     /// the number the last car got
@@ -990,6 +1005,10 @@ impl Game {
             desks: Vec::new(),
             enemies: Vec::new(),
             next_enemy: 0,
+            monsters: Vec::new(),
+            ai: true,
+            story: Story::default(),
+            with_story: false,
             dice: 20127,
             next_car: 0,
             online: None,
@@ -1047,6 +1066,7 @@ impl Game {
         let changed = self.fences.iter().enumerate().filter(|f| *f.1 != Fence::default());
         changed.map(|(i, f)| (i as u32, *f)).collect::<Vec<(u32, Fence)>>().put(&mut out);
         (self.enemies.clone(), self.next_enemy).put(&mut out);
+        (self.monsters.clone(), self.ai, self.story.clone()).put(&mut out);
         out
     }
 
@@ -1074,6 +1094,8 @@ impl Game {
         let Some(desks) = Vec::<Desk>::get(&mut from) else { return false };
         let Some(changed) = Vec::<(u32, Fence)>::get(&mut from) else { return false };
         let Some((enemies, next_enemy)) = <(Vec<Enemy>, u32)>::get(&mut from) else { return false };
+        type Hunt = (Vec<Monster>, bool, Story);
+        let Some((monsters, ai, story)) = Hunt::get(&mut from) else { return false };
         let mut fences = vec![Fence::default(); self.map.fences.len()];
         for (i, fence) in changed {
             match fences.get_mut(i as usize) {
@@ -1097,6 +1119,9 @@ impl Game {
                 && nukes.iter().all(Nuke::makes_sense)
                 && enemies.len() <= MAX_ENEMIES
                 && enemies.iter().all(Enemy::makes_sense)
+                && monsters.len() <= crate::monster::MAX_MONSTERS
+                && monsters.iter().all(Monster::makes_sense)
+                && story.makes_sense()
                 && vote.is_none_or(|v| v.makes_sense())
                 && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
                 && (0..=self.map.gate_slide).contains(&gate.2);
@@ -1121,6 +1146,7 @@ impl Game {
         (self.viruses, self.nukes) = (viruses, nukes);
         self.fences = fences;
         (self.enemies, self.next_enemy) = (enemies, next_enemy);
+        (self.monsters, self.ai, self.story) = (monsters, ai, story);
         true
     }
 
@@ -1144,6 +1170,7 @@ impl Game {
         (p.hit, p.held) = (0, 0);
         self.change(GUEST, skin);
         self.spawn(GUEST);
+        self.start_intro(GUEST);
     }
 
     /// Other clothes, or another character altogether
@@ -1178,6 +1205,7 @@ impl Game {
         self.sv_cheats &= keep;
         self.host_cheats &= keep;
         self.party &= keep;
+        self.ai |= !self.has_spawn_menu();
         self.vote = None;
         self.spawn_menus = Default::default();
         self.orders.clear();
@@ -1198,6 +1226,7 @@ impl Game {
         self.part_all();
         self.reset_world();
         self.spawn(0);
+        self.start_intro(0);
         self.update_player(0, DT);
         self.pose_player(0);
     }
@@ -1218,6 +1247,7 @@ impl Game {
         for i in 0..PLAYERS {
             if self.players[i].active {
                 self.spawn(i);
+                self.start_intro(i);
                 self.pose_player(i);
             }
         }
@@ -1267,6 +1297,13 @@ impl Game {
         let map = &self.map;
         let range = map.span_start[list] as usize..map.span_start[list + 1] as usize;
         range.map(|i| (map.spans[i * 2], map.spans[i * 2 + 1]))
+    }
+
+    /// The same for cars, which do not jump onto walls
+    pub fn levels_to_drive(&self, list: usize) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let map = &self.map;
+        let range = map.span_start[list] as usize..map.span_start[list + 1] as usize;
+        range.filter(|&i| !map.ledges[i]).map(|i| (map.spans[i * 2], map.spans[i * 2 + 1]))
     }
 
     /// The floor you would be on after moving to (x, z) from a floor at
@@ -1443,6 +1480,7 @@ impl Game {
         self.party = on;
         if !on && !self.sv_cheats && !self.host_cheats {
             self.players.iter_mut().for_each(|p| p.steady = false);
+            self.ai = true;
         }
     }
 
@@ -1513,7 +1551,7 @@ impl Game {
     /* Players */
 
     /// Put a player on the road in front of the gate, facing it
-    fn spawn(&mut self, index: usize) {
+    pub fn spawn(&mut self, index: usize) {
         self.unseat(index);
         let (spawn_x, spawn_z) = (self.map.spawn_x, self.map.spawn_z);
         let px = spawn_x;
@@ -1555,6 +1593,7 @@ impl Game {
         p.fire_time = RELOAD;
         p.look = 0;
         p.show_info = false;
+        p.intro = 0;
         p.hearts = MAX_HEARTS;
         p.dead_time = 0;
         (p.using, p.zoom, p.desk) = (false, 0, 0);
@@ -1656,6 +1695,7 @@ impl Game {
             return;
         }
         match hit {
+            Some((_, Target::Monster(monster))) => self.stun_monster(monster),
             Some((_, Target::Enemy(enemy))) => self.hurt_enemy(enemy, 1, (p.px, p.pz)),
             Some((_, Target::Player(who))) => self.hurt(who, 1, (p.px, p.pz)),
             None => {}
@@ -1668,7 +1708,8 @@ impl Game {
         let others = self.players.iter().enumerate();
         let others = others.filter(|&(i, p)| i != index && p.is_playing() && p.hearts > 0);
         let enemies = enemies.map(|(i, e)| (e.feet(), Target::Enemy(i)));
-        enemies.chain(others.map(|(i, p)| ([p.px, p.py, p.pz], Target::Player(i)))).collect()
+        let monsters = self.monsters.iter().enumerate().map(|(i, m)| (m.feet(), Target::Monster(i)));
+        enemies.chain(monsters).chain(others.map(|(i, p)| ([p.px, p.py, p.pz], Target::Player(i)))).collect()
     }
 
     /// Whether a shot straight ahead passes close enough to somebody
@@ -1686,6 +1727,9 @@ impl Game {
     /// Take hearts from a player, for something that came from "from"
     pub fn hurt(&mut self, index: usize, hearts: i32, from: (i32, i32)) {
         let p = &self.players[index];
+        if p.intro > 0 {
+            return;
+        }
         self.sounds.push((Sound::Hurt, [p.px, p.py - 300, p.pz]));
         let left = (self.players[index].hearts - hearts).max(0);
         self.players[index].hearts = left;
@@ -1841,6 +1885,7 @@ impl Game {
             && !p.noclip
             && !self.can_open_gate(&p)
             && self.desk_at(&p).is_none()
+            && !(hit & CROSS != 0 && self.note_at(&p).is_some())
         {
             let (now, most) = (p.speed(), JUMP_LIMIT * 4096);
             if now > most {
@@ -2013,7 +2058,10 @@ impl Game {
 
         // The action button opens the gate
         let busy = cocking || aiming || p.down.is_some() || armed && hit & FIRE != 0;
-        if hit & (CROSS | USE) != 0 && self.can_open_gate(&p) && !busy {
+        let note = self.note_at(&p).filter(|_| hit & (CROSS | USE) != 0 && !busy);
+        if let Some(note) = note {
+            self.story.notes[note].taken = true;
+        } else if hit & (CROSS | USE) != 0 && self.can_open_gate(&p) && !busy {
             self.gate = Gate::Opening;
             self.gate_time = 0;
         } else if let Some(desk) = self.desk_at(&p).filter(|_| hit & (CROSS | USE) != 0 && !busy) {
@@ -2262,7 +2310,8 @@ impl Game {
             if self.fenced(from, (x, z), -feet) || held_up && self.at_desk(x, z, feet) {
                 BLOCKED
             } else if air {
-                self.floor_below(x, z, feet)
+                // (they pull themselves up the last bit)
+                self.floor_below(x, z, feet + GRAB)
             } else if self.in_gate(x, z) {
                 BLOCKED
             } else {
@@ -2428,7 +2477,7 @@ impl Game {
         self.players[index].entry.map_or(0, |e| e.time / 3 % (NUM_FRAMES - 1))
     }
 
-    fn reset_world(&mut self) {
+    pub fn reset_world(&mut self) {
         self.gate = Gate::Closed;
         self.gate_slide = 0;
         self.gate_time = 0;
@@ -2445,6 +2494,7 @@ impl Game {
             self.desks.push(Desk { at: pc.table, turn: pc.turn, own: false });
         }
         self.enemies.clear();
+        self.reset_story();
         self.fences = vec![Fence::default(); self.map.fences.len()];
     }
 
@@ -2850,6 +2900,7 @@ impl Game {
             p.choosing = false;
             (p.hit, p.held) = (0, 0);
             self.spawn(index);
+            self.start_intro(index);
         }
     }
 
@@ -2863,6 +2914,11 @@ impl Game {
                 (p.hit, p.held) = (0, 0);
                 self.turned[i] = [0; 2];
             }
+            if p.intro > 0 {
+                p.intro = (p.intro - dt).max(0);
+                (p.hit, p.held) = (0, 0);
+                self.turned[i] = [0; 2];
+            }
             p.zoom = (p.zoom + if p.using { dt } else { -dt }).clamp(0, ZOOM);
         }
 
@@ -2870,6 +2926,8 @@ impl Game {
         for i in [1, GUEST + 1] {
             self.come_or_go(i, dt);
         }
+
+        self.update_story(dt);
 
         // Once the title has gone, whoever died starts again, and the world goes on
         for i in 0..PLAYERS {
@@ -2922,6 +2980,7 @@ impl Game {
             self.update_gate(dt);
             self.update_cars();
             self.update_enemies(dt);
+            self.update_monsters(dt);
         } else {
             self.update_player(0, dt);
         }

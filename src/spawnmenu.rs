@@ -18,7 +18,7 @@ use crate::virus::rainbow;
 
 pub const TABS: [&str; 4] = ["SPAWN", "RESPRAY", "VEHICLE", "MAPS"];
 /// What they are called there, and for the "spawn" command
-const THINGS: [(&str, &str); 10] = [
+const THINGS: [(&str, &str); 11] = [
     ("RENAULT", CAR_NAMES[0]),
     ("LAMBO", CAR_NAMES[1]),
     ("BMW", CAR_NAMES[2]),
@@ -27,12 +27,13 @@ const THINGS: [(&str, &str); 10] = [
     ("USP", "usp"),
     ("RPG", "rpg"),
     ("ENEMY", "enemy"),
+    ("MONSTER", "monster"),
     ("PC", "pc"),
     ("VIRUS", "skibidi-virus"),
 ];
 /// The kinds of them, each on a page of its own, and how many of those there are
-const GROUPS: [(&str, usize); 4] =
-    [("CARS", FOUR_WHEELED), ("MOTORCYCLES", 1), ("WEAPONS", ITEM_NAMES.len()), ("OTHERS", 3)];
+const GROUPS: [(&str, usize); 5] =
+    [("CARS", FOUR_WHEELED), ("MOTORCYCLES", 1), ("WEAPONS", ITEM_NAMES.len()), ("NPC", 2), ("OTHERS", 2)];
 /// 60ths of a second that an answer can be read
 const ANSWER: i32 = 210;
 /// Letters that fit next to each other in the menu
@@ -53,6 +54,10 @@ pub struct SpawnMenu {
 
 impl SpawnMenu {
     pub fn say(&mut self, good: bool, text: String) {
+        // (some of what the PC asks the host has no answer)
+        if text.is_empty() {
+            return;
+        }
         (self.answer, self.left) = (Some((good, text)), ANSWER);
     }
 
@@ -98,7 +103,7 @@ impl Game {
             }
             let who = self.viewer(view);
             let p = &self.players[who];
-            let free = p.is_playing() && !p.inventory && !p.using;
+            let free = p.is_playing() && !p.inventory && !p.using && p.intro == 0;
             if !free || !self.has_spawn_menu() {
                 self.spawn_menus[view].open = false;
             }
@@ -231,7 +236,7 @@ fn tab_at(i: usize, split: bool) -> [i32; 4] {
 
 /// Where the name of a kind of things is, as wide as that is
 fn group_at(i: usize, split: bool) -> [i32; 4] {
-    let wide = |i: usize| GROUPS[i].0.len() as i32 * 8 + 16;
+    let wide = |i: usize| GROUPS[i].0.len() as i32 * 8 + 6;
     [12 + (0..i).map(|i| wide(i) + 2).sum::<i32>(), panel(split)[0] + 18, wide(i), 12]
 }
 
@@ -294,7 +299,7 @@ pub fn draw(c: &mut Canvas, game: &Game, view: usize, split: bool, keys: [&str; 
         let [x, y, w, h] = group_at(i, split);
         let here = i == menu.group;
         c.solid(x, y, w, h, if here { [70, 92, 122] } else { [36, 40, 48] });
-        c.text_in(x + 8, y + 3, name, [if here { 255 } else { 160 }; 3]);
+        c.text_in(x + 3, y + 3, name, [if here { 255 } else { 160 }; 3]);
     }
     let middle = |c: &mut Canvas, [x, _, w, _]: [i32; 4], y: i32, text: &str, grey: u8| {
         c.text_in(x + w / 2 - text.len() as i32 * 4, y, text, [grey; 3]);
@@ -511,6 +516,9 @@ fn make_icons(data: &GameData, size: UVec2) -> Vec<Icon> {
         }
     }
     out.push(Icon::of(&all, &[&enemy.parts[0].tex, &enemy.parts[1].tex], FACING, size));
+    let monster = &data.monster;
+    let all: Vec<Side> = sides(&monster.part, Vec3::ZERO).collect();
+    out.push(Icon::of(&all, &[&monster.texture], FACING, size));
     let pc = &data.pc;
     let all: Vec<Side> = pc.parts.iter().flat_map(|part| sides(part, -pc.table)).collect();
     out.push(Icon::of(&all, &pc.textures.iter().collect::<Vec<_>>(), FACING / 2.0 - pc.turn, size));
@@ -569,7 +577,7 @@ mod tests {
     #[test]
     fn everything_can_be_spawned_while_the_world_goes_on() {
         let mut g = playing();
-        g.party = true;
+        (g.party, g.ai) = (true, false);
         press(&mut g, [SPAWN, 0]);
         let x = g.players[0].px;
         for (i, thing) in THINGS.iter().enumerate() {
@@ -583,14 +591,24 @@ mod tests {
             assert!(answer(&g, 0).0 && g.spawn_menus[0].open, "{}: {:?}", thing.1, answer(&g, 0));
             assert_eq!(g.cars.first().map(|car| car.kind), (i < CAR_NAMES.len()).then_some(i));
         }
-        assert!(g.enemies.len() == 1 && g.desks.len() == 2 && g.viruses.len() == 1);
+        assert!(g.enemies.len() == 1 && g.monsters.len() == 1 && g.desks.len() == 2 && g.viruses.len() == 1);
         assert!(g.players[0].ammo(0) == "12/60" && g.players[0].ammo(1) == "1/2");
         // (the arrows choose there, and nobody walks)
         g.spawn_menus[0].show(0);
         for (button, thing) in
             [(RIGHT, 1), (RIGHT, 2), (RIGHT, 3), (RIGHT, 3), (LEFT, 2), (DOWN, 4), (RIGHT, 4), (DOWN, 5)]
                 .into_iter()
-                .chain([(RIGHT, 6), (DOWN, 7), (DOWN, 0), (LEFT, 0), (UP, 7), (UP, 5)])
+                .chain([
+                    (RIGHT, 6),
+                    (DOWN, 7),
+                    (RIGHT, 8),
+                    (DOWN, 9),
+                    (DOWN, 0),
+                    (LEFT, 0),
+                    (UP, 9),
+                    (UP, 7),
+                    (UP, 5),
+                ])
         {
             press(&mut g, [button, 0]);
             let menu = &g.spawn_menus[0];
@@ -662,7 +680,7 @@ mod tests {
     #[test]
     fn its_places_do_not_cover_each_other() {
         for split in [false, true] {
-            for (tab, group) in [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (2, 0), (3, 0)] {
+            for (tab, group) in [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (1, 0), (2, 0), (3, 0)] {
                 let all = places(&SpawnMenu { tab, group, ..Default::default() }, split);
                 let [top, _, foot] = panel(split);
                 for (i, ([x, y, w, h], _)) in all.iter().enumerate() {

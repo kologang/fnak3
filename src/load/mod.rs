@@ -7,6 +7,7 @@ mod characters;
 mod enemy;
 mod gun;
 mod map;
+mod monster;
 mod pc;
 mod rpg;
 mod shirts;
@@ -64,6 +65,7 @@ pub fn game_data() -> GameData {
         let map = scope.spawn(|| load_map(0).unwrap_or_else(|e| panic!("{e}")));
         let pack = scope.spawn(|| open("psx_characters_pack"));
         let enemy = scope.spawn(|| enemy::load(&open("enemy")));
+        let monster = scope.spawn(|| monster::load(&open("monster")));
         let pc = scope.spawn(|| pc::load(&open("pc")));
         let gun = scope.spawn(|| gun::load(&open("usp")));
         let rpg = scope.spawn(|| rpg::load(&open("rpg")));
@@ -76,6 +78,8 @@ pub fn game_data() -> GameData {
             wardrobe,
             map: loaded(map).into(),
             enemy: loaded(enemy),
+            monster: loaded(monster),
+            rooms: Default::default(),
             pc: loaded(pc),
             gun: loaded(gun),
             rpg: loaded(rpg),

@@ -43,10 +43,16 @@ pub enum Mode {
 }
 
 /// The way they are going, which only the computer that thinks for them knows
-#[derive(Clone, Default, Debug)]
-pub struct Route(VecDeque<(i32, i32)>);
+#[derive(Clone, Debug)]
+pub struct Route<Step = (i32, i32)>(pub VecDeque<Step>);
 
-impl Wire for Route {
+impl<Step> Default for Route<Step> {
+    fn default() -> Self {
+        Route(VecDeque::new())
+    }
+}
+
+impl<Step> Wire for Route<Step> {
     fn put(&self, _: &mut Vec<u8>) {}
     fn get(_: &mut &[u8]) -> Option<Self> {
         Some(Route::default())
@@ -220,17 +226,11 @@ impl Enemy {
 }
 
 impl Game {
-    /// Put an enemy a few steps in front of a player
-    pub fn spawn_enemy(&mut self, index: usize) -> Result<(), String> {
-        if self.enemies.len() >= MAX_ENEMIES {
-            // one of the dead makes way
-            let old = self.enemies.iter().position(|e| e.dead.is_some()).ok_or("Too many enemies")?;
-            self.enemies.remove(old);
-        }
+    /// Somewhere a few steps in front of a player, for somebody else to stand
+    pub fn room_before(&self, index: usize) -> Option<(i32, i32, i32)> {
         let p = &self.players[index];
         let (px, pz, height) = (p.px, p.pz, p.height);
-        let mut place = None;
-        'search: for distance in [1000, 800, 1400, 600, 400, 250] {
+        for distance in [1000, 800, 1400, 600, 400, 250] {
             for turn in [0, 350, -350, 700, -700, 1100, -1100, 1600, -1600, 2048] {
                 let yaw = p.cam_yaw + turn;
                 let (x, z) = (px - ((isin(yaw) * distance) >> 12), pz - ((icos(yaw) * distance) >> 12));
@@ -239,12 +239,22 @@ impl Game {
                     && self.cars.iter().all(|c| c.distance(in_metres(x, p.py, z)) > 0.4)
                     && self.enemies.iter().all(|e| (e.x() - x).abs().max((e.z() - z).abs()) > 120);
                 if free && floor != BLOCKED {
-                    place = Some((x, z, floor));
-                    break 'search;
+                    return Some((x, z, floor));
                 }
             }
         }
-        let (x, z, floor) = place.ok_or("No room for an enemy here")?;
+        None
+    }
+
+    /// Put an enemy a few steps in front of a player
+    pub fn spawn_enemy(&mut self, index: usize) -> Result<(), String> {
+        if self.enemies.len() >= MAX_ENEMIES {
+            // one of the dead makes way
+            let old = self.enemies.iter().position(|e| e.dead.is_some()).ok_or("Too many enemies")?;
+            self.enemies.remove(old);
+        }
+        let (x, z, floor) = self.room_before(index).ok_or("No room for an enemy here")?;
+        let (px, pz) = (self.players[index].px, self.players[index].pz);
         self.next_enemy += 1;
         self.enemies.push(Enemy {
             id: self.next_enemy,
@@ -285,7 +295,7 @@ impl Game {
     /* Finding the way */
 
     /// Whether one can walk straight from a place to another
-    fn straight(&self, (x, z, floor): (i32, i32, i32), to: (i32, i32)) -> bool {
+    pub fn straight(&self, (x, z, floor): (i32, i32, i32), to: (i32, i32)) -> bool {
         let (dx, dz) = (to.0 - x, to.1 - z);
         let length = (dx as f32).hypot(dz as f32);
         let steps = (length / 40.0) as i32 + 1;
@@ -436,6 +446,9 @@ impl Game {
             if e.dead.is_some() {
                 continue;
             }
+            if !self.ai {
+                continue;
+            }
             self.notice(e, &noises, dt);
             self.act(e, &mut may_search, dt);
             // The legs keep pace with the ground
@@ -489,7 +502,7 @@ impl Game {
     fn notice(&mut self, e: &mut Enemy, noises: &[V3], dt: i32) {
         e.alert = (e.alert - dt).max(0);
         let mut nearest: Option<(f32, V3)> = None;
-        for p in self.players.iter().filter(|p| p.is_playing() && p.hearts > 0) {
+        for p in self.players.iter().filter(|p| p.is_playing() && p.hearts > 0 && p.intro == 0) {
             let at = [p.px, p.py, p.pz];
             let chest = vector([p.px, p.py - 290, p.pz]);
             let away = e.eyes().distance(chest);

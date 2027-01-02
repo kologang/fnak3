@@ -161,6 +161,8 @@ pub struct Map {
     pub span_runs: Vec<[i32; 2]>,
     pub span_start: Vec<i32>,
     pub spans: Vec<i32>,
+    /// which of the floors one only gets onto by jumping
+    pub ledges: Vec<bool>,
     /// every floor one can stand on, as it is drawn (with y up), and which of them
     /// are over each square of GROUND_CELL units
     pub ground: Vec<[Vec3; 3]>,
@@ -186,6 +188,8 @@ pub struct Map {
     pub chunk: f32,
     /// as the radar shows it
     pub overview: crate::radar::Overview,
+    /// and how one gets from one place to another
+    pub nav: crate::nav::Nav,
 }
 
 /// The enemies' frames: a round of walking, the same with the gun up, standing with
@@ -212,6 +216,12 @@ pub struct EnemyPart {
     pub tex: Texture,
 }
 
+/// In metres, with its feet in the middle, looking along z
+pub struct MonsterModel {
+    pub part: CarPart,
+    pub texture: Texture,
+}
+
 pub struct GameData {
     /// the one it starts with
     pub map: std::sync::Arc<Map>,
@@ -221,6 +231,9 @@ pub struct GameData {
     pub gun: Gun,
     pub rpg: Gun,
     pub enemy: EnemyModel,
+    pub monster: MonsterModel,
+    /// the places on the first map for notes, once somebody has asked for them
+    pub rooms: std::sync::OnceLock<Vec<Vec<usize>>>,
     pub pc: Pc,
     /// the skibidi virus's triangles, a metre from its middle to its tips
     pub virus: Vec<[Vec3; 3]>,

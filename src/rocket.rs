@@ -141,6 +141,11 @@ impl Game {
         let map = self.map.clone();
         fence::blow_down(&mut self.fences, &map.fences, at, deadly + 1.0);
         self.blast_enemies(at, deadly, harmful);
+        for i in 0..self.monsters.len() {
+            if self.monsters[i].metres().distance(at) < harmful {
+                self.stun_monster(i);
+            }
+        }
 
         let mut destroyed = Vec::new();
         for i in 0..self.cars.len() {

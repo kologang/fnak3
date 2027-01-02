@@ -23,6 +23,7 @@ pub const TRACER_TIME: f32 = 0.09;
 pub enum Target {
     Player(usize),
     Enemy(usize),
+    Monster(usize),
     /// by its place among the cars
     Car(usize),
 }
@@ -80,6 +81,9 @@ impl Game {
         for (i, e) in self.enemies.iter().enumerate().filter(|e| e.1.dead.is_none()) {
             meet(person(e.metres()), Target::Enemy(i));
         }
+        for (i, m) in self.monsters.iter().enumerate() {
+            meet(person(m.metres()), Target::Monster(i));
+        }
         for (i, p) in self.players.iter().enumerate() {
             // (who sits inside is behind its doors)
             let covered = self.car_of(p).is_some_and(|car| !car.handling().two_wheels);
@@ -118,6 +122,7 @@ impl Game {
         match target {
             Target::Player(i) => self.hurt(i, 1, from),
             Target::Enemy(i) => self.hurt_enemy(i, 1, from),
+            Target::Monster(i) => self.stun_monster(i),
             Target::Car(i) => {
                 self.wound_car(i, harm);
                 self.cars[i].scratch(at, 0.05);

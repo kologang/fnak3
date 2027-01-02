@@ -12,6 +12,7 @@ use image::RgbaImage;
 
 use super::{fifteen_bit, resize, Glb, Prim};
 use crate::data::{FencePanel, Map, MapTri, Texture, GROUND_CELL};
+use crate::nav::Nav;
 use crate::radar::Overview;
 
 const S: f64 = 229.0; // PS1 units per metre
@@ -105,6 +106,8 @@ pub const SITES: [Site; 3] = [
 ];
 const BODY_HEIGHT: f64 = 1.5;
 const OPEN: f64 = 1e9;
+/// How high what one can jump onto is at most, over where one jumps
+const LEDGE: f64 = 1.1;
 const FLOOR: f64 = 0.7; // how level a floor is at least: about 45 degrees
 const TREES: [&str; 5] = ["BarkDecidious", "Trees_04", "Trees_05", "Trees", "Trees_01"];
 /// Only for show: one walks through these
@@ -245,6 +248,7 @@ struct Grid {
     span_runs: Vec<[i32; 2]>,
     span_start: Vec<i32>,
     spans: Vec<i32>,
+    ledges: Vec<bool>,
     width: i32,
     height: i32,
     /// the floor height at the spawn point, which is y = 0 in the game
@@ -344,6 +348,11 @@ fn collision(site: &Site, solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
         let top = spans[i].iter().rev().find(|s| s.0 <= h + 0.5)?;
         (top.1 >= h + 1.4).then_some(*top)
     };
+    // or what somebody gets onto who jumps, if there is room over them for that
+    let jump_to = |i: usize, (h, ceiling): (f64, f64)| {
+        let onto = spans[i].iter().filter(move |s| s.0 > h + 0.5 && s.0 <= h + LEDGE);
+        onto.filter(move |s| ceiling >= s.0 + 1.4).copied()
+    };
 
     let (sx, sz) = (((spawn.0 - x0) / cell) as i32, ((spawn.1 - z0) / cell) as i32);
     lowest.retain(|&y| y < f64::MAX);
@@ -355,40 +364,53 @@ fn collision(site: &Site, solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
         .expect("somewhere to stand at the spawn point");
     let start = first.0;
 
+    // First where one walks, and then also where one only jumps
     let mut reach = vec![Vec::<(f64, f64)>::new(); cells];
+    let mut jumped = vec![Vec::<(f64, f64)>::new(); cells];
     reach[slot(sx, sz)].push(first);
-    let mut todo = VecDeque::from([(sx, sz, start)]);
-    while let Some((x, z, h)) = todo.pop_front() {
-        for (nx, nz) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
-            if !in_grid(nx, nz) {
-                continue;
-            }
-            let i = slot(nx, nz);
-            match step_to(i, h) {
-                Some(s) if !reach[i].contains(&s) => {
-                    reach[i].push(s);
-                    todo.push_back((nx, nz, s.0));
+    let mut walked = vec![(sx, sz, first)];
+    for jumps in [false, true] {
+        let mut todo = VecDeque::from(walked.clone());
+        while let Some((x, z, here)) = todo.pop_front() {
+            for (nx, nz) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+                if !in_grid(nx, nz) {
+                    continue;
                 }
-                _ => {}
+                let i = slot(nx, nz);
+                let onto = jumps.then(|| jump_to(i, here)).into_iter().flatten();
+                for s in step_to(i, here.0).into_iter().chain(onto) {
+                    if reach[i].contains(&s) || jumped[i].contains(&s) {
+                        continue;
+                    }
+                    if jumps {
+                        jumped[i].push(s);
+                    } else {
+                        reach[i].push(s);
+                        walked.push((nx, nz, s));
+                    }
+                    todo.push_back((nx, nz, s));
+                }
             }
         }
     }
 
     // Heights in tenths of a metre; identical squares share their list
     let level = |y: f64| ((y - start) * 10.0).round_ties_even().clamp(-127.0, 126.0) as i32;
-    let mut lists: HashMap<Vec<(i32, i32)>, i32> = HashMap::from([(Vec::new(), 0)]);
+    let mut lists: HashMap<Vec<(i32, i32, bool)>, i32> = HashMap::from([(Vec::new(), 0)]);
     let mut keys = vec![Vec::new()];
-    let mut key: Vec<(i32, i32)> = Vec::new();
+    let mut key: Vec<(i32, i32, bool)> = Vec::new();
     let mut runs = Vec::new();
     let mut rows = vec![0];
     for row in 0..height {
         let z = height - 1 - row; // row 0 = smallest PS1 z
         let mut last = None;
         for x in 0..width {
-            let here = &mut reach[slot(x, z)];
+            let i = slot(x, z);
+            let mut here: Vec<_> = reach[i].iter().map(|&(f, c)| (f, c, false)).collect();
+            here.extend(jumped[i].iter().map(|&(f, c)| (f, c, true)));
             here.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
             key.clear();
-            key.extend(here.iter().map(|&(f, c)| (level(f), if c >= OPEN { 127 } else { level(c) })));
+            key.extend(here.iter().map(|&(f, c, j)| (level(f), if c >= OPEN { 127 } else { level(c) }, j)));
             // (mostly the same as the one before)
             let index = match last.filter(|&index| keys[index as usize] == key) {
                 Some(index) => index,
@@ -405,14 +427,15 @@ fn collision(site: &Site, solid: &[[DVec3; 3]], trunks: &[DVec3]) -> Grid {
         rows.push(runs.len() as i32);
     }
     let mut starts = vec![0];
-    let mut levels = Vec::new();
+    let (mut levels, mut ledges) = (Vec::new(), Vec::new());
     for key in &keys {
-        for &(f, c) in key {
+        for &(f, c, jumped) in key {
             levels.extend([f, c]);
+            ledges.push(jumped);
         }
         starts.push(levels.len() as i32 / 2);
     }
-    Grid { span_rows: rows, span_runs: runs, span_start: starts, spans: levels, width, height, start }
+    Grid { span_rows: rows, span_runs: runs, span_start: starts, spans: levels, ledges, width, height, start }
 }
 
 /// The fence's pieces that hang together, by where their corners are
@@ -719,6 +742,7 @@ pub fn load(glb: &Glb, site: &Site) -> Map {
         span_runs: grid.span_runs,
         span_start: grid.span_start,
         spans: grid.spans,
+        ledges: grid.ledges,
         ground,
         ground_cells,
         grid_w: grid.width,
@@ -738,7 +762,9 @@ pub fn load(glb: &Glb, site: &Site) -> Map {
         fog: site.fog,
         chunk: site.chunk,
         overview: default(),
+        nav: default(),
     };
+    map.nav = Nav::of(&map);
     map.overview = Overview::of(&map);
     map
 }

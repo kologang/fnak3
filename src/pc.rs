@@ -28,6 +28,7 @@ use crate::hud::Canvas;
 use crate::pads::Pads;
 use crate::scene::{self, is_split, material, WORLD};
 use crate::sound::heard;
+use crate::story::{Phase, Story};
 use crate::Running;
 
 /// Over the page: the window's title, and the buttons and address under it
@@ -78,6 +79,8 @@ struct Look {
     boot: i32,
     page: Page,
     typed: Option<(String, usize, bool)>,
+    /// how many dots there are, while it connects to where the notes said
+    redroom: Option<i32>,
     hover: Option<Place>,
     dots: i32,
 }
@@ -108,6 +111,9 @@ pub struct Pc {
     pub leave: Option<usize>,
     /// somebody here sits at it, and has the mouse
     pub used: bool,
+    /// what the notes say, while the PC waits for that, and whether it was typed
+    secret: Option<Story>,
+    found: bool,
     pixels: Vec<u8>,
     look: Option<Look>,
     fresh: bool,
@@ -131,7 +137,7 @@ fn user(game: &Game) -> Option<(usize, usize)> {
 
 /// How the screen is seen from right in front of it, in a view of some size in the
 /// game's pixels: how many metres away from it, and how big it is then
-fn close_up(data: &GameData, view: Vec2, focal: f32) -> (f32, Vec2) {
+pub fn close_up(data: &GameData, view: Vec2, focal: f32) -> (f32, Vec2) {
     let [a, b, _, d] = data.pc.screen;
     let glass = Vec2::new(a.distance(b), a.distance(d));
     let scale = (view * Vec2::new(0.94, 0.92) / glass).min_element();
@@ -225,7 +231,7 @@ fn table_mesh() -> Mesh {
     mesh
 }
 
-fn part_mesh(part: &CarPart) -> Mesh {
+pub fn part_mesh(part: &CarPart) -> Mesh {
     let indices = part.tris.iter().flatten().map(|&i| i as u32).collect();
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, part.pos.clone())
@@ -454,6 +460,14 @@ impl Pc {
 
     /// To what is in the address bar
     fn enter(&mut self) {
+        let typed = self.address.as_ref().map(|line| line.text.trim().to_string());
+        if let (Some(typed), Some(story)) = (&typed, &self.secret) {
+            if story.is_address(typed) {
+                // (nobody else is to hear of it)
+                (self.address, self.found) = (None, true);
+                return;
+            }
+        }
         if let Some(address) = self.address.take().and_then(|line| address_of(&line.text)) {
             self.go(&address);
         }
@@ -605,6 +619,7 @@ pub fn input(
         return;
     };
 
+    pc.secret = (game.story.phase == Phase::Typing).then(|| game.story.clone());
     let before = pc.cursor;
     let (mut across, mut down) = (0.0, 0.0);
     let (mut press, mut release) = (false, false);
@@ -706,6 +721,14 @@ pub fn input(
     if press {
         pc.press(view);
     }
+    if std::mem::take(&mut pc.found) {
+        let address = game.story.address();
+        if game.is_guest() {
+            game.orders.push((view, format!("redroom {address}")));
+        } else {
+            game.story.connect(&address);
+        }
+    }
     if release {
         pc.release();
     }
@@ -751,6 +774,12 @@ pub fn show(
     }
     let in_world = game.state == State::Play;
     let running = pc.running();
+    let redroom = running && game.story.phase == Phase::Connected;
+    let was = pc.look.as_ref().is_some_and(|look| look.redroom.is_some());
+    if let (true, Some(browser)) = (redroom != was, &pc.browser) {
+        // (what was there before is to be quiet, and starts again after)
+        browser.go(if redroom { "about:blank" } else { browser::HOME });
+    }
     if let Some(browser) = &pc.browser {
         browser.watch(in_world && running && away < WATCHED);
         if pc.time - pc.told > 0.05 {
@@ -778,7 +807,12 @@ pub fn show(
         typed: pc.address.as_ref().map(|line| (line.text.clone(), line.cursor, pc.all)),
         hover: place_at(pc.cursor).filter(|_| at_it.is_some()),
         dots: if waits { (pc.time * 3.0) as i32 % 4 } else { 0 },
-        page,
+        redroom: redroom.then_some((pc.time * 2.0) as i32 % 4),
+        page: if redroom {
+            Page { url: game.story.address(), title: "REDROOM".into(), ready: true, ..page }
+        } else {
+            page
+        },
     };
     let fresh = pc.browser.as_ref().and_then(Browser::picture).filter(|_| running);
     let changed = pc.look.as_ref() != Some(&look) || fresh.is_some();
@@ -787,11 +821,13 @@ pub fn show(
         if !running {
             boot(&mut c, pc.time);
         } else {
-            if pc.look.as_ref().is_none_or(|l| l.boot >= 0) || !look.page.ready {
+            if pc.look.as_ref().is_none_or(|l| l.boot >= 0) || !look.page.ready || was && !redroom {
                 starting(&mut c, &look);
             }
             bar(&mut c, &look);
-            if let Some(picture) = fresh {
+            if let Some(dots) = look.redroom {
+                connecting(&mut c, dots);
+            } else if let Some(picture) = fresh {
                 c.picture(0, BAR, &picture);
             }
         }
@@ -902,6 +938,15 @@ fn starting(c: &mut Canvas, look: &Look) {
     };
     let x = (WIDE / 2 - text.len() as i32 * 9).max(20);
     c.big(x, HIGH / 2, &text, [60, 60, 70], 3);
+}
+
+/// Where the address from the notes leads
+fn connecting(c: &mut Canvas, dots: i32) {
+    const TEXT: &str = "CONNECTING TO REDROOM";
+    c.solid(0, BAR, WIDE, HIGH - BAR, [0; 3]);
+    let wide = (TEXT.len() as i32 + 3) * 6 * 6;
+    let text = format!("{TEXT}{}", ".".repeat(dots as usize));
+    c.big((WIDE - wide) / 2, BAR + (HIGH - BAR) / 2 - 21, &text, [225, 10, 10], 6);
 }
 
 const ADDRESS_TEXT: i32 = 180;

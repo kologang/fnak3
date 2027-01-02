@@ -717,7 +717,7 @@ impl Game {
             return None;
         }
         let level = self.map.height_unit as f32 / UNITS;
-        self.levels(self.column_at(x, z)?)
+        self.levels_to_drive(self.column_at(x, z)?)
             .filter(|&(_, top)| top == 127 || top as f32 * level > p.y)
             .map(|(floor, _)| self.surface(x, z, floor) as f32 / UNITS)
             .filter(|&floor| floor <= highest)

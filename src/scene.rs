@@ -742,6 +742,27 @@ fn shows(game: &Game, view: usize) -> Shows {
     }
 }
 
+/// The camera while the game starts: from high up in front of somebody at "feet" it goes
+/// round them, from the right to the left and then behind them, and down to where it is in
+/// the game ("end")
+fn first_look(feet: Vec3, yaw: i32, left: i32, end: Transform) -> Transform {
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    let t = 1.0 - left as f32 / crate::story::INTRO as f32;
+    let round = smooth(t);
+    // (where it ends, as seen from them)
+    let behind = turn(yaw).inverse() * (end.translation - feet);
+    let (far, angle) = (behind.x.hypot(behind.z), behind.x.atan2(behind.z));
+    // (an angle of 0 is in front of them)
+    let goal = if angle > 0.0 { angle - TAU } else { angle };
+    let angle = 0.9 + (goal - 0.9) * round;
+    let far = 6.5 + (far - 6.5) * round;
+    let high = 13.0 + (behind.y - 13.0) * round;
+    let at = feet + turn(yaw) * Vec3::new(angle.sin() * far, high, angle.cos() * far);
+    let look = Transform::from_translation(at).looking_at(feet + Vec3::Y * 1.2, Vec3::Y);
+    let straight = smooth(((t - 0.45) / 0.55).clamp(0.0, 1.0));
+    look.with_rotation(look.rotation.slerp(end.rotation, straight))
+}
+
 /// Point the two cameras
 pub fn update_views(
     game: Res<crate::Running>,
@@ -814,7 +835,9 @@ pub fn update_views(
                 eye.rotate_local_x(much * (t * 47.0).sin());
                 eye.rotate_local_z(much * (t * 38.0 + 1.0).sin());
             }
-            if p.zoom > 0 {
+            if p.intro > 0 {
+                first_look(world(p.px, p.py, p.pz), p.yaw, p.intro, eye)
+            } else if p.zoom > 0 {
                 // on the way to the PC's screen
                 let to = crate::pc::in_front(game, p.desk, Vec2::new(size.x as f32, height as f32), focal);
                 let t = p.zoom as f32 / crate::game::ZOOM as f32;

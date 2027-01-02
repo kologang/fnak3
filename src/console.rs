@@ -330,7 +330,7 @@ pub fn update(
 }
 
 /// Every command: how it is used, and what it does
-const HELP: [(&str, &str); 13] = [
+const HELP: [(&str, &str); 14] = [
     ("help", "this list. \"help spawn\" for one command"),
     ("sv_cheats 0/1", "host: cheats for everybody"),
     ("host_cheats 0/1", "host: cheats for the host only"),
@@ -338,8 +338,9 @@ const HELP: [(&str, &str); 13] = [
     ("noclip [player]", "cheat: fly through walls. A player is a nickname, or p1 to p4"),
     (
         "spawn <what>",
-        "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, weapon 1-2, usp, rpg, enemy, pc or skibidi-virus",
+        "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, weapon 1-2, usp, rpg, npc 1-2, enemy, monster, pc or skibidi-virus",
     ),
+    ("ai 0/1", "cheat: 0 and no enemy or monster does anything, 1 and they do again"),
     ("map <name>", "host: change the map: deathmatch (or dm), city or city2"),
     ("callvote <map>", "ask everybody for another map, if there are cheats or a party"),
     ("vote yes/no", "what you say to that. So do F1 and F2"),
@@ -381,6 +382,15 @@ fn weapon(words: &[&str]) -> Option<usize> {
         "rpg" => Some(RPG),
         "1" if name != "1" => Some(PISTOL),
         "2" if name != "2" => Some(RPG),
+        _ => None,
+    }
+}
+
+/// Which of those who are not players is asked for: 1 for an enemy, 2 for a monster
+fn npc(words: &[&str]) -> Option<usize> {
+    match words.join(" ").to_ascii_lowercase().as_str() {
+        "enemy" | "enemy 1" | "npc enemy" | "npc 1" => Some(1),
+        "monster" | "npc monster" | "npc 2" => Some(2),
         _ => None,
     }
 }
@@ -505,6 +515,19 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             game.players[who].steady = on;
             Ok(format!("wheelie = {}", on as i32))
         }
+        "ai" => {
+            let on = match args {
+                [] => return Ok(format!("ai = {}", game.ai as i32)),
+                ["0"] => false,
+                ["1"] => true,
+                _ => return Err("Usage: ai 0 or ai 1".into()),
+            };
+            may_use(game, who, "ai")?;
+            game.ai = on;
+            Ok(format!("ai = {}", on as i32))
+        }
+        // (from the PC of whoever plays at another computer: see pc.rs)
+        "redroom" if game.players[who].using && game.story.connect(&args.join(" ")) => Ok(String::new()),
         "flip" => {
             if !args.is_empty() {
                 return Err("Usage: flip".into());
@@ -557,20 +580,16 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
         }
         "spawn" => {
             // "spawn car 2", "spawn car lambo", "spawn lambo" or "spawn motor 1", and
-            // "spawn enemy"
-            let enemy = match args {
-                [what] | [what, "1"] => what.eq_ignore_ascii_case("enemy"),
-                _ => false,
-            };
+            // "spawn enemy", "spawn npc enemy" or "spawn npc 1"
+            let npc = npc(args);
             let computer =
                 matches!(args, [what] if ["pc", "computer"].contains(&what.to_lowercase().as_str()));
             let virus = ["skibidi-virus", "skibidi virus", "skibidivirus", "skibidi", "virus"]
                 .contains(&args.join(" ").to_lowercase().as_str());
-            let usage =
-                "spawn car 1-4, renault, lambo, bmw, truck, motor 1, cross, weapon 1-2, usp, rpg, enemy, pc or skibidi-virus";
+            let usage = "spawn car 1-4, renault, lambo, bmw, truck, motor 1, cross, weapon 1-2, usp, rpg, npc 1-2, enemy, monster, pc or skibidi-virus";
             let kind = match args {
                 [] => return Err(format!("Usage: {usage}")),
-                _ if enemy || computer || virus || weapon(args).is_some() => 0,
+                _ if npc.is_some() || computer || virus || weapon(args).is_some() => 0,
                 _ => vehicle(args)
                     .ok_or_else(|| format!("Nothing called {} to spawn. Usage: {usage}", args.join(" ")))?,
             };
@@ -584,9 +603,13 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             if let Some(weapon) = weapon(args) {
                 return game.players[who].give(weapon);
             }
-            if enemy {
+            if npc == Some(1) {
                 game.spawn_enemy(who)?;
                 return Ok("Spawned an enemy".into());
+            }
+            if npc == Some(2) {
+                game.spawn_monster(who)?;
+                return Ok("Spawned a monster. Run".into());
             }
             if virus {
                 game.spawn_virus(who)?;
@@ -782,6 +805,7 @@ mod tests {
             "party",
             "noclip",
             "spawn",
+            "ai",
             "flip",
             "respray",
             "map",

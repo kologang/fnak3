@@ -17,6 +17,9 @@ mod hud;
 mod load;
 mod maps;
 mod math;
+mod monster;
+mod monsterview;
+mod nav;
 mod net;
 mod pads;
 mod paint;
@@ -28,19 +31,26 @@ mod scene;
 mod settings;
 mod sound;
 mod spawnmenu;
+mod story;
 mod virus;
 mod virusview;
 mod vote;
 mod wire;
 
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    render::{
+        render_resource::{Extent3d, PipelineCache, TextureDimension, TextureFormat},
+        Render, RenderApp,
+    },
     window::{CursorGrabMode, CursorOptions, MonitorSelection, PrimaryWindow, WindowMode, WindowResolution},
 };
 use bevy_psx::prelude::*;
@@ -140,12 +150,41 @@ fn point(
 #[derive(Component)]
 struct Overlay(Handle<Image>);
 
+/// Whether the graphics card is still being told how to draw something
+#[derive(Resource, Clone, Default)]
+struct Preparing(Arc<AtomicBool>);
+
+/// That takes a moment when the world shows for the first time, which stays black until
+/// then. The first look waits for it
+fn wait_to_look(
+    time: Res<Time>,
+    preparing: Res<Preparing>,
+    mut game: ResMut<Running>,
+    mut ready: Local<u32>,
+    mut waited: Local<f32>,
+) {
+    const FRAMES: u32 = 8;
+    let game = &mut game.0;
+    if game.state != State::Play || *ready >= FRAMES || game.is_guest() {
+        return;
+    }
+    *waited += time.delta_secs();
+    *ready = if preparing.0.load(Ordering::Relaxed) { 0 } else { *ready + 1 };
+    if *waited > 5.0 {
+        *ready = FRAMES;
+    }
+    if game.players[0].intro > 0 {
+        game.players[0].intro = story::INTRO;
+    }
+}
+
 fn main() {
     if let Some(new) = settings::path().as_deref().and_then(std::path::Path::parent) {
         settings::move_old(&new.with_file_name("fnak3"), new);
     }
     let settings = settings::path().map(|path| Settings::load(&path)).unwrap_or_default();
     let mut game = Game::new(Arc::new(data::GameData::load()));
+    game.with_story = true;
     game.color = settings.color;
     game.volume = settings.volume;
     game.crosshair = settings.crosshair;
@@ -155,98 +194,110 @@ fn main() {
     // (the file may have been changed by hand)
     let (models, shirts) = (game.data.models.len(), game.data.wardrobe.shirts() + 1);
     game.skin = (settings.skin.0 % models, settings.skin.1 % shirts);
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "KOLO GANG".into(),
-                        mode: WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
-                        resolution: WindowResolution::new(WINDOW.x, WINDOW.y),
-                        ..default()
-                    }),
-                    ..default()
-                })
-                .set(AssetPlugin {
-                    // (the same folder as the models come from, however the game was started)
-                    file_path: load::asset_dir().to_string_lossy().into_owned(),
+    let preparing = Preparing::default();
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "KOLO GANG".into(),
+                    mode: WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
+                    resolution: WindowResolution::new(WINDOW.x, WINDOW.y),
                     ..default()
                 }),
-        )
-        // set before the plugin, which keeps what is already there
-        .insert_resource(PsxRenderSettings {
-            render_resolution: UVec2::new(320, 240),
-            base_resolution: UVec2::new(320, 240),
-            aspect_ratio_matching: false,
-            pixelated: true,
-        })
-        .insert_resource(PsxSettings {
-            snap_amount: 160.0, // whole pixels across 320, as on the PS1
-            snap_enabled: true,
-            quantize_enabled: false,
-            use_palette: false,
-            dither_enabled: false,
-            ..default()
-        })
-        .add_plugins(PsxCameraPlugin)
-        .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(Running(game))
-        .init_resource::<Clock>()
-        .init_resource::<Pointer>()
-        .init_resource::<maps::Maps>()
-        .insert_resource(Console::with_address(&settings.address))
-        .init_resource::<Net>()
-        .init_resource::<pc::Pc>()
-        .insert_resource(Pads::new(settings.pads.clone()))
-        .insert_resource(Saved(settings))
-        .add_systems(
-            Startup,
+                ..default()
+            })
+            .set(AssetPlugin {
+                // (the same folder as the models come from, however the game was started)
+                file_path: load::asset_dir().to_string_lossy().into_owned(),
+                ..default()
+            }),
+    )
+    // set before the plugin, which keeps what is already there
+    .insert_resource(PsxRenderSettings {
+        render_resolution: UVec2::new(320, 240),
+        base_resolution: UVec2::new(320, 240),
+        aspect_ratio_matching: false,
+        pixelated: true,
+    })
+    .insert_resource(PsxSettings {
+        snap_amount: 160.0, // whole pixels across 320, as on the PS1
+        snap_enabled: true,
+        quantize_enabled: false,
+        use_palette: false,
+        dither_enabled: false,
+        ..default()
+    })
+    .add_plugins(PsxCameraPlugin)
+    .insert_resource(ClearColor(Color::BLACK))
+    .insert_resource(Running(game))
+    .init_resource::<Clock>()
+    .insert_resource(preparing.clone())
+    .add_systems(First, wait_to_look)
+    .init_resource::<Pointer>()
+    .init_resource::<maps::Maps>()
+    .insert_resource(Console::with_address(&settings.address))
+    .init_resource::<Net>()
+    .init_resource::<pc::Pc>()
+    .insert_resource(Pads::new(settings.pads.clone()))
+    .insert_resource(Saved(settings))
+    .add_systems(
+        Startup,
+        (
+            scene::setup,
+            carview::setup,
+            virusview::setup,
+            enemyview::setup,
+            monsterview::setup,
+            pc::setup,
+            sound::setup,
+            setup_overlay,
+        ),
+    )
+    .add_systems(PreUpdate, fit_resolution)
+    .add_systems(
+        Update,
+        (
+            // (before a key that is being chosen for it is)
+            fullscreen,
+            console::update,
+            pc::input,
+            (point, maps::update, run_game, scene::show_map).chain(),
+            save_settings,
+            quit,
             (
-                scene::setup,
-                carview::setup,
-                virusview::setup,
-                enemyview::setup,
-                pc::setup,
-                sound::setup,
-                setup_overlay,
+                (scene::update_views, scene::leave_out_far).chain(),
+                scene::update_world,
+                scene::draw_fences,
+                (enemyview::update, monsterview::update_monsters, monsterview::update_notes),
+                scene::update_stage,
+                draw_overlay,
             ),
-        )
-        .add_systems(PreUpdate, fit_resolution)
-        .add_systems(
-            Update,
             (
-                // (before a key that is being chosen for it is)
-                fullscreen,
-                console::update,
-                pc::input,
-                (point, maps::update, run_game, scene::show_map).chain(),
-                save_settings,
-                quit,
-                (
-                    (scene::update_views, scene::leave_out_far).chain(),
-                    scene::update_world,
-                    scene::draw_fences,
-                    enemyview::update,
-                    scene::update_stage,
-                    draw_overlay,
-                ),
-                (
-                    carview::update_cars,
-                    carview::update_fire,
-                    carview::update_tracers,
-                    carview::update_rockets,
-                    scene::update_drops,
-                    carview::update_jets,
-                    carview::update_engines,
-                    virusview::update_viruses,
-                    virusview::update_nukes,
-                ),
-                (pc::show, pc::place),
-            )
-                .chain(),
+                carview::update_cars,
+                carview::update_fire,
+                carview::update_tracers,
+                carview::update_rockets,
+                scene::update_drops,
+                carview::update_jets,
+                carview::update_engines,
+                virusview::update_viruses,
+                virusview::update_nukes,
+            ),
+            (pc::show, pc::place),
         )
-        .add_systems(Last, pc::close)
-        .run();
+            .chain(),
+    )
+    .add_systems(Last, pc::close);
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        render.insert_resource(preparing).add_systems(
+            Render,
+            |cache: Res<PipelineCache>, preparing: Res<Preparing>| {
+                preparing.0.store(cache.waiting_pipelines().next().is_some(), Ordering::Relaxed);
+            },
+        );
+    }
+    app.run();
 }
 
 fn overlay_image(size: UVec2) -> Image {

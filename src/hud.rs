@@ -8,10 +8,11 @@ use bevy::prelude::*;
 use crate::car::in_metres;
 use crate::console::{Console, Ink, Line, PROMPT};
 use crate::controls::{self, Controls, Do};
-use crate::game::{Game, Player, State, CIRCLE, CROSS, ITEM_NAMES, LEFT, MAX_HEARTS, RIGHT};
+use crate::game::{Game, Player, State, CIRCLE, CROSS, ITEM_NAMES, LEFT, MAX_HEARTS, RIGHT, ZOOM};
 use crate::pads::Pads;
 use crate::scene::{focal, is_split};
 use crate::spawnmenu;
+use crate::story::Phase;
 use crate::vote::VOTING;
 
 /// The PS1's screen, which positions are given in
@@ -1086,6 +1087,75 @@ fn ammo(c: &mut Canvas, p: &Player, right: i32, y: i32) {
     c.text_in(right - 42, y + 10, &spare, [190; 3]);
 }
 
+/// Where that starts, from the top of a view, and how high it is
+const OBJECTIVE: i32 = 14;
+/// How many letters fit next to the radar, with the same room on the other side
+fn objective_letters(c: &Canvas) -> usize {
+    ((c.width - 2 * 74) / 6).clamp(28, 44) as usize
+}
+
+fn objective_height(c: &Canvas, game: &Game) -> i32 {
+    let most = objective_letters(c);
+    let rows = game.story.objective().map_or(0, |(text, _)| spawnmenu::wrap(text, most).len() as i32);
+    rows * 11 + if rows > 0 && game.story.found().is_some() { 11 } else { 0 }
+}
+
+/// What everybody is to do, and the numbers they have found
+fn objective(c: &mut Canvas, game: &Game) {
+    let Some((text, alpha)) = game.story.objective() else { return };
+    let y = OBJECTIVE;
+    let most = objective_letters(c);
+    let wide = most as i32 * 6 + 8;
+    c.rect(
+        160 - wide / 2,
+        y - 4,
+        wide,
+        objective_height(c, game) + 5,
+        [0; 3],
+        (alpha as i32 * 120 / 255) as u8,
+    );
+    let mut y = y;
+    let mut row = |text: &str, colour: [u8; 3], alpha: u8| {
+        let x = 160 - text.chars().count() as i32 * 3;
+        for (off, colour) in [(1, [0; 3]), (0, colour)] {
+            for (i, letter) in text.chars().enumerate() {
+                let drop = if "gjpqy".contains(letter) { 2 } else { 0 };
+                let rows = glyph(letter).map(u16::from);
+                c.bits(x + i as i32 * 6 + off, y + drop + off, &rows, 5, 1, colour, alpha);
+            }
+        }
+        y += 11;
+    };
+    for line in spawnmenu::wrap(text, most) {
+        row(&line, [255, 236, 190], alpha);
+    }
+    if let Some(found) = game.story.found() {
+        // (they stay while the one text makes way for the other)
+        let alpha = if game.story.phase == Phase::Search { alpha } else { 255 };
+        row(&found, [255, 214, 90], alpha);
+    }
+}
+
+/// The address from the notes, in the corner that the PC's screen leaves free: "room" wide,
+/// and down to "bottom". In as many rows as that takes
+fn address(c: &mut Canvas, text: &str, room: i32, bottom: i32) {
+    let most = ((room - 4) / 6).max(4) as usize;
+    let mut rows = vec![String::new()];
+    for part in text.split_inclusive('.') {
+        let last = rows.last_mut().expect("there is one");
+        if last.is_empty() || last.len() + part.len() <= most {
+            last.push_str(part);
+        } else {
+            rows.push(part.into());
+        }
+    }
+    let y = bottom - 4 - rows.len() as i32 * 10;
+    for (i, row) in rows.iter().enumerate() {
+        let x = c.width - 3 - row.len() as i32 * 6;
+        c.big(x, y + i as i32 * 10, row, [255, 214, 90], 1);
+    }
+}
+
 /// Over one player's view of the world
 fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names: &Names) {
     // which half of the screen it is, if there are two
@@ -1117,8 +1187,17 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     } else {
         108
     };
+    if p.intro > 0 {
+        return;
+    }
     if p.zoom > 0 {
         // at the PC only its screen shows, and that somebody is hurting them
+        if p.zoom == ZOOM && game.story.phase >= Phase::Typing {
+            (c.left, c.top) = (0, 0);
+            let seen =
+                crate::pc::close_up(&game.data, Vec2::new(c.width as f32, real_h as f32), focal(split));
+            address(c, &game.story.address(), (c.width - seen.1.x as i32) / 2, top + real_h);
+        }
         if p.hearts < MAX_HEARTS {
             (c.left, c.top) = (0, bottom);
             c.hearts(heart_y, p.hearts);
@@ -1149,6 +1228,9 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
             let x = x.clamp(36, c.width - 36);
             // (and below the radar)
             let high = if x < radar + 30 { radar + 26 } else { 26 };
+            // (and what is to be done)
+            let told = objective_height(c, game);
+            let high = if told > 0 { high.max(OBJECTIVE + told + 26) } else { high };
             (c.left, c.top) = (x, y.clamp(top + high.min(low - top), low));
             marker(c);
             let text = format!("PC {away}M");
@@ -1189,7 +1271,15 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     (c.left, c.top) = (if split { radar } else { 0 }, top + if split { 2 } else { radar + 4 });
     vote(c, game, index, &own);
 
+    (c.left, c.top) = (middle, top);
+    objective(c, game);
     let at_gate = game.can_open_gate(p);
+    if game.note_at(p).is_some() {
+        let pad = second || names.pad;
+        (c.left, c.top) = (middle, bottom);
+        let text = format!("{}: TAKE NOTE", if pad { "X" } else { names.controls.key(Do::Use) });
+        centred(c, if split { 96 } else { 180 }, &text);
+    }
     if game.desk_at(p).is_some() {
         let pad = second || names.pad;
         (c.left, c.top) = (middle, bottom);
