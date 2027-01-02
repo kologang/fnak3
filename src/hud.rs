@@ -460,11 +460,11 @@ const KEY_WIDTH: i32 = 66;
 
 /// Where a key is in the controls' menu
 fn key_at(row: usize, slot: usize) -> [i32; 2] {
-    [110 + slot as i32 * 69, 20 + row as i32 * 9]
+    [110 + slot as i32 * 69, 15 + row as i32 * 9]
 }
 
 fn controls_menu(c: &mut Canvas, game: &Game, names: &Names) {
-    centred(c, 8, if game.binding.is_some() { "PRESS A KEY OR BUTTON" } else { "CONTROLS" });
+    centred(c, 5, if game.binding.is_some() { "PRESS A KEY OR BUTTON" } else { "CONTROLS" });
     for row in 0..=controls::COUNT {
         let y = key_at(row, 0)[1];
         let chosen = row == game.menu_item;
@@ -487,10 +487,12 @@ fn controls_menu(c: &mut Canvas, game: &Game, names: &Names) {
             c.text_in(x + KEY_WIDTH / 2 - text.len() as i32 * 4, y, text, grey);
         }
     }
+    // (next to the last line: there is no room for another)
+    let y = key_at(controls::COUNT, 0)[1];
     if game.binding.is_some() {
-        centred(c, 229, names.pick("DELETE: NONE   O: CANCEL", "DELETE: NONE   ESC: CANCEL"));
+        right_to(c, y, names.pick("DELETE:NONE O:CANCEL", "DELETE:NONE ESC:CANCEL"));
     } else {
-        centred(c, 229, names.pick("D-PAD: MOVE X: CHANGE O: BACK", "ARROWS: MOVE SPACE: CHANGE ESC: BACK"));
+        right_to(c, y, names.pick("X:CHANGE O:BACK", "SPACE:CHANGE ESC:BACK"));
     }
 }
 
@@ -565,6 +567,8 @@ pub enum Touch {
     /// something in the menu under F1, and one of its pages
     Tile(usize),
     Tab(usize),
+    /// and the kinds of things on the first
+    Group(usize),
 }
 
 /// A place to click: x, y, width and height on the overlay
@@ -597,7 +601,6 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
             here([160 - w / 2, item_y(items, i) - 6, w, 19], Touch::Item(i));
         }
     };
-    const BACK_AT: [i32; 4] = [246, 8, 60, 16];
     match game.shown() {
         State::Paused => items(&PAUSED),
         State::Menu => {
@@ -663,7 +666,7 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
         _ => {}
     }
     if has_back(game) {
-        add(left, top, BACK_AT, Touch::Press(CIRCLE));
+        add(left, top, back_at(game), Touch::Press(CIRCLE));
     }
     out
 }
@@ -672,6 +675,15 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
 pub fn touched(zones: &[Zone], at: IVec2) -> Option<Zone> {
     let inside = |[x, y, w, h]: [i32; 4]| at.x >= x && at.x < x + w && at.y >= y && at.y < y + h;
     zones.iter().find(|zone| inside(zone.0)).copied()
+}
+
+/// Where that is: the keys need all the room below it
+fn back_at(game: &Game) -> [i32; 4] {
+    if game.shown() == State::Controls {
+        [246, 1, 60, 12]
+    } else {
+        [246, 8, 60, 16]
+    }
 }
 
 /// Whether there is a button to go back, in the top right corner
@@ -818,23 +830,34 @@ fn inventory(c: &mut Canvas, p: &Player, names: &Names) {
         c.text(248, 48, "NONE");
     }
     // (the other one is on both sides, as there are only two)
-    for x in [64, 256] {
-        let name = ITEM_NAMES[(p.item + 1) % ITEM_NAMES.len()];
-        c.text_in(x - name.len() as i32 * 4, 142, name, [110; 3]);
+    let several = p.items().len() > 1;
+    if let Some(other) = p.item_at(1).filter(|_| several) {
+        for x in [64, 256] {
+            let name = ITEM_NAMES[other];
+            c.text_in(x - name.len() as i32 * 4, 142, name, [110; 3]);
+        }
+        c.text(88, 115, "<");
+        c.text(226, 115, ">");
     }
-    c.text(88, 115, "<");
-    c.text(226, 115, ">");
-    centred(c, 172, ITEM_NAMES[p.item]);
+    if !p.has[p.item] {
+        centred(c, 168, "NOTHING");
+        centred(c, 222, &format!("{}: EXIT", names.key("TRIANGLE", Do::Items)));
+        return;
+    }
+    centred(c, 168, ITEM_NAMES[p.item]);
+    centred(c, 178, &p.ammo(p.item));
+    centred(c, 208, &format!("{}: DROP", names.key("SQUARE", Do::Drop)));
     c.solid(116, 188, 88, 14, [60, 0, 0]);
     c.text(if equipped { 132 } else { 140 }, 192, if equipped { "UNEQUIP" } else { "EQUIP" });
     centred(
         c,
         222,
-        &if names.pad {
-            "L/R: ITEM  X: SELECT  TRIANGLE: EXIT".into()
-        } else {
-            format!("L/R: ITEM  SPACE: SELECT  {}: EXIT", names.controls.key(Do::Items))
-        },
+        &format!(
+            "{}{}: SELECT  {}: EXIT",
+            if several { "L/R: ITEM  " } else { "" },
+            names.pick("X", "SPACE"),
+            names.key("TRIANGLE", Do::Items)
+        ),
     );
 }
 
@@ -846,7 +869,14 @@ fn small_inventory(c: &mut Canvas, p: &Player, view: usize, names: &Names) {
     if equipped {
         c.text(232, top, "EQUIPPED");
     }
-    centred(c, top + 72, &format!("< {} >", ITEM_NAMES[p.item]));
+    if !p.has[p.item] {
+        centred(c, top + 72, "NOTHING");
+        return;
+    }
+    let pad = Names { pad: view == 1 || names.pad, controls: names.controls };
+    right_to(c, top + 84, &format!("{}: DROP", pad.key("SQUARE", Do::Drop)));
+    let name = format!("{} {}", ITEM_NAMES[p.item], p.ammo(p.item));
+    centred(c, top + 72, &if p.items().len() > 1 { format!("< {name} >") } else { name });
     c.solid(116, top + 82, 88, 12, [60, 0, 0]);
     c.text(if equipped { 132 } else { 140 }, top + 84, if equipped { "UNEQUIP" } else { "EQUIP" });
     c.text(8, top + 84, if view == 1 { "X: SELECT" } else { names.pick("X: SELECT", "SPACE") });
@@ -924,7 +954,8 @@ fn legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
         } else if p.noclip {
             c.text(144, 200, "X:UP O:DOWN TRI:ITEMS");
         } else {
-            c.text(176, 200, "X:JUMP TRI:ITEMS");
+            let reload = if p.equipped { "R2+SQUARE:RELOAD " } else { "" };
+            right_to(c, 200, &format!("{reload}X:JUMP TRI:ITEMS"));
         }
         if p.equipped && !driving {
             right_to(c, 188, "R2:AIM R1:FIRE R2+X:DIVE");
@@ -943,7 +974,12 @@ fn legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
             let [up, down, items] = [Do::Jump, Do::Down, Do::Items].map(key);
             right_to(c, 200, &format!("{up}:UP {down}:DOWN  {items}:ITEMS"));
         } else {
-            right_to(c, 200, &format!("{}:JUMP {}:ITEMS", key(Do::Jump), key(Do::Items)));
+            let reload = if p.equipped {
+                format!("{}:RELOAD {}:DROP ", key(Do::Reload), key(Do::Drop))
+            } else {
+                String::new()
+            };
+            right_to(c, 200, &format!("{reload}{}:JUMP {}:ITEMS", key(Do::Jump), key(Do::Items)));
         }
         if p.equipped && !driving {
             let [aim, fire, jump] = [Do::Aim, Do::Fire, Do::Jump].map(key);
@@ -981,6 +1017,7 @@ fn small_legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
     };
     if p.equipped && p.car.is_none() {
         lines.push(format!("{}:AIM {}:FIRE", key("R2", Do::Aim), key("R1", Do::Fire)));
+        lines.push(format!("{}:RELOAD", key("R2+SQUARE", Do::Reload)));
     }
     if game.may_cheat(index, index) {
         lines.push(format!("{}:NOCLIP", key("SELECT", Do::Noclip)));
@@ -1035,6 +1072,18 @@ fn vote(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
     }
     // what time is left
     c.solid(3, 45, (wide - 3) * (VOTING - vote.time).clamp(0, VOTING) / VOTING, 3, [150; 3]);
+}
+
+/// What is in the weapon, large, and what there is besides, as in Counter-Strike. Up to
+/// the right edge
+fn ammo(c: &mut Canvas, p: &Player, right: i32, y: i32) {
+    let (mag, spare) = (p.mags[p.weapon], format!("/ {}", p.spare[p.weapon]));
+    let low = mag * 4 <= if p.weapon == 0 { 12 } else { 0 };
+    c.rect(right - 76, y, 76, 20, [10, 12, 18], 130);
+    let text = mag.to_string();
+    let colour = if low { [255, 90, 80] } else { [255; 3] };
+    c.big(right - 46 - text.len() as i32 * 12, y + 3, &text, colour, 2);
+    c.text_in(right - 42, y + 10, &spare, [190; 3]);
 }
 
 /// Over one player's view of the world
@@ -1129,6 +1178,11 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     }
     (c.left, c.top) = (0, bottom);
     c.hearts(heart_y, p.hearts);
+    if p.equipped && p.car.is_none() {
+        // (next to the player's number, if there is one)
+        (c.left, c.top) = (right, bottom);
+        ammo(c, p, if split { 290 } else { 316 }, if split { heart_y - 9 } else { 217 });
+    }
     let own = Names { pad: second || names.pad, controls: names.controls };
     (c.left, c.top) = (middle, bottom);
     spawnmenu::draw_answer(c, &game.spawn_menus[index % 2], if split { 74 } else { 146 });
@@ -1209,7 +1263,11 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     }
     if game.legend {
         c.left = right;
+        // (over the ammo)
+        let room = if p.equipped && p.car.is_none() { 20 } else { 0 };
+        c.top -= room;
         legend(c, game, index, names);
+        c.top += room;
     }
     if at_gate {
         c.left = middle;
@@ -1438,7 +1496,7 @@ pub fn draw(
     }
     if has_back(game) && pads.menu().is_none() {
         (c.left, c.top) = (left, (height - H) / 2);
-        c.text(252, 12, "< BACK");
+        c.text(252, back_at(game)[1] + 4 - (game.shown() == State::Controls) as i32, "< BACK");
     }
     gamepads(c, pads);
     // what the mouse is over

@@ -7,6 +7,7 @@ mod console;
 mod controls;
 mod data;
 mod desk;
+mod drop;
 mod enemy;
 mod enemyview;
 mod fence;
@@ -231,6 +232,7 @@ fn main() {
                     carview::update_fire,
                     carview::update_tracers,
                     carview::update_rockets,
+                    scene::update_drops,
                     carview::update_jets,
                     carview::update_engines,
                     virusview::update_viruses,
@@ -514,7 +516,7 @@ fn run_game(
         }
         if clicked {
             match touch {
-                Touch::Tile(_) | Touch::Tab(_) => {}
+                Touch::Tile(_) | Touch::Tab(_) | Touch::Group(_) => {}
                 Touch::Item(item) => {
                     game.0.menu_item = item;
                     clock.tapped[0] |= CROSS;

@@ -17,6 +17,8 @@ const LARGE: f32 = 45.0;
 const SOLID: f32 = 0.85;
 /// Over the floor: in front of somebody's belly
 const BELLY: f32 = 1.05;
+/// Seconds to go through all the colours
+const COLOURS_TIME: f32 = 1.5;
 pub const MAX_VIRUSES: usize = 8;
 /// How far past itself it kills, and how far it hurts
 const DEADLY: f32 = 22.0;
@@ -44,7 +46,17 @@ pub struct Nuke {
 wire!(Virus { pos, age });
 wire!(Nuke { pos, age, size });
 
+/// A colour of the rainbow, from 0 to 1 and round again: red, yellow, green, blue, purple
+pub fn rainbow(at: f32) -> [f32; 3] {
+    [0.0, 4.0, 2.0].map(|k| (((at * 6.0 + k).rem_euclid(6.0) - 3.0).abs() - 1.0).clamp(0.0, 1.0))
+}
+
 impl Virus {
+    /// The colour it has now: it goes through all of them again and again
+    pub fn colour(&self) -> [f32; 3] {
+        rainbow(self.age / COLOURS_TIME)
+    }
+
     /// How far its spikes reach from its middle
     pub fn size(&self) -> f32 {
         (SMALL + GROWTH * self.age).min(LARGE)

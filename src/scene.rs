@@ -209,6 +209,40 @@ fn shown_mesh(gun: &Gun, scale: i32, part: f32) -> Mesh {
     mesh
 }
 
+/// A weapon that lies somewhere, and how far its middle is over the floor then
+#[derive(Component)]
+pub struct DropMesh(usize);
+
+#[derive(Resource)]
+pub struct DropLooks([(Handle<Mesh>, f32); 2]);
+
+pub fn update_drops(
+    game: Res<crate::Running>,
+    assets: Res<Assets3d>,
+    looks: Res<DropLooks>,
+    mut drops: Query<(
+        &DropMesh,
+        &mut Transform,
+        &mut Visibility,
+        &mut Mesh3d,
+        &mut MeshMaterial3d<PsxMaterial>,
+    )>,
+) {
+    for (drop, mut transform, mut visibility, mut mesh, mut material) in &mut drops {
+        let Some(drop) = game.0.drops.get(drop.0) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        visibility.set_if_neq(Visibility::Inherited);
+        let (look, over) = &looks.0[drop.weapon];
+        mesh.set_if_neq(Mesh3d(look.clone()));
+        material.set_if_neq(MeshMaterial3d(assets.held_materials[drop.weapon].clone()));
+        transform.set_if_neq(
+            Transform::from_translation(drop.pos + Vec3::Y * *over).with_rotation(drop.rotation()),
+        );
+    }
+}
+
 /// What the inventory's frames are drawn in
 const GREYS: [[u8; 3]; 5] = [[120; 3], [70; 3], [45; 3], [25; 3], [34, 34, 40]];
 
@@ -627,6 +661,23 @@ pub fn setup(
             PsxCamera,
         ));
     }
+    let drops = [&data.gun, &data.rpg].map(|gun| {
+        let wide = |far: fn(i32, i32) -> i32| gun.verts.iter().map(|v| v[0]).reduce(far).unwrap_or(0);
+        // (they are kept four times as large)
+        let half = (wide(i32::max) - wide(i32::min)) as f32 / 8.0 / UNITS;
+        (meshes.add(shown_mesh(gun, 2, 1.0)), half)
+    });
+    for i in 0..crate::drop::MAX_DROPS {
+        commands.spawn((
+            DropMesh(i),
+            Mesh3d(drops[0].0.clone()),
+            MeshMaterial3d(held_materials[0].clone()),
+            Visibility::Hidden,
+            NoFrustumCulling,
+            RenderLayers::layer(WORLD),
+        ));
+    }
+    commands.insert_resource(DropLooks(drops));
     let items = [(full_gun.clone(), gun_material.clone()), (full_rpg, rpg_material)];
     commands.spawn((
         Stage::EquippedGun,
@@ -1102,8 +1153,9 @@ pub fn update_stage(
             Stage::Item(view, place) => {
                 if shows(game, view) == Shows::Inventory {
                     let p = &game.players[game.viewer(view)];
-                    let count = crate::game::ITEM_NAMES.len() as i32;
-                    let item = (p.item as i32 + place).rem_euclid(count) as usize;
+                    // (one alone has nothing beside it)
+                    let count = p.items().len() as i32;
+                    let item = p.item_at(place).unwrap_or(0);
                     let at = place as f32 + p.glide as f32 / 256.0;
                     shown = Some((item, (at.abs().round() as usize).min(2)));
                     let (aside, size) = in_ring(at);
@@ -1113,8 +1165,8 @@ pub fn update_stage(
                     } else {
                         on_screen(160.0 + aside, 119.0, 560.0 / size)
                     };
-                    placed =
-                        (size > 0.0).then(|| Transform::from_translation(at).with_rotation(turn(p.spin)));
+                    placed = (size > 0.0 && (count > 1 || count == 1 && place == 0))
+                        .then(|| Transform::from_translation(at).with_rotation(turn(p.spin)));
                 }
             }
             Stage::EquippedGun => {

@@ -75,12 +75,13 @@ pub fn setup(
     let greys = images.add(image(&greys, ImageSamplerDescriptor::nearest()));
     let mut skin = material(&settings, greys, false, true);
     skin.base.emissive = glow(118.0);
-    let (skin, ball) = (materials.add(skin), meshes.add(virus_mesh(&game.0.data.virus)));
+    let ball = meshes.add(virus_mesh(&game.0.data.virus));
     for i in 0..MAX_VIRUSES {
         commands.spawn((
             VirusMesh(i),
             Mesh3d(ball.clone()),
-            MeshMaterial3d(skin.clone()),
+            // (each has its own colour)
+            MeshMaterial3d(materials.add(skin.clone())),
             Visibility::Hidden,
             RenderLayers::layer(WORLD),
         ));
@@ -137,13 +138,26 @@ pub fn setup(
     commands.insert_resource(Heat(heat));
 }
 
-pub fn update_viruses(game: Res<Running>, mut viruses: Query<(&VirusMesh, &mut Transform, &mut Visibility)>) {
-    for (mesh, mut transform, mut visibility) in &mut viruses {
+pub fn update_viruses(
+    game: Res<Running>,
+    mut materials: ResMut<Assets<PsxMaterial>>,
+    mut viruses: Query<(&VirusMesh, &mut Transform, &mut Visibility, &MeshMaterial3d<PsxMaterial>)>,
+) {
+    for (mesh, mut transform, mut visibility, skin) in &mut viruses {
         let Some(virus) = game.0.viruses.get(mesh.0) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
         visibility.set_if_neq(Visibility::Inherited);
+        // (never quite without any of the three, so that one still sees its shape)
+        let [r, g, b] = virus.colour().map(|v| 0.06 + 1.5 * v.powf(2.2));
+        let colour = LinearRgba::rgb(r, g, b);
+        if materials.get(skin).is_some_and(|m| m.base.emissive != colour) {
+            if let Some(mut material) = materials.get_mut(skin) {
+                material.base.emissive = colour;
+                material.base.base_color = Color::linear_rgb(r.min(1.0), g.min(1.0), b.min(1.0));
+            }
+        }
         // it turns, and throbs
         let t = virus.age;
         let size = virus.size() * (1.0 + 0.035 * (t * 5.0).sin());

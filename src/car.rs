@@ -1159,6 +1159,7 @@ impl Game {
         }
         self.fire_guns();
         self.fly_rockets();
+        self.move_drops();
         self.grow_viruses();
         for id in exploding {
             self.explode(id);

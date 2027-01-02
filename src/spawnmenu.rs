@@ -6,27 +6,33 @@ use std::sync::OnceLock;
 
 use bevy::math::{Quat, UVec2, Vec2, Vec3};
 
-use crate::car::CAR_NAMES;
+use crate::car::{CAR_NAMES, FOUR_WHEELED};
 use crate::console;
 use crate::data::{CarPart, GameData, Texture, UNITS};
 use crate::game::{Game, BACK, CIRCLE, CROSS, DOWN, ITEMS, L1, LEFT, R1, RIGHT, SELECT, SPAWN};
-use crate::game::{START, UP, USE};
+use crate::game::{ITEM_NAMES, START, UP, USE};
 use crate::hud::{Canvas, Touch};
 use crate::maps::MAPS;
 use crate::paint::COLOURS;
+use crate::virus::rainbow;
 
 pub const TABS: [&str; 4] = ["SPAWN", "RESPRAY", "VEHICLE", "MAPS"];
 /// What they are called there, and for the "spawn" command
-const THINGS: [(&str, &str); 8] = [
+const THINGS: [(&str, &str); 10] = [
     ("RENAULT", CAR_NAMES[0]),
     ("LAMBO", CAR_NAMES[1]),
     ("BMW", CAR_NAMES[2]),
     ("TRUCK", CAR_NAMES[3]),
     ("CROSS", CAR_NAMES[4]),
+    ("USP", "usp"),
+    ("RPG", "rpg"),
     ("ENEMY", "enemy"),
     ("PC", "pc"),
     ("VIRUS", "skibidi-virus"),
 ];
+/// The kinds of them, each on a page of its own, and how many of those there are
+const GROUPS: [(&str, usize); 4] =
+    [("CARS", FOUR_WHEELED), ("MOTORCYCLES", 1), ("WEAPONS", ITEM_NAMES.len()), ("OTHERS", 3)];
 /// 60ths of a second that an answer can be read
 const ANSWER: i32 = 210;
 /// Letters that fit next to each other in the menu
@@ -37,6 +43,8 @@ const LETTERS: usize = 36;
 pub struct SpawnMenu {
     pub open: bool,
     pub tab: usize,
+    /// which of GROUPS the first page shows
+    pub group: usize,
     pub item: usize,
     /// what came of the last command, whether that is good, and for how long it is shown
     pub answer: Option<(bool, String)>,
@@ -52,10 +60,19 @@ impl SpawnMenu {
         (self.tab, self.item, self.answer) = (tab, 0, None);
     }
 
+    fn show(&mut self, group: usize) {
+        (self.group, self.item, self.answer) = (group, 0, None);
+    }
+
+    /// Which of THINGS is at a place of the group that is shown
+    fn thing(&self, item: usize) -> usize {
+        GROUPS[..self.group].iter().map(|group| group.1).sum::<usize>() + item
+    }
+
     /// How many things there are on its page, and in a row
     fn size(&self) -> (usize, usize) {
         match self.tab {
-            0 => (THINGS.len(), 4),
+            0 => (GROUPS[self.group].1, 4),
             1 => (COLOURS.len() + 1, 13),
             2 => (2, 2),
             _ => (MAPS.len(), 3),
@@ -122,6 +139,11 @@ impl Game {
         } else if hit & L1 != 0 {
             menu.go((menu.tab + tabs - 1) % tabs);
         }
+        if menu.tab == 0 && hit & (UP | DOWN) != 0 {
+            // (there is only one row of things: these go through the kinds)
+            let step = if hit & DOWN != 0 { 1 } else { GROUPS.len() - 1 };
+            menu.show((menu.group + step) % GROUPS.len());
+        }
         let (count, row) = menu.size();
         let before = menu.item;
         let to = match hit {
@@ -145,7 +167,7 @@ impl Game {
         let who = self.viewer(view);
         let (tab, item) = (self.spawn_menus[view].tab, self.spawn_menus[view].item);
         let line = match tab {
-            0 => format!("spawn {}", THINGS[item].1),
+            0 => format!("spawn {}", THINGS[self.spawn_menus[view].thing(item)].1),
             1 => format!("respray {}", item.checked_sub(1).map_or("default", |i| COLOURS[i].0)),
             2 if item == 0 => "flip".into(),
             2 => format!("wheelie {}", !self.players[who].steady as i32),
@@ -182,6 +204,10 @@ impl Game {
                 menu.go(tab);
                 false
             }
+            Touch::Group(group) if clicked => {
+                menu.show(group);
+                false
+            }
             _ => false,
         }
     }
@@ -203,6 +229,12 @@ fn tab_at(i: usize, split: bool) -> [i32; 4] {
     [12 + i as i32 * 74, panel(split)[0] + 2, 72, 13]
 }
 
+/// Where the name of a kind of things is, as wide as that is
+fn group_at(i: usize, split: bool) -> [i32; 4] {
+    let wide = |i: usize| GROUPS[i].0.len() as i32 * 8 + 16;
+    [12 + (0..i).map(|i| wide(i) + 2).sum::<i32>(), panel(split)[0] + 18, wide(i), 12]
+}
+
 /// Where something on a page is
 fn tile_at(tab: usize, i: usize, split: bool) -> [i32; 4] {
     let pick = |full: i32, half: i32| if split { half } else { full };
@@ -214,14 +246,18 @@ fn tile_at(tab: usize, i: usize, split: bool) -> [i32; 4] {
         _ => (3, [12, 99, 0, 97, pick(100, 60)]),
     };
     let (col, line) = (i as i32 % row, i as i32 / row);
-    [left + col * x, panel(split)[0] + 18 + line * y, w, h]
+    // (the first has the kinds of things over them)
+    let top = panel(split)[0] + if tab == 0 { 34 } else { 18 };
+    [left + col * x, top + line * y, w, h]
 }
 
 /// What can be clicked in player 1's
 pub fn places(menu: &SpawnMenu, split: bool) -> Vec<([i32; 4], Touch)> {
     let tabs = (0..TABS.len()).map(|i| (tab_at(i, split), Touch::Tab(i)));
     let tiles = (0..menu.size().0).map(|i| (tile_at(menu.tab, i, split), Touch::Tile(i)));
-    tabs.chain(tiles).collect()
+    let groups =
+        (0..if menu.tab == 0 { GROUPS.len() } else { 0 }).map(|i| (group_at(i, split), Touch::Group(i)));
+    tabs.chain(groups).chain(tiles).collect()
 }
 
 /// A text in rows of so many letters, cut between its words
@@ -254,11 +290,26 @@ pub fn draw(c: &mut Canvas, game: &Game, view: usize, split: bool, keys: [&str; 
         c.solid(x, y, w, h, if i == menu.tab { LIT } else { [52, 57, 66] });
         c.text_in(x + w / 2 - name.len() as i32 * 4, y + 3, name, [if i == menu.tab { 255 } else { 180 }; 3]);
     }
+    for (i, (name, _)) in GROUPS.iter().enumerate().filter(|_| menu.tab == 0) {
+        let [x, y, w, h] = group_at(i, split);
+        let here = i == menu.group;
+        c.solid(x, y, w, h, if here { [70, 92, 122] } else { [36, 40, 48] });
+        c.text_in(x + 8, y + 3, name, [if here { 255 } else { 160 }; 3]);
+    }
     let middle = |c: &mut Canvas, [x, _, w, _]: [i32; 4], y: i32, text: &str, grey: u8| {
         c.text_in(x + w / 2 - text.len() as i32 * 4, y, text, [grey; 3]);
     };
     let name = match menu.tab {
-        0 => format!("SPAWN: {}", THINGS[menu.item].1),
+        0 => {
+            let name = THINGS[menu.thing(menu.item)].1;
+            // (and what one has of it)
+            match ITEM_NAMES.iter().position(|item| item.eq_ignore_ascii_case(name)) {
+                Some(weapon) if game.players[who].has[weapon] => {
+                    format!("SPAWN: {name} {}", game.players[who].ammo(weapon))
+                }
+                _ => format!("SPAWN: {name}"),
+            }
+        }
         1 => format!("RESPRAY: {}", menu.item.checked_sub(1).map_or("default", |i| COLOURS[i].0)),
         2 if menu.item == 0 => "TURNS YOUR VEHICLE OVER".into(),
         2 => "1: NO BALANCING ON THE CROSS".into(),
@@ -272,10 +323,11 @@ pub fn draw(c: &mut Canvas, game: &Game, view: usize, split: bool, keys: [&str; 
         match menu.tab {
             0 => {
                 c.solid(x, y, w, h, if chosen { [70, 92, 122] } else { [44, 49, 58] });
-                let icon = &icons(&game.data)[split as usize][i];
+                let thing = menu.thing(i);
+                let icon = &icons(&game.data)[split as usize][thing];
                 icon.draw(c, x + 2, y + 1);
                 c.rect(x, y + h - 10, w, 10, [0; 3], 130);
-                middle(c, at, y + h - 9, THINGS[i].0, if chosen { 255 } else { 205 });
+                middle(c, at, y + h - 9, THINGS[thing].0, if chosen { 255 } else { 205 });
             }
             1 => {
                 let colour = i.checked_sub(1).map_or(0x2c313a, |i| COLOURS[i].1);
@@ -314,6 +366,9 @@ pub fn draw(c: &mut Canvas, game: &Game, view: usize, split: bool, keys: [&str; 
         }
         None => {
             c.text_in(14, foot, &name, [255; 3]);
+            if menu.tab == 0 {
+                c.text_in(210, foot, "UP/DOWN:KIND", [150; 3]);
+            }
             let [press, tabs, close] = keys;
             c.text_in(14, foot + 10, &format!("{press}:USE {tabs}:TABS {close}:CLOSE"), [150; 3]);
         }
@@ -436,6 +491,13 @@ fn make_icons(data: &GameData, size: UVec2) -> Vec<Icon> {
         all.extend(car.wheels.iter().zip(car.hubs).flat_map(|(wheel, hub)| sides(wheel, hub)));
         out.push(Icon::of(&all, &car.textures.iter().collect::<Vec<_>>(), FACING, size));
     }
+    for weapon in 0..ITEM_NAMES.len() {
+        let gun = data.weapon(weapon);
+        let at = |i: usize| Vec3::from(gun.verts[i].map(|v| v as f32)) * Vec3::new(1.0, -1.0, -1.0);
+        let uv = |i: usize| (Vec2::from(gun.uvs[i].map(|v| v as f32)) + 0.5) / 128.0;
+        let all: Vec<Side> = gun.tris.iter().map(|t| (t.map(at), t.map(uv), 0)).collect();
+        out.push(Icon::of(&all, &[&gun.tex], FACING * 1.6, size));
+    }
     let enemy = &data.enemy;
     let verts = &enemy.frames[crate::data::ENEMY_AIM];
     let mut all: Vec<Side> = Vec::new();
@@ -452,9 +514,15 @@ fn make_icons(data: &GameData, size: UVec2) -> Vec<Icon> {
     let pc = &data.pc;
     let all: Vec<Side> = pc.parts.iter().flat_map(|part| sides(part, -pc.table)).collect();
     out.push(Icon::of(&all, &pc.textures.iter().collect::<Vec<_>>(), FACING / 2.0 - pc.turn, size));
-    let grey = Texture { size: 1, rgba: vec![130, 130, 130, 255] };
-    let all: Vec<Side> = data.virus.iter().map(|t| (*t, [Vec2::ZERO; 3], 0)).collect();
-    out.push(Icon::of(&all, &[&grey], FACING, size));
+    // (all the colours it goes through)
+    let colours = (0..32).flat_map(|i| {
+        let [r, g, b] = rainbow(i as f32 / 32.0).map(|v| (60.0 + 170.0 * v) as u8);
+        [r, g, b, 255]
+    });
+    let colours = Texture { size: 32, rgba: colours.collect::<Vec<u8>>().repeat(32) };
+    let all: Vec<Side> =
+        data.virus.iter().map(|t| (*t, t.map(|p| Vec2::new(0.5 + (p.x + p.y) * 0.33, 0.5)), 0)).collect();
+    out.push(Icon::of(&all, &[&colours], FACING, size));
     out
 }
 
@@ -506,18 +574,32 @@ mod tests {
         let x = g.players[0].px;
         for (i, thing) in THINGS.iter().enumerate() {
             (g.cars.clear(), g.viruses.clear());
-            g.spawn_menus[0].item = i;
+            let menu = &mut g.spawn_menus[0];
+            while menu.thing(menu.size().0) <= i {
+                menu.show(menu.group + 1);
+            }
+            menu.item = i - menu.thing(0);
             press(&mut g, [CROSS, 0]);
             assert!(answer(&g, 0).0 && g.spawn_menus[0].open, "{}: {:?}", thing.1, answer(&g, 0));
             assert_eq!(g.cars.first().map(|car| car.kind), (i < CAR_NAMES.len()).then_some(i));
         }
         assert!(g.enemies.len() == 1 && g.desks.len() == 2 && g.viruses.len() == 1);
+        assert!(g.players[0].ammo(0) == "12/60" && g.players[0].ammo(1) == "1/2");
         // (the arrows choose there, and nobody walks)
-        g.spawn_menus[0].item = 0;
-        for (button, item) in [(RIGHT, 1), (DOWN, 5), (DOWN, 5), (LEFT, 4), (UP, 0), (UP, 0), (LEFT, 0)] {
+        g.spawn_menus[0].show(0);
+        for (button, thing) in
+            [(RIGHT, 1), (RIGHT, 2), (RIGHT, 3), (RIGHT, 3), (LEFT, 2), (DOWN, 4), (RIGHT, 4), (DOWN, 5)]
+                .into_iter()
+                .chain([(RIGHT, 6), (DOWN, 7), (DOWN, 0), (LEFT, 0), (UP, 7), (UP, 5)])
+        {
             press(&mut g, [button, 0]);
-            assert_eq!(g.spawn_menus[0].item, item);
+            let menu = &g.spawn_menus[0];
+            assert_eq!(menu.thing(menu.item), thing);
         }
+        // (or the mouse)
+        g.touch_spawn_menu(Touch::Group(2), true);
+        assert!(g.spawn_menus[0].group == 2 && g.touch_spawn_menu(Touch::Tile(1), true));
+        assert_eq!(GROUPS.iter().map(|group| group.1).sum::<usize>(), THINGS.len());
         assert!(g.players[0].px == x && !g.players[0].jump_is_on());
     }
 
@@ -580,8 +662,8 @@ mod tests {
     #[test]
     fn its_places_do_not_cover_each_other() {
         for split in [false, true] {
-            for tab in 0..TABS.len() {
-                let all = places(&SpawnMenu { tab, ..Default::default() }, split);
+            for (tab, group) in [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (2, 0), (3, 0)] {
+                let all = places(&SpawnMenu { tab, group, ..Default::default() }, split);
                 let [top, _, foot] = panel(split);
                 for (i, ([x, y, w, h], _)) in all.iter().enumerate() {
                     assert!(*x >= 9 && x + w <= 311 && *y > top && y + h <= top + foot, "{split} {tab} {i}");
@@ -597,7 +679,8 @@ mod tests {
     fn there_is_a_picture_of_everything() {
         for (i, icon) in make_icons(&GameData::shared(), ICONS[0]).iter().enumerate() {
             let filled = icon.pixels.iter().filter(|p| p.is_some()).count();
-            assert!(filled > 400, "{}: {filled}", THINGS[i].1);
+            // (the RPG is long and thin)
+            assert!(filled > if THINGS[i].1 == "rpg" { 200 } else { 400 }, "{}: {filled}", THINGS[i].1);
         }
         assert_eq!(wrap("one two three", 7), ["one two", "three"]);
     }

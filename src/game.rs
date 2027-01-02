@@ -11,6 +11,7 @@ use crate::console::Line;
 use crate::controls;
 use crate::data::{GameData, Map, GROUND_CELL, NUM_FRAMES, NUM_RISE_FRAMES, UNITS, V3};
 use crate::desk::Desk;
+use crate::drop::Drop;
 use crate::enemy::{off_by, towards, Enemy, MAX_ENEMIES};
 use crate::fence::Fence;
 use crate::hud::Crosshair;
@@ -53,6 +54,8 @@ pub const INFO: u32 = 1 << 16; // H: coordinates and frames a second
 
 pub const SPAWN: u32 = 1 << 27; // F1: the menu of what can be spawned, and yes to a vote
 pub const NO: u32 = 1 << 28; // F2: no to a vote
+pub const DROP: u32 = 1 << 30; // G: throws the weapon in one's hands on the floor
+pub const REFILL: u32 = 1 << 29; // R: another magazine. Square does that too while aiming
 /// How many can play, and the first of them who is at the other computer
 pub const PLAYERS: usize = 4;
 pub const GUEST: usize = 2;
@@ -88,7 +91,18 @@ pub const PISTOL: usize = 0;
 pub const RPG: usize = 1;
 /// (two places, if somebody is that quick)
 const MOST_GLIDE: i32 = 512;
-pub const ITEM_NAMES: [&str; 2] = ["HANDGUN", "RPG"];
+pub const ITEM_NAMES: [&str; 2] = ["USP", "RPG"];
+/// What goes into each, what one has for it besides that at first, and at most
+const MAGAZINE: [i32; 2] = [12, 1];
+const SPARE: [i32; 2] = [24, 2];
+const MOST_SPARE: i32 = 100;
+/// Ticks until the pistol has its next magazine: the arm comes down, and then it is as
+/// when it is drawn. And when that is heard
+const ARM_DOWN: i32 = 12;
+const REFILLED: i32 = ARM_DOWN + COCK_TIME;
+const REFILL_HEARD: i32 = ARM_DOWN + 32;
+/// Where the RPG's time after a shot stops while there is no other rocket
+const NO_ROCKET: i32 = 22;
 /// Ticks until the RPG has its next rocket, and when that is taken
 pub const RELOAD: i32 = 132;
 const RELOADS: i32 = 46;
@@ -393,6 +407,13 @@ pub struct Player {
     /// which of the items is in their hands when one is, and which they look at
     pub weapon: usize,
     pub item: usize,
+    /// which of the items they have
+    pub has: [bool; 2],
+    /// what is in each weapon, and what they have for it besides that
+    pub mags: [i32; 2],
+    pub spare: [i32; 2],
+    /// ticks since they began to put another magazine in the pistol, or 0
+    reload: i32,
     /// how far the ring of them still has to turn until that is in the middle, in 256ths
     /// of a place
     pub glide: i32,
@@ -472,6 +493,8 @@ impl Player {
             && self.shirt <= shirts
             && self.weapon < ITEM_NAMES.len()
             && self.item < ITEM_NAMES.len()
+            && (0..2).all(|i| Player::can_hold(i, self.mags[i], self.spare[i]))
+            && (0..REFILLED).contains(&self.reload)
             && self.glide.abs() <= MOST_GLIDE
             && places.into_iter().chain(others).chain(angles).chain(self.slope).all(small)
             && [self.fx >> 12, self.fz >> 12].into_iter().all(small)
@@ -511,6 +534,119 @@ impl Player {
         let fade_in = ramp(self.dead_time, TITLE_START, TITLE_START + TITLE_FADE);
         let fade_out = ramp(self.dead_time, TITLE_START + TITLE_STAY, TITLE_END);
         (fade_in - fade_out).clamp(0, 255)
+    }
+
+    /// The items they have
+    pub fn items(&self) -> Vec<usize> {
+        (0..ITEM_NAMES.len()).filter(|&i| self.has[i]).collect()
+    }
+
+    /// What is some places further in the ring of them than the one they look at
+    pub fn item_at(&self, places: i32) -> Option<usize> {
+        let items = self.items();
+        let at = items.iter().position(|&i| i == self.item)? as i32 + places;
+        Some(items[at.rem_euclid(items.len() as i32) as usize])
+    }
+
+    /// Whether that much can be in a weapon, and carried for it
+    pub fn can_hold(weapon: usize, mag: i32, spare: i32) -> bool {
+        (0..=MAGAZINE[weapon]).contains(&mag) && (0..=MOST_SPARE).contains(&spare)
+    }
+
+    /// Take a weapon away from them, if they have it: what was in it, and for it
+    pub fn lose(&mut self, weapon: usize) -> Option<(i32, i32)> {
+        if !std::mem::take(&mut self.has[weapon]) {
+            return None;
+        }
+        if self.weapon == weapon {
+            (self.equipped, self.reload, self.aim) = (false, 0, 0);
+        }
+        self.item = self.items().first().copied().unwrap_or(0);
+        Some((std::mem::take(&mut self.mags[weapon]), std::mem::take(&mut self.spare[weapon])))
+    }
+
+    /// Pick up something that lies there, or only its ammo if they have one. True if
+    /// nothing of it is left
+    pub fn pick_up(&mut self, drop: &mut Drop) -> bool {
+        let weapon = drop.weapon;
+        if !self.has[weapon] {
+            (self.has[weapon], self.item) = (true, weapon);
+            (self.mags[weapon], self.spare[weapon]) = (drop.mag, drop.spare);
+            return true;
+        }
+        let takes = (drop.mag + drop.spare).min(MOST_SPARE - self.spare[weapon]);
+        self.spare[weapon] += takes;
+        let spare = takes.min(drop.spare);
+        drop.spare -= spare;
+        drop.mag -= takes - spare;
+        takes > 0 && drop.mag + drop.spare == 0
+    }
+
+    /// What is in one of their weapons, and what they have besides, as it is shown
+    pub fn ammo(&self, weapon: usize) -> String {
+        format!("{}/{}", self.mags[weapon], self.spare[weapon])
+    }
+
+    /// Give them a weapon, or more for one they have
+    pub fn give(&mut self, weapon: usize) -> Result<String, String> {
+        let name = ITEM_NAMES[weapon];
+        if !self.has[weapon] {
+            (self.has[weapon], self.item) = (true, weapon);
+            (self.mags[weapon], self.spare[weapon]) = (MAGAZINE[weapon], SPARE[weapon]);
+            return Ok(format!("The {name} is in your inventory: {}", self.ammo(weapon)));
+        }
+        if self.spare[weapon] == MOST_SPARE {
+            return Err(format!("You have all the ammo you can carry for the {name}: {}", self.ammo(weapon)));
+        }
+        self.spare[weapon] = (self.spare[weapon] + MAGAZINE[weapon] + SPARE[weapon]).min(MOST_SPARE);
+        Ok(format!("More ammo for the {name}: {}", self.ammo(weapon)))
+    }
+
+    /// Put as much into a weapon as goes in, of what they have
+    fn fill(&mut self, weapon: usize) {
+        let more = (MAGAZINE[weapon] - self.mags[weapon]).min(self.spare[weapon]);
+        self.mags[weapon] += more;
+        self.spare[weapon] -= more;
+    }
+
+    /// Get on with loading what is in their hands. "asked" is for whoever does not wait
+    /// until the magazine is empty. Gives when that is heard
+    fn load(&mut self, asked: bool, free: bool, dt: i32) -> bool {
+        let passes = |from: i32, at: i32| (from..from + dt).contains(&at);
+        let holds = self.equipped && free;
+        if self.weapon == RPG {
+            self.reload = 0;
+            // (the next rocket goes in by itself, if there is one)
+            let waits = self.mags[RPG] == 0 && (self.spare[RPG] == 0 || !holds);
+            if self.fire_time >= RELOAD || waits && self.fire_time >= NO_ROCKET {
+                return false;
+            }
+            let before = self.fire_time;
+            self.fire_time = (before + dt).min(if waits { NO_ROCKET } else { RELOAD });
+            if self.fire_time == RELOAD {
+                self.fill(RPG);
+            }
+            return passes(before, RELOADS) && holds;
+        }
+        self.fire_time = (self.fire_time + dt).min(RELOAD);
+        if !holds {
+            self.reload = 0;
+            return false;
+        }
+        if self.reload == 0 {
+            let empty = self.mags[PISTOL] == 0 && self.fire_time >= FIRE_DELAY;
+            if (empty || asked) && self.mags[PISTOL] < MAGAZINE[PISTOL] && self.spare[PISTOL] > 0 {
+                self.reload = 1;
+            }
+            return false;
+        }
+        let before = self.reload;
+        self.reload += dt;
+        if self.reload >= REFILLED {
+            self.reload = 0;
+            self.fill(PISTOL);
+        }
+        passes(before, REFILL_HEARD)
     }
 
     /// Whether the crosshair is up
@@ -610,7 +746,7 @@ impl Player {
         self.frame = 0;
         self.anim = 0;
         self.sprint = false;
-        self.aim = 0;
+        (self.aim, self.reload) = (0, 0);
         self.look = 0;
         self.swing = 0;
     }
@@ -661,6 +797,10 @@ wire!(Player {
     equipped,
     weapon,
     item,
+    has,
+    mags,
+    spare,
+    reload,
     glide,
     cock,
     aim,
@@ -777,6 +917,8 @@ pub struct Game {
     /// bullets of the truck: from where to where, and how many seconds ago
     pub tracers: Vec<(Vec3, Vec3, f32)>,
     pub rockets: Vec<Rocket>,
+    /// weapons that lie about
+    pub drops: Vec<Drop>,
     pub viruses: Vec<Virus>,
     pub nukes: Vec<Nuke>,
     /// every PC, with the one that was there from the start first
@@ -842,6 +984,7 @@ impl Game {
             blasts: Vec::new(),
             tracers: Vec::new(),
             rockets: Vec::new(),
+            drops: Vec::new(),
             viruses: Vec::new(),
             nukes: Vec::new(),
             desks: Vec::new(),
@@ -897,6 +1040,7 @@ impl Game {
         (self.blasts.clone(), self.next_car, self.previous).put(&mut out);
         self.tracers.put(&mut out);
         self.rockets.put(&mut out);
+        self.drops.put(&mut out);
         (self.viruses.clone(), self.nukes.clone()).put(&mut out);
         self.desks.put(&mut out);
         // (only those that are not as they were built)
@@ -925,6 +1069,7 @@ impl Game {
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
         let Some(tracers) = Vec::<(Vec3, Vec3, f32)>::get(&mut from) else { return false };
         let Some(rockets) = Vec::<Rocket>::get(&mut from) else { return false };
+        let Some(drops) = Vec::<Drop>::get(&mut from) else { return false };
         let Some((viruses, nukes)) = <(Vec<Virus>, Vec<Nuke>)>::get(&mut from) else { return false };
         let Some(desks) = Vec::<Desk>::get(&mut from) else { return false };
         let Some(changed) = Vec::<(u32, Fence)>::get(&mut from) else { return false };
@@ -945,6 +1090,8 @@ impl Game {
                 && players.iter().all(|p| !p.using && p.zoom == 0 || p.desk < desks.len())
                 && rockets.len() <= crate::rocket::MAX_ROCKETS
                 && rockets.iter().all(Rocket::makes_sense)
+                && drops.len() <= crate::drop::MAX_DROPS
+                && drops.iter().all(Drop::makes_sense)
                 && viruses.len() <= crate::virus::MAX_VIRUSES
                 && viruses.iter().all(Virus::makes_sense)
                 && nukes.iter().all(Nuke::makes_sense)
@@ -970,6 +1117,7 @@ impl Game {
         self.cars = cars;
         (self.blasts, self.next_car, self.previous) = (blasts, next_car, previous);
         (self.tracers, self.rockets, self.desks) = (tracers, rockets, desks);
+        self.drops = drops;
         (self.viruses, self.nukes) = (viruses, nukes);
         self.fences = fences;
         (self.enemies, self.next_enemy) = (enemies, next_enemy);
@@ -1187,7 +1335,7 @@ impl Game {
     }
 
     /// The floor under (x, z) for somebody in the air with their feet "feet" units up
-    fn floor_below(&self, x: i32, z: i32, feet: i32) -> i32 {
+    pub fn floor_below(&self, x: i32, z: i32, feet: i32) -> i32 {
         let unit = self.map.height_unit;
         let Some(list) = self.column_at(x, z) else { return BLOCKED };
         match self.levels(list).filter(|l| self.surface(x, z, l.0) <= feet + unit).last() {
@@ -1398,6 +1546,8 @@ impl Game {
         p.down = None;
         p.inventory = false;
         p.equipped = false;
+        (p.weapon, p.item, p.has) = (PISTOL, PISTOL, [true, false]);
+        (p.mags, p.spare, p.reload) = (MAGAZINE, SPARE, 0);
         p.swing = 0;
         p.aim = 0;
         p.pitch = REST_PITCH;
@@ -1597,15 +1747,24 @@ impl Game {
                 p.inventory = false;
             } else if hit & CROSS != 0 {
                 p.inventory = false;
-                p.equipped = !p.equipped || p.weapon != p.item;
+                p.equipped = (!p.equipped || p.weapon != p.item) && p.has[p.item];
                 if p.equipped {
                     p.weapon = p.item;
                     p.cock = if p.weapon == RPG { COCK_TIME / 2 } else { 0 };
                     (p.aim, p.fire_time) = (0, RELOAD);
+                    if p.weapon == RPG && p.mags[RPG] == 0 {
+                        p.fire_time = NO_ROCKET;
+                    }
                 }
-            } else if hit & (LEFT | RIGHT) != 0 {
-                let step = if hit & RIGHT != 0 { 1 } else { ITEM_NAMES.len() - 1 };
-                p.item = (p.item + step) % ITEM_NAMES.len();
+                p.reload = 0;
+            } else if hit & (DROP | SQUARE) != 0 && p.has[p.item] {
+                p.inventory = false;
+                let item = p.item;
+                self.players[index] = p;
+                self.drop_weapon(index, item);
+                return;
+            } else if hit & (LEFT | RIGHT) != 0 && p.items().len() > 1 {
+                p.item = p.item_at(if hit & RIGHT != 0 { 1 } else { -1 }).unwrap_or(p.item);
                 let way = if hit & RIGHT != 0 { 256 } else { -256 };
                 p.glide = (p.glide + way).clamp(-MOST_GLIDE, MOST_GLIDE);
             }
@@ -1756,7 +1915,19 @@ impl Game {
         p.legs += (turned - p.legs).clamp(-130 * dt, 130 * dt);
 
         // Raise or lower the pistol, and fire it
-        if cocking {
+        if hit & DROP != 0 && p.equipped && !cocking {
+            let weapon = p.weapon;
+            self.players[index] = p;
+            self.drop_weapon(index, weapon);
+            p = self.players[index].clone();
+        }
+        let asked = hit & REFILL != 0 || aiming && hit & SQUARE != 0;
+        if p.load(asked, !cocking && !dead, dt) {
+            self.sounds.push((Sound::Reload, [p.px, p.py - 300, p.pz]));
+        }
+        if p.reload > 0 && p.reload < ARM_DOWN {
+            p.aim = (p.aim - 24 * dt).max(0);
+        } else if cocking || p.reload > 0 {
             p.aim = 256; // cocking ends with the arm straight out
         } else if aiming && !p.falling || armed {
             p.aim = (p.aim + 24 * dt).min(256);
@@ -1764,18 +1935,13 @@ impl Game {
             p.aim = (p.aim - 16 * dt).max(0);
         }
 
-        if p.fire_time < RELOAD {
-            let reloads = p.equipped && p.weapon == RPG && !dead;
-            if reloads && (p.fire_time..p.fire_time + dt).contains(&RELOADS) {
-                self.sounds.push((Sound::Reload, [p.px, p.py - 300, p.pz]));
-            }
-            p.fire_time = (p.fire_time + dt).min(RELOAD);
-        }
         let trigger = hit & (FIRE | R1) != 0;
         let delay = if p.weapon == RPG { RELOAD } else { FIRE_DELAY };
-        let fired = (aiming || armed) && p.aim == 256 && trigger && p.fire_time >= delay;
+        let ready = p.fire_time >= delay && p.reload == 0 && p.mags[p.weapon] > 0;
+        let fired = (aiming || armed) && p.aim == 256 && trigger && ready;
         if fired {
             p.fire_time = 0;
+            p.mags[p.weapon] -= 1;
             self.players[index] = p.clone();
             if p.weapon == RPG {
                 self.launch(index);
@@ -2004,7 +2170,7 @@ impl Game {
         (p.jump, p.falling, p.fall_speed) = (None, false, 0);
         (p.vx, p.vz, p.legs) = (0, 0, 0);
         (p.inventory, p.sprint, p.aim, p.cock) = (false, false, 0, COCK_TIME);
-        p.ease = 3;
+        (p.ease, p.reload) = (3, 0);
         p.safe_time = 45;
     }
 
@@ -2234,7 +2400,7 @@ impl Game {
                 jump,
                 equipped: p.equipped && entry.is_none() && !riding,
                 weapon: p.weapon,
-                cock: p.cock,
+                cock: if p.reload >= ARM_DOWN { p.reload - ARM_DOWN } else { p.cock },
                 aim: p.aim,
                 pitch: p.pitch,
                 fire_time: p.fire_time,
@@ -2270,6 +2436,7 @@ impl Game {
         self.blasts.clear();
         self.tracers.clear();
         self.rockets.clear();
+        self.drops.clear();
         self.viruses.clear();
         self.nukes.clear();
         let pc = &self.data.pc;
@@ -3607,6 +3774,10 @@ mod tests {
     fn the_ring_of_items_turns_smoothly() {
         let mut g = playing();
         press(&mut g, 0, ITEMS);
+        // (with nothing but the pistol there is nothing to turn)
+        press(&mut g, 0, RIGHT);
+        assert!(g.players[0].item == PISTOL && g.players[0].glide == 0);
+        g.players[0].give(RPG).unwrap();
         for (button, way) in [(RIGHT, 1), (LEFT, -1)] {
             let item = g.players[0].item;
             g.tick([button, 0]);
@@ -3620,6 +3791,76 @@ mod tests {
             }
             assert_eq!(last, 0);
         }
+    }
+
+    /// Shoot for as long as anything comes out, and count that
+    fn empty(g: &mut Game) -> i32 {
+        let mut shots = 0;
+        for _ in 0..9 {
+            g.tick([R2 | FIRE, 0]);
+            shots += g.heard(Sound::Shot) as i32;
+            hold(g, 10, [R2, 0]);
+        }
+        shots
+    }
+
+    #[test]
+    fn the_pistol_has_to_be_loaded() {
+        let mut g = playing();
+        g.players[0].equipped = true;
+        hold(&mut g, 20, [R2, 0]);
+        assert_eq!(g.players[0].ammo(PISTOL), "12/24");
+        // some, and then the rest when asked to
+        assert_eq!(empty(&mut g), 9);
+        assert_eq!(g.players[0].ammo(PISTOL), "3/24");
+        for button in [REFILL, R2 | SQUARE] {
+            let before = g.players[0].spare[PISTOL];
+            g.players[0].mags[PISTOL] = 3;
+            g.tick([button, 0]);
+            let mut heard = false;
+            for _ in 0..REFILLED / DT + 1 {
+                g.tick([R2 | if before == 24 { FIRE } else { 0 }, 0]);
+                heard |= g.heard(Sound::Reload);
+                assert!(!g.heard(Sound::Shot));
+                g.tick([R2, 0]);
+                heard |= g.heard(Sound::Reload);
+                if g.players[0].reload == 0 {
+                    break;
+                }
+            }
+            assert!(heard && g.players[0].mags[PISTOL] == 12 && g.players[0].spare[PISTOL] == before - 9);
+            hold(&mut g, 20, [R2, 0]);
+        }
+        // full ones are left alone
+        press(&mut g, 0, REFILL);
+        assert_eq!(g.players[0].reload, 0);
+        // by itself once it is empty, until there is nothing left
+        assert!((0..60).map(|_| empty(&mut g)).sum::<i32>() > 12);
+        assert_eq!(g.players[0].ammo(PISTOL), "0/0");
+        hold(&mut g, 60, [R2, 0]);
+        assert!(g.players[0].reload == 0 && empty(&mut g) == 0);
+        g.players[0].give(PISTOL).unwrap();
+        hold(&mut g, 60, [R2, 0]);
+        assert!(g.players[0].ammo(PISTOL) == "12/24" && empty(&mut g) == 9);
+    }
+
+    #[test]
+    fn there_is_only_so_much_to_carry() {
+        let mut g = playing();
+        let p = &mut g.players[0];
+        assert!(p.items() == [PISTOL]);
+        p.give(RPG).unwrap();
+        assert!(p.has[RPG] && p.ammo(RPG) == "1/2");
+        for weapon in [PISTOL, RPG] {
+            while p.give(weapon).is_ok() {}
+        }
+        assert!(p.ammo(PISTOL) == "12/100" && p.ammo(RPG) == "1/100");
+        assert!(p.makes_sense(5, 12));
+        // who dies starts again with the pistol alone
+        g.hurt(0, MAX_HEARTS, (0, 0));
+        hold(&mut g, 200, [0, 0]);
+        let p = &g.players[0];
+        assert!(p.hearts == MAX_HEARTS && !p.has[RPG] && p.ammo(PISTOL) == "12/24");
     }
 
     #[test]

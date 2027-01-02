@@ -50,6 +50,8 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | Select in menus     | Cross / A    | Space or Enter         |
 | Fire while aiming   | R1 / RB      | Left click or Enter    |
 | Dive while aiming   | Cross / A    | Space                  |
+| Reload the pistol   | Square / X while aiming | R           |
+| Drop the weapon     | Square / X in the inventory | G       |
 | Open the gate       | Cross / A    | E                      |
 | Inventory           | Triangle / Y | Tab                    |
 | Get in or out of a car | Triangle / Y | F                   |
@@ -100,11 +102,21 @@ while of driving.
 In first person the pistol is always up, and fires without aiming first. In a car
 it is the view from the bonnet.
 
-The inventory has a handgun and an RPG: left and right go from one to the other, and the
-select button takes it in hand or puts it away. A rocket flies to what is under the
+The inventory has a USP pistol at first. `spawn rpg` adds an RPG: left and right go from one to
+the other, and the select button takes it in hand or puts it away. A rocket flies to what is under the
 crosshair, unless a wall, a vehicle or the wire mesh fence is in its way, and its explosion kills within 3 metres, whoever fired it too, and hurts and
 throws people over within 7. It blows up a vehicle that it hits, and those near it lose
 health. The next one goes in by itself, in two seconds.
+
+The USP has 12 rounds in its magazine and 24 more, the RPG one rocket in it and two more. The
+lower right corner shows both, in red when the magazine is almost empty. An empty pistol is reloaded
+by itself, and R does it earlier. `spawn usp` and `spawn rpg`, or the same in the menu under F1,
+give 36 rounds or 3 rockets more; one can carry 100 besides what is in the weapon.
+
+G throws the weapon in one's hands on the floor, with all of its ammo, and the inventory can do
+that with the chosen one. Whoever walks over it picks it up, or only its ammo if they have such a
+weapon already. Whoever dropped it has to step away from it first. After dying one has just the USP
+again, with its first 36 rounds.
 
 Jumping while aiming is a dive, as in Max Payne: forwards, backwards or to either side, head first,
 with the weapon on the crosshair all the way. One can shoot in the air and on the floor, turn
@@ -152,6 +164,8 @@ right move the cursor. The mouse wheel scrolls through what is there.
 | `spawn car 3`    | The same with a BMW: also `spawn car bmw`, `spawn bmw`      |
 | `spawn car 4`    | The same with the gun truck: also `spawn truck`             |
 | `spawn motor 1`  | The same with the motocross bike: also `spawn cross`, `spawn motor cross` |
+| `spawn weapon 1` | A USP, or more ammo for it: also `spawn usp`, `spawn weapon usp` |
+| `spawn weapon 2` | An RPG, or more rockets for it: also `spawn rpg`, `spawn weapon rpg` |
 | `spawn pc`       | Puts a PC on a table in front of you, which works like the one in the ruin |
 | `spawn skibidi-virus` | Puts a skibidi virus in the air in front of you. Also `spawn skibidi` |
 | `spawn enemy`    | Puts an armed enemy in front of you                          |
@@ -175,7 +189,8 @@ F1, or L1 and Select together on a gamepad, opens a menu like the one in Garry's
 `sv_cheats`, `host_cheats` or `party` is 1. The world goes on behind it, and in split screen each
 player has their own. Its pages, which Q and E or L1 and R1 go through, are:
 
-- SPAWN: everything that `spawn` can make, with a picture of each
+- SPAWN: everything that `spawn` can make, with a picture of each. Up and down, or the mouse, go
+  through its kinds: CARS, MOTORCYCLES, WEAPONS and OTHERS
 - RESPRAY: the 64 colours for the vehicle one is in; the first place is its own colour
 - VEHICLE: `flip` and `wheelie`
 - MAPS: the host goes to the chosen map, and anybody else starts a vote for it
@@ -217,7 +232,7 @@ can reach the port can take the place of the other computer.
 ## The skibidi virus
 
 `spawn skibidi-virus` leaves one hanging in the air, at the height of one's belly. It grows
-by a third of a metre every second. As soon as a player or a vehicle touches it, it goes off
+by a third of a metre every second, and goes through all colours of the rainbow. As soon as a player or a vehicle touches it, it goes off
 like a nuclear bomb: that kills everybody and destroys every vehicle within about 22 metres,
 and hurts up to 55. The larger it has become, the further that reaches. There can be eight at a
 time, and an explosion takes those close by with it.
@@ -345,6 +360,7 @@ in a network game everybody has their own pages and sound.
 - `src/vote.rs`: voting for another map
 - `src/radar.rs`: the radar, and the picture of a map from above
 - `src/rocket.rs`: the RPG's rockets
+- `src/drop.rs`: weapons that lie on the floor
 - `src/desk.rs`: where the PCs are
 - `src/virus.rs`, `src/virusview.rs`: the skibidi virus and its explosion
 - `src/paint.rs`: the colours of `respray`

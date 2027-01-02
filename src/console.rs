@@ -14,7 +14,7 @@ use bevy_psx::prelude::PsxRenderSettings;
 
 use crate::car::{CAR_NAMES, FOUR_WHEELED};
 use crate::controls::{types_nothing, Do};
-use crate::game::{in_name, Game, Player, State, MAX_NAME, PLAYERS};
+use crate::game::{in_name, Game, Player, State, MAX_NAME, PISTOL, PLAYERS, RPG};
 use crate::hud::{can_draw, console_rows};
 use crate::paint::{colour, COLOURS};
 use crate::Running;
@@ -338,7 +338,7 @@ const HELP: [(&str, &str); 13] = [
     ("noclip [player]", "cheat: fly through walls. A player is a nickname, or p1 to p4"),
     (
         "spawn <what>",
-        "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy, pc or skibidi-virus",
+        "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, weapon 1-2, usp, rpg, enemy, pc or skibidi-virus",
     ),
     ("map <name>", "host: change the map: deathmatch (or dm), city or city2"),
     ("callvote <map>", "ask everybody for another map, if there are cheats or a party"),
@@ -371,6 +371,18 @@ fn vehicle(words: &[&str]) -> Option<usize> {
         other => other,
     };
     CAR_NAMES.iter().position(|name| *name == kind)
+}
+
+/// Which weapon is asked for: "usp", "weapon usp" or "weapon 1"
+fn weapon(words: &[&str]) -> Option<usize> {
+    let name = words.join(" ").to_ascii_lowercase();
+    match name.strip_prefix("weapon ").unwrap_or(&name) {
+        "usp" | "pistol" | "handgun" => Some(PISTOL),
+        "rpg" => Some(RPG),
+        "1" if name != "1" => Some(PISTOL),
+        "2" if name != "2" => Some(RPG),
+        _ => None,
+    }
 }
 
 /// The player called "name", by number or nickname
@@ -555,10 +567,10 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             let virus = ["skibidi-virus", "skibidi virus", "skibidivirus", "skibidi", "virus"]
                 .contains(&args.join(" ").to_lowercase().as_str());
             let usage =
-                "spawn car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy, pc or skibidi-virus";
+                "spawn car 1-4, renault, lambo, bmw, truck, motor 1, cross, weapon 1-2, usp, rpg, enemy, pc or skibidi-virus";
             let kind = match args {
                 [] => return Err(format!("Usage: {usage}")),
-                _ if enemy || computer || virus => 0,
+                _ if enemy || computer || virus || weapon(args).is_some() => 0,
                 _ => vehicle(args)
                     .ok_or_else(|| format!("Nothing called {} to spawn. Usage: {usage}", args.join(" ")))?,
             };
@@ -568,6 +580,9 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             }
             if game.players[who].hearts <= 0 {
                 return Err("The dead can't spawn anything".into());
+            }
+            if let Some(weapon) = weapon(args) {
+                return game.players[who].give(weapon);
             }
             if enemy {
                 game.spawn_enemy(who)?;
@@ -721,6 +736,25 @@ mod tests {
             g.cars.clear();
             run(&mut g, 0, line).unwrap();
             assert_eq!(g.cars[0].kind, kind);
+        }
+    }
+
+    #[test]
+    fn spawn_gives_weapons_and_ammo() {
+        let mut g = playing();
+        assert!(run(&mut g, 0, "spawn rpg").is_err() && !g.players[0].has[RPG]);
+        run(&mut g, 0, "party 1").unwrap();
+        for (i, line) in ["spawn rpg", "spawn weapon RPG", "spawn weapon 2"].iter().enumerate() {
+            run(&mut g, 0, line).unwrap();
+            assert!(g.players[0].has[RPG] && g.players[0].ammo(RPG) == format!("1/{}", 2 + 3 * i));
+        }
+        for (i, line) in ["spawn usp", "spawn weapon usp", "spawn weapon 1"].iter().enumerate() {
+            let text = run(&mut g, 0, line).unwrap();
+            assert!(text.contains(["12/60", "12/96", "12/100"][i]), "{text}");
+        }
+        assert!(run(&mut g, 0, "spawn usp").is_err());
+        for line in ["spawn weapon", "spawn weapon 3", "spawn 1", "spawn 2"] {
+            assert!(run(&mut g, 0, line).unwrap_err().contains("Nothing"), "{line}");
         }
     }
 

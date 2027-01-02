@@ -961,7 +961,7 @@ mod tests {
 
     #[test]
     fn every_real_state_is_accepted() {
-        use crate::game::{DOOR, FIRE, ITEMS, NOCLIP, R1, R2, RUN, VIEW};
+        use crate::game::{DOOR, DROP, FIRE, ITEMS, NOCLIP, R1, R2, REFILL, RUN, SQUARE, VIEW};
         let mut random = 99u32;
         let mut next = |below: usize| {
             random = random.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -991,6 +991,9 @@ mod tests {
             R1,
             UP | JUMP,
             VIEW,
+            REFILL,
+            R2 | SQUARE,
+            DROP,
         ];
         let mut held = [0; 2];
         for tick in 0..9000 {
@@ -1000,6 +1003,7 @@ mod tests {
             if tick % 300 == 0 {
                 let _ = a.spawn_car(tick / 300 % 2, tick / 300 % 3);
                 let _ = a.spawn_enemy(tick / 300 % 2);
+                let _ = a.players[tick / 300 % 2].give(tick / 600 % 2);
             }
             if tick % 400 == 0 {
                 (0..2).for_each(|i| a.players[i].equipped = true);

@@ -26,6 +26,8 @@ pub enum Do {
     Run,
     Fire,
     Aim,
+    Reload,
+    Drop,
     Down,
     Items,
     Door,
@@ -44,7 +46,7 @@ pub enum Do {
 
 /// How many keys each can have
 pub const SLOTS: usize = 3;
-pub const COUNT: usize = 22;
+pub const COUNT: usize = 24;
 
 /// Its name in the menu, the button it is for the game (0 if it is not the game's),
 /// and its keys at first
@@ -58,6 +60,8 @@ const ACTIONS: [(Do, &str, u32, [Option<Input>; SLOTS]); COUNT] = [
     (Do::Run, "RUN/NITRO", RUN, [Some(Key(ShiftLeft)), Some(Key(ShiftRight)), None]),
     (Do::Fire, "FIRE", FIRE, [Some(Mouse(MouseButton::Left)), Some(Key(Enter)), None]),
     (Do::Aim, "AIM/WHEELIE", AIM, [Some(Mouse(MouseButton::Right)), None, None]),
+    (Do::Reload, "RELOAD", REFILL, [Some(Key(KeyR)), None, None]),
+    (Do::Drop, "DROP WEAPON", DROP, [Some(Key(KeyG)), None, None]),
     (Do::Down, "FLY DOWN/AIM", DUCK, [Some(Key(ControlLeft)), Some(Key(ControlRight)), None]),
     (Do::Items, "ITEMS", ITEMS, [Some(Key(Tab)), None, None]),
     (Do::Door, "CAR DOOR", DOOR, [Some(Key(KeyF)), None, None]),

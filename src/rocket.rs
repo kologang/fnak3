@@ -206,7 +206,8 @@ mod tests {
         let mut g = Game::new(GameData::shared());
         g.tick([CROSS, 0]);
         hold(&mut g, 2, 0);
-        for button in [ITEMS, RIGHT, CROSS] {
+        g.players[0].give(RPG).unwrap();
+        for button in [ITEMS, CROSS] {
             hold(&mut g, 1, button);
             hold(&mut g, 2, 0);
         }
@@ -247,6 +248,19 @@ mod tests {
             let hearts = g.players[0].hearts;
             hold(&mut g, 1, R2 | FIRE);
             assert!(g.rockets.len() == 1 && hearts > 0, "{hearts}");
+            // and a third one, but then there is none in it
+            hold(&mut g, RELOAD as usize, R2);
+            assert!(g.players[0].ammo(RPG) == "1/0" && g.poses[0].loaded);
+            g.players[0].hearts = MAX_HEARTS;
+            hold(&mut g, 1, R2 | FIRE);
+            hold(&mut g, RELOAD as usize, R2);
+            g.players[0].hearts = MAX_HEARTS;
+            hold(&mut g, 1, R2 | FIRE);
+            assert!(g.rockets.is_empty() && g.players[0].ammo(RPG) == "0/0" && !g.poses[0].loaded);
+            // until they get more
+            g.players[0].give(RPG).unwrap();
+            hold(&mut g, RELOAD as usize / 2, R2);
+            assert!(g.players[0].ammo(RPG) == "1/2" && g.poses[0].loaded);
         }
     }
 
