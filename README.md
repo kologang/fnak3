@@ -58,6 +58,8 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | Look straight ahead again | L1 / LB | Q                     |
 | Names of the keys   | Select       | L                      |
 | Coordinates and FPS | -            | H                      |
+| Spawn menu, if allowed | L1 + Select | F1                   |
+| Yes or no to a vote | Select, L1 + Select | F1, F2          |
 | Pause menu          | Start        | Esc or Backspace       |
 | Back, close items   | Circle / B   | Esc or Backspace       |
 | Join or leave (second player) | Start | -                      |
@@ -134,28 +136,31 @@ right move the cursor. The mouse wheel scrolls through what is there.
 |------------------|-------------------------------------------------------------|
 | `sv_cheats 1`    | Lets everybody cheat (`0`: no longer)                       |
 | `host_cheats 1`  | Lets only the host, player 1, cheat (`0`: no longer)        |
-| `noclip`         | Fly through everything, or stop. Needs one of the above     |
+| `party 1`        | Lets everybody use all commands but `noclip`, `map` and these three (`0`: no longer). Only the host can change it |
+| `noclip`         | Fly through everything, or stop. Needs one of the cheats: `party` is not enough |
 | `noclip p2`      | The same for player 2 (of `p1` to `p4`), or a nickname. Only the host can do it for others |
 | `help`           | Lists all commands and how they are used. `help spawn`: just that one |
 | `respray purple` | Paints the vehicle you are in. Anybody may, without cheats. Any of 64 colours, `#ff8000` or `default`; `respray` alone lists them |
-| `map city`       | Goes to another map: `city`, `city2`, or `deathmatch` (or `dm`), the first one. Needs no cheats |
+| `map city`       | Goes to another map: `city`, `city2`, or `deathmatch` (or `dm`), the first one. Only the host can, without cheats |
+| `callvote city`  | Asks everybody for another map. Needs cheats or a party, like the menu |
+| `vote yes`       | Or `vote no`: what you say to that                          |
 | `clear`          | Empties the console                                         |
-| `wheelie 1`      | Keeps your motorbike on its rear wheel by itself. `0`, as it is at first: you balance it. Needs cheats too |
-| `flip`           | Turns the car you are in upside down. Needs cheats too      |
-| `spawn car 1`    | Puts a car in front of you. Or `spawn car renault`, or `spawn renault` |
+| `wheelie 1`      | Keeps your motorbike on its rear wheel by itself. `0`, as it is at first: you balance it. Needs cheats or a party |
+| `flip`           | Turns the car you are in upside down. Needs cheats or a party |
+| `spawn car 1`    | Puts a car in front of you. Or `spawn car renault`, or `spawn renault`. Every `spawn` needs cheats or a party |
 | `spawn car 2`    | The same with a Lambo: also `spawn car lambo`, `spawn lambo` |
 | `spawn car 3`    | The same with a BMW: also `spawn car bmw`, `spawn bmw`      |
 | `spawn car 4`    | The same with the gun truck: also `spawn truck`             |
 | `spawn motor 1`  | The same with the motocross bike: also `spawn cross`, `spawn motor cross` |
 | `spawn pc`       | Puts a PC on a table in front of you, which works like the one in the ruin |
 | `spawn skibidi-virus` | Puts a skibidi virus in the air in front of you. Also `spawn skibidi` |
-| `spawn enemy`    | Puts an armed enemy in front of you. Needs cheats too        |
+| `spawn enemy`    | Puts an armed enemy in front of you                          |
 
 Changing the map starts everybody again at its beginning, without the cars, enemies and PCs
 that were there. The large city takes some seconds to read; the game goes on meanwhile.
 The sliding gate, the fences, the PC in the ruin and its marker are only on `deathmatch`.
 
-Without a number, the first two say what they are set to. On a gamepad,
+Without a number, the first three say what they are set to. On a gamepad,
 Select is `noclip` for oneself, for whoever may use it: everybody under
 `sv_cheats 1`, and only player 1 under `host_cheats 1`. So is V on the keyboard. Once cheats are
 off, Select shows the names of the keys again; L on the keyboard always does.
@@ -163,6 +168,24 @@ off, Select shows the names of the keys again; L on the keyboard always does.
 Flying: Cross / Space goes up, Circle / Ctrl down, and Square / Shift is faster.
 Stopping inside a wall puts one back at the last place with room to stand. Turning
 both cheats off stops everybody's noclip, and the wheelies that need no balancing.
+
+## Spawn menu
+
+F1, or L1 and Select together on a gamepad, opens a menu like the one in Garry's Mod, as long as
+`sv_cheats`, `host_cheats` or `party` is 1. The world goes on behind it, and in split screen each
+player has their own. Its pages, which Q and E or L1 and R1 go through, are:
+
+- SPAWN: everything that `spawn` can make, with a picture of each
+- RESPRAY: the 64 colours for the vehicle one is in; the first place is its own colour
+- VEHICLE: `flip` and `wheelie`
+- MAPS: the host goes to the chosen map, and anybody else starts a vote for it
+
+It can do no more than the same commands in the console: under `host_cheats 1` alone, others can
+respray and vote, but not spawn.
+
+A vote works as in Counter-Strike. Everybody has 15 seconds to say yes with F1 or no with F2, or
+on a gamepad with Select, or L1 and Select. Whoever started it is for it. It takes more than half
+of all players, so with two players both have to agree. The host can change the map at any time.
 
 ## Multiplayer
 
@@ -186,8 +209,8 @@ screen is split. They are player 2 at the host's computer and player 4 at the ot
 on that gamepad leaves again.
 
 Who joins has a console too: under
-`sv_cheats 1` they can cheat for themselves and change the map, which otherwise only the
-host does. Both go to the new map. The server closes when the host goes
+`sv_cheats 1` they can cheat for themselves, and under `party 1` do everything but fly. Only the host changes
+the map, but others can start a vote for that. Everybody goes to the new map. The server closes when the host goes
 back to the main menu. There is no password, and nothing is encrypted: anybody who
 can reach the port can take the place of the other computer.
 
@@ -318,6 +341,8 @@ in a network game everybody has their own pages and sound.
 - `src/carview.rs`: draws them and their fire, and plays their engines
 - `src/guns.rs`: the gun truck's guns, and what bullets do to cars
 - `src/maps.rs`: changing the map
+- `src/spawnmenu.rs`: the menu under F1
+- `src/vote.rs`: voting for another map
 - `src/radar.rs`: the radar, and the picture of a map from above
 - `src/rocket.rs`: the RPG's rockets
 - `src/desk.rs`: where the PCs are

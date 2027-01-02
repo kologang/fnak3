@@ -104,11 +104,13 @@ mod tests {
         assert!(run(&mut g, 0, "map moon").is_err() && run(&mut g, 0, "map").unwrap().contains("city2"));
         run(&mut g, 0, "map city 2").unwrap();
         assert_eq!(g.wanted, Some(2));
-        // a guest only when everybody may cheat
+        // nobody else, whatever they may
         g.wanted = None;
-        assert!(run(&mut g, 1, "map city").is_err() && g.wanted.is_none());
-        g.sv_cheats = true;
-        run(&mut g, 1, "map city").unwrap();
+        (g.sv_cheats, g.party) = (true, true);
+        for who in 1..crate::game::PLAYERS {
+            assert!(run(&mut g, who, "map city").is_err() && g.wanted.is_none());
+        }
+        run(&mut g, 0, "map city").unwrap();
         assert_eq!(g.wanted, Some(1));
         g.map_is_missing();
         assert!(g.wanted.is_none() && g.place == 0);

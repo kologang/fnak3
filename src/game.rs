@@ -18,7 +18,9 @@ use crate::hud::CREDITS_WAY;
 use crate::math::{icos, isin, isqrt, ramp};
 use crate::pose::{self, Diving, Lying, Pose, PoseInput, COCK_TIME};
 use crate::rocket::Rocket;
+use crate::spawnmenu::SpawnMenu;
 use crate::virus::{Nuke, Virus};
+use crate::vote::Vote;
 use crate::wire::{wire, wire_enum, Wire};
 
 pub const UP: u32 = 1 << 0;
@@ -49,6 +51,8 @@ pub const BACKWARD: u32 = 1 << 26; // the left stick or D-pad back, or the stick
 pub const LEGEND: u32 = 1 << 24; // L, or Select: whether the screen names the buttons
 pub const INFO: u32 = 1 << 16; // H: coordinates and frames a second
 
+pub const SPAWN: u32 = 1 << 27; // F1: the menu of what can be spawned, and yes to a vote
+pub const NO: u32 = 1 << 28; // F2: no to a vote
 /// How many can play, and the first of them who is at the other computer
 pub const PLAYERS: usize = 4;
 pub const GUEST: usize = 2;
@@ -359,8 +363,8 @@ pub fn clean_name(name: &str) -> String {
 pub struct Player {
     /// what others see over their head. Empty for player 2 on the same screen
     pub name: String,
-    held: u32,
-    hit: u32,
+    pub held: u32,
+    pub hit: u32,
     pub active: bool,
     pub choosing: bool,
     /// has chosen the character, and now chooses a shirt
@@ -757,6 +761,14 @@ pub struct Game {
     pub sv_cheats: bool,
     /// "host_cheats 1": only the host (player 1) can
     pub host_cheats: bool,
+    /// "party 1": everybody can use the cheats but noclip
+    pub party: bool,
+    /// for another map
+    pub vote: Option<Vote>,
+    /// the menus under F1 of the two at this computer, and what was chosen there that the
+    /// host has still to be told
+    pub spawn_menus: [SpawnMenu; 2],
+    pub orders: Vec<(usize, String)>,
     pub cars: Vec<Car>,
     /// what has become of each panel of `Map::fences`
     pub fences: Vec<Fence>,
@@ -783,7 +795,7 @@ pub struct Game {
     previous: [u32; PLAYERS],
     /// what was held when "pause" last looked, and what the world must not see of it
     menu_held: [u32; 2],
-    blocked: u32,
+    blocked: [u32; 2],
 }
 
 impl Game {
@@ -821,6 +833,10 @@ impl Game {
             turned: Default::default(),
             sv_cheats: false,
             host_cheats: false,
+            party: false,
+            vote: None,
+            spawn_menus: Default::default(),
+            orders: Vec::new(),
             cars: Vec::new(),
             fences: vec![Fence::default(); count],
             blasts: Vec::new(),
@@ -838,7 +854,7 @@ impl Game {
             notice: String::new(),
             previous: [0; PLAYERS],
             menu_held: [0; 2],
-            blocked: 0,
+            blocked: [0; 2],
         }
     }
 
@@ -875,7 +891,8 @@ impl Game {
         self.place.put(&mut out);
         self.players.put(&mut out);
         (self.gate, self.gate_time, self.gate_slide).put(&mut out);
-        (self.sv_cheats, self.host_cheats).put(&mut out);
+        (self.sv_cheats, self.host_cheats, self.party).put(&mut out);
+        self.vote.put(&mut out);
         self.cars.put(&mut out);
         (self.blasts.clone(), self.next_car, self.previous).put(&mut out);
         self.tracers.put(&mut out);
@@ -901,8 +918,9 @@ impl Game {
             }
             _ => return false,
         }
-        type State = ([Player; PLAYERS], (Gate, i32, i32), (bool, bool));
+        type State = ([Player; PLAYERS], (Gate, i32, i32), (bool, bool, bool));
         let Some((players, gate, rules)) = State::get(&mut from) else { return false };
+        let Some(vote) = Option::<Vote>::get(&mut from) else { return false };
         let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
         let Some(tracers) = Vec::<(Vec3, Vec3, f32)>::get(&mut from) else { return false };
@@ -932,6 +950,7 @@ impl Game {
                 && nukes.iter().all(Nuke::makes_sense)
                 && enemies.len() <= MAX_ENEMIES
                 && enemies.iter().all(Enemy::makes_sense)
+                && vote.is_none_or(|v| v.makes_sense())
                 && (0..=GATE_MOVE.max(RATE * GATE_WAIT) * 100).contains(&gate.1)
                 && (0..=self.map.gate_slide).contains(&gate.2);
 
@@ -946,7 +965,8 @@ impl Game {
         }
         self.players = players;
         (self.gate, self.gate_time, self.gate_slide) = gate;
-        (self.sv_cheats, self.host_cheats) = rules;
+        (self.sv_cheats, self.host_cheats, self.party) = rules;
+        self.vote = vote;
         self.cars = cars;
         (self.blasts, self.next_car, self.previous) = (blasts, next_car, previous);
         (self.tracers, self.rockets, self.desks) = (tracers, rockets, desks);
@@ -1000,18 +1020,26 @@ impl Game {
 
     /// The server is over, or was not there
     pub fn leave_online(&mut self, state: State) {
+        // (the rules of somebody else's game stay there)
+        let keep = state == State::Menu && !self.is_guest();
         self.online = None;
         self.over = None;
         self.state = state;
         self.menu_item = 0;
         self.part_all();
-        self.sv_cheats &= state == State::Menu;
-        self.host_cheats &= state == State::Menu;
+        self.sv_cheats &= keep;
+        self.host_cheats &= keep;
+        self.party &= keep;
+        self.vote = None;
+        self.spawn_menus = Default::default();
+        self.orders.clear();
     }
 
     /// A new game
     fn begin(&mut self) {
         self.state = State::Play;
+        self.vote = None;
+        self.spawn_menus = Default::default();
         self.notice.clear();
         let one = &mut self.players[0];
         (one.model, one.shirt) = self.skin;
@@ -1029,6 +1057,7 @@ impl Game {
     /// Go to another map, with everybody who plays. From a menu that starts a game
     pub fn enter_map(&mut self, place: usize, map: Arc<Map>) {
         (self.map, self.place, self.wanted) = (map, place, None);
+        self.vote = None;
         if self.state != State::Play {
             return self.begin();
         }
@@ -1245,14 +1274,27 @@ impl Game {
         }
     }
 
+    /// Whether player "who" may use the other cheats, for themselves
+    pub fn may_use(&self, who: usize) -> bool {
+        self.party || self.may_cheat(who, who)
+    }
+
     /// Switch the cheats on or off. Once nobody can cheat, nobody flies either
     pub fn set_cheats(&mut self, sv: bool, host: bool) {
         (self.sv_cheats, self.host_cheats) = (sv, host);
         if !sv && !host {
             for i in 0..PLAYERS {
                 self.set_noclip(i, false);
-                self.players[i].steady = false;
             }
+        }
+        self.set_party(self.party);
+    }
+
+    /// Let everybody use the cheats but noclip, or only those who may anyway
+    pub fn set_party(&mut self, on: bool) {
+        self.party = on;
+        if !on && !self.sv_cheats && !self.host_cheats {
+            self.players.iter_mut().for_each(|p| p.steady = false);
         }
     }
 
@@ -2244,7 +2286,7 @@ impl Game {
     pub fn tick<const N: usize>(&mut self, buttons: [u32; N]) {
         let mut held = [0; PLAYERS];
         held[..N].copy_from_slice(&buttons);
-        held[0] = self.pause([held[0], held[1]]);
+        [held[0], held[1]] = self.pause([held[0], held[1]]);
         if self.is_frozen() {
             self.sounds.clear();
             self.turned = Default::default();
@@ -2284,7 +2326,9 @@ impl Game {
 
     fn advance(&mut self, dt: i32) {
         if self.state == State::Play {
+            self.take_votes();
             self.tick_play(dt);
+            self.update_vote(dt);
         } else {
             self.use_menu(self.players[0].hit, dt);
         }
@@ -2320,43 +2364,45 @@ impl Game {
         self.menu_item = item;
     }
 
-    /// The menu over the world, for whoever is at this computer: opens it, uses it,
-    /// and gives the buttons that are left for the world. The second player here only has
-    /// the names of the buttons shown or hidden
-    pub fn pause(&mut self, [held, second]: [u32; 2]) -> u32 {
-        let [hit, hit_second] = [held & !self.menu_held[0], second & !self.menu_held[1]];
-        self.menu_held = [held, second];
-        self.blocked &= held;
-        if self.state != State::Play {
-            return held & !self.blocked;
-        }
-        let open = self.over.is_some();
-        if open {
-            self.use_menu(Self::in_menus(hit), DT);
-        } else {
-            let me = self.viewer(0);
-            let p = &self.players[me];
-            // (Select is noclip instead for those who may use it)
-            let names = if self.may_cheat(me, me) { LEGEND } else { LEGEND | SELECT };
-            self.legend ^= hit & names != 0 && !p.using;
-            let (p, second) = (&self.players[me], self.viewer(1));
-            let two = &self.players[second];
-            self.legend ^=
-                hit_second & SELECT != 0 && two.is_playing() && !two.using && !self.may_cheat(second, second);
-            // (at the PC they only leave that)
-            if hit & (BACK | START) != 0 && !p.inventory && !p.choosing && !p.using {
-                self.go(State::Paused, 0);
+    /// The menus over the world, for those at this computer: opens them, uses them, and
+    /// gives the buttons that are left for the world. Only the first of the two has that of
+    /// the pause
+    pub fn pause(&mut self, held: [u32; 2]) -> [u32; 2] {
+        let hit: [u32; 2] = std::array::from_fn(|i| held[i] & !self.menu_held[i]);
+        self.menu_held = held;
+        (0..2).for_each(|i| self.blocked[i] &= held[i]);
+        if self.state == State::Play {
+            let open = self.over.is_some();
+            let taken = self.use_spawn_menus(held, hit);
+            if open {
+                self.use_menu(Self::in_menus(hit[0]), DT);
+            }
+            for view in 0..2 {
+                let me = self.viewer(view);
+                let p = &self.players[me];
+                if !p.is_playing() || p.using || taken[view] || open && view == 0 {
+                    continue;
+                }
+                // (Select is noclip instead for those who may use it, and votes)
+                let noclip = self.may_cheat(me, me) || self.may_vote(me);
+                let names = if noclip { LEGEND } else { LEGEND | SELECT };
+                self.legend ^= hit[view] & names != 0;
+                if view == 0 && hit[0] & (BACK | START) != 0 && !p.inventory {
+                    self.go(State::Paused, 0);
+                }
+            }
+            // (also what has just closed them)
+            for view in 0..2 {
+                if taken[view] || view == 0 && (open || self.over.is_some()) {
+                    self.blocked[view] = held[view];
+                }
             }
         }
-        // (also what has just closed it)
-        if open || self.over.is_some() {
-            self.blocked = held;
-        }
-        held & !self.blocked
+        std::array::from_fn(|i| held[i] & !self.blocked[i])
     }
 
     /// What buttons do in menus
-    fn in_menus(hit: u32) -> u32 {
+    pub fn in_menus(hit: u32) -> u32 {
         let swap = |hit: u32, from: u32, to: u32| if hit & from != 0 { hit & !from | to } else { hit };
         swap(swap(swap(hit, JUMP, CROSS), BACK, CIRCLE), FIRE, CROSS)
     }

@@ -26,8 +26,10 @@ mod rocket;
 mod scene;
 mod settings;
 mod sound;
+mod spawnmenu;
 mod virus;
 mod virusview;
+mod vote;
 mod wire;
 
 use std::sync::Arc;
@@ -111,7 +113,11 @@ fn point(
     let Ok((window, mut cursor)) = windows.single_mut() else { return };
     let game = &game.0;
     let me = &game.players[game.viewer(0)];
-    let in_world = game.shown() == State::Play && !me.inventory && !me.choosing && !me.using;
+    let in_world = game.shown() == State::Play
+        && !me.inventory
+        && !me.choosing
+        && !me.using
+        && !game.spawn_menus[0].open;
     pointer.caught = in_world && !console.open && pads.menu().is_none() && window.focused;
     let mode = if pointer.caught { CursorGrabMode::Locked } else { CursorGrabMode::None };
     // (the PC has an arrow of its own)
@@ -449,7 +455,8 @@ fn run_game(
     }
     let menu = {
         let me = &game.0.players[game.0.viewer(0)];
-        game.0.shown() != State::Play || me.inventory || me.choosing || pads.menu().is_some()
+        let open = me.inventory || me.choosing || game.0.spawn_menus[0].open;
+        open || game.0.shown() != State::Play || pads.menu().is_some()
     };
     if std::mem::replace(&mut clock.menu, menu) != menu {
         // (one that does something else from here on has to be pressed again)
@@ -501,8 +508,13 @@ fn run_game(
         if let (Touch::Key(_, slot), true) = (touch, pointer.moved) {
             game.0.slot = slot;
         }
-        if mouse.just_pressed(MouseButton::Left) {
+        let clicked = mouse.just_pressed(MouseButton::Left);
+        if (pointer.moved || clicked) && game.0.touch_spawn_menu(touch, clicked) {
+            clock.tapped[0] |= CROSS;
+        }
+        if clicked {
             match touch {
+                Touch::Tile(_) | Touch::Tab(_) => {}
                 Touch::Item(item) => {
                     game.0.menu_item = item;
                     clock.tapped[0] |= CROSS;

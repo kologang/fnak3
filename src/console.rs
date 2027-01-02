@@ -330,16 +330,19 @@ pub fn update(
 }
 
 /// Every command: how it is used, and what it does
-const HELP: [(&str, &str); 10] = [
+const HELP: [(&str, &str); 13] = [
     ("help", "this list. \"help spawn\" for one command"),
     ("sv_cheats 0/1", "host: cheats for everybody"),
     ("host_cheats 0/1", "host: cheats for the host only"),
+    ("party 0/1", "host: everybody can use all commands but noclip, map and these three"),
     ("noclip [player]", "cheat: fly through walls. A player is a nickname, or p1 to p4"),
     (
         "spawn <what>",
         "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy, pc or skibidi-virus",
     ),
-    ("map <name>", "change the map: deathmatch (or dm), city or city2"),
+    ("map <name>", "host: change the map: deathmatch (or dm), city or city2"),
+    ("callvote <map>", "ask everybody for another map, if there are cheats or a party"),
+    ("vote yes/no", "what you say to that. So do F1 and F2"),
     ("flip", "cheat: turn your car over"),
     ("wheelie 0/1", "cheat: 1 keeps your motorbike on its rear wheel, 0 lets you balance it"),
     ("respray <colour>", "paint your vehicle: a name, #ff8000 or default. \"respray\" lists them"),
@@ -377,6 +380,15 @@ fn find_player(game: &Game, name: &str) -> Option<usize> {
     number.or_else(|| game.players.iter().position(called))
 }
 
+/// Whether a player may use a cheat for themselves, and what is missing if not
+fn may_use(game: &Game, who: usize, name: &str) -> Result<(), String> {
+    if game.may_use(who) {
+        return Ok(());
+    }
+    let which = if who == HOST { "sv_cheats, host_cheats or party" } else { "sv_cheats or party" };
+    Err(format!("Can't use {name} unless {which} is 1"))
+}
+
 /// Carry out a command from player "who": what it answers, or what is wrong
 pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
     let line = line.replace('"', " "); // (sv_cheats "1" works too)
@@ -384,11 +396,14 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
     let Some((&name, args)) = words.split_first() else { return Ok(String::new()) };
     let name = name.to_ascii_lowercase();
     match name.as_str() {
-        "sv_cheats" | "host_cheats" => {
-            let sv = name == "sv_cheats";
+        "sv_cheats" | "host_cheats" | "party" => {
             let on = match args {
                 [] => {
-                    let now = if sv { game.sv_cheats } else { game.host_cheats };
+                    let now = match name.as_str() {
+                        "sv_cheats" => game.sv_cheats,
+                        "host_cheats" => game.host_cheats,
+                        _ => game.party,
+                    };
                     return Ok(format!("{name} = {}", now as i32));
                 }
                 ["0"] => false,
@@ -398,10 +413,10 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             if who != HOST {
                 return Err(format!("Only the host can change {name}"));
             }
-            if sv {
-                game.set_cheats(on, game.host_cheats);
-            } else {
-                game.set_cheats(game.sv_cheats, on);
+            match name.as_str() {
+                "sv_cheats" => game.set_cheats(on, game.host_cheats),
+                "host_cheats" => game.set_cheats(game.sv_cheats, on),
+                _ => game.set_party(on),
             }
             Ok(format!("{name} = {}", on as i32))
         }
@@ -474,10 +489,7 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
                 ["1"] => true,
                 _ => return Err("Usage: wheelie 0 or wheelie 1".into()),
             };
-            if !game.may_cheat(who, who) {
-                let which = if who == HOST { "sv_cheats or host_cheats" } else { "sv_cheats" };
-                return Err(format!("Can't use cheat command wheelie unless {which} is 1"));
-            }
+            may_use(game, who, "wheelie")?;
             game.players[who].steady = on;
             Ok(format!("wheelie = {}", on as i32))
         }
@@ -485,32 +497,51 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
             if !args.is_empty() {
                 return Err("Usage: flip".into());
             }
-            if !game.may_cheat(who, who) {
-                return Err("Can't use cheat command flip unless sv_cheats is 1".into());
-            }
+            may_use(game, who, "flip")?;
             if game.state != State::Play {
                 return Err("Can't use flip outside a game".into());
             }
             game.flip_car(who)?;
             Ok("Flipped your car".into())
         }
-        "map" => {
+        "vote" => {
+            let yes = match args.first().map(|word| word.to_lowercase()).as_deref() {
+                Some("yes" | "y" | "1") => true,
+                Some("no" | "n" | "0") => false,
+                _ => return Err("Usage: vote yes or vote no".into()),
+            };
+            game.cast_vote(who, yes)?;
+            Ok(format!("You voted {}", if yes { "yes" } else { "no" }))
+        }
+        "map" | "callvote" => {
+            let vote = name == "callvote";
             let names = "deathmatch (or dm), city or city2";
             if args.is_empty() {
                 let (now, _) = crate::maps::MAPS[game.place];
-                return Ok(format!("The map is {}. Usage: map {names}", now.to_lowercase()));
+                return Ok(format!("The map is {}. Usage: {name} {names}", now.to_lowercase()));
             }
-            let name = args.join(" ");
-            let which = crate::maps::find(&name)
-                .ok_or_else(|| format!("There is no map {name}. Usage: map {names}"))?;
-            if who != HOST && !game.sv_cheats {
-                return Err("Only the host can change the map unless sv_cheats is 1".into());
+            let wanted = args.join(" ");
+            let which = crate::maps::find(&wanted)
+                .ok_or_else(|| format!("There is no map {wanted}. Usage: {name} {names}"))?;
+            let map = crate::maps::MAPS[which].0.to_lowercase();
+            if vote {
+                if !game.has_spawn_menu() {
+                    return Err("Can't start a vote unless sv_cheats, host_cheats or party is 1".into());
+                }
+                if game.state != State::Play {
+                    return Err("Can't start a vote outside a game".into());
+                }
+                game.call_vote(who, which)?;
+                return Ok(format!("Started a vote for {map}"));
+            }
+            if who != HOST {
+                return Err("Only the host can change the map. Ask for it with callvote".into());
             }
             if matches!(game.state, State::Join | State::Waiting | State::Name) {
                 return Err("Can't change the map while joining a server".into());
             }
-            game.wanted = Some(which);
-            Ok(format!("Going to {}", crate::maps::MAPS[which].0.to_lowercase()))
+            (game.wanted, game.vote) = (Some(which), None);
+            Ok(format!("Going to {map}"))
         }
         "spawn" => {
             // "spawn car 2", "spawn car lambo", "spawn lambo" or "spawn motor 1", and
@@ -531,9 +562,7 @@ pub fn run(game: &mut Game, who: usize, line: &str) -> Result<String, String> {
                 _ => vehicle(args)
                     .ok_or_else(|| format!("Nothing called {} to spawn. Usage: {usage}", args.join(" ")))?,
             };
-            if !game.may_cheat(who, who) {
-                return Err("Can't use cheat command spawn unless sv_cheats is 1".into());
-            }
+            may_use(game, who, "spawn")?;
             if game.state != State::Play || !game.players[who].is_playing() {
                 return Err("Can't use spawn outside a game".into());
             }
@@ -617,6 +646,32 @@ mod tests {
     }
 
     #[test]
+    fn a_party_is_for_everything_but_flying() {
+        let mut g = playing();
+        assert!(run(&mut g, 1, "party 1").is_err() && !g.party);
+        run(&mut g, 0, "party 1").unwrap();
+        assert_eq!(run(&mut g, 1, "party").unwrap(), "party = 1");
+        for who in [0, 1] {
+            for line in ["spawn bmw", "spawn enemy", "wheelie 1"] {
+                run(&mut g, who, line).unwrap();
+            }
+            assert!(run(&mut g, who, "flip").unwrap_err().contains("not in a car"));
+            assert!(run(&mut g, who, "noclip").is_err());
+        }
+        for line in ["sv_cheats 1", "host_cheats 1", "party 0", "map city", "noclip p1"] {
+            assert!(run(&mut g, 1, line).is_err(), "{line}");
+        }
+        assert!(flying(&g) == [false; 2] && g.cars.len() == 2 && g.wanted.is_none());
+        // the other rules going does not end it, and with it all of that is over
+        run(&mut g, 0, "sv_cheats 1").unwrap();
+        run(&mut g, 0, "sv_cheats 0").unwrap();
+        assert!(g.players[1].steady && run(&mut g, 1, "spawn bmw").is_ok());
+        run(&mut g, 0, "party 0").unwrap();
+        assert!(!g.players[1].steady && run(&mut g, 1, "spawn bmw").unwrap_err().contains("party"));
+        assert!(run(&mut g, 1, "callvote city").is_err() && g.vote.is_none());
+    }
+
+    #[test]
     fn wheelies_are_perfect_for_who_cheats() {
         let mut g = playing();
         assert_eq!(run(&mut g, 0, "wheelie").unwrap(), "wheelie = 0");
@@ -687,7 +742,18 @@ mod tests {
     fn help_knows_every_command() {
         let mut g = playing();
         let all = run(&mut g, 1, "help").unwrap();
-        for name in ["sv_cheats", "host_cheats", "noclip", "spawn", "flip", "respray"] {
+        for name in [
+            "sv_cheats",
+            "host_cheats",
+            "party",
+            "noclip",
+            "spawn",
+            "flip",
+            "respray",
+            "map",
+            "callvote",
+            "vote",
+        ] {
             assert!(all.contains(name), "{name}");
             assert!(run(&mut g, 0, &format!("help {name}")).unwrap().starts_with(name));
             let answer = run(&mut g, 0, name);

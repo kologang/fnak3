@@ -46,9 +46,10 @@ enum Message {
     /// nothing to show yet
     Wait,
     Buttons(Step),
-    /// typed in the console, and what came of it
-    Command(String),
-    Reply(bool, String),
+    /// typed in the console (0), or chosen in the menu of either player there (1 or 2),
+    /// and what came of it
+    Command(u8, String),
+    Reply(u8, bool, String),
     /// the number of the last buttons that went into it, sounds, and the game
     World(u32, Vec<(Sound, V3)>, Vec<u8>),
     /// another character and shirt
@@ -71,8 +72,11 @@ impl Wire for Message {
             Message::Wait => 2u8.put(out),
             Message::Skin(skin) => (7u8, *skin).put(out),
             Message::Buttons(step) => (3u8, *step).put(out),
-            Message::Command(text) => (4u8, text.clone()).put(out),
-            Message::Reply(good, text) => (5u8, *good, text.clone()).put(out),
+            Message::Command(from, text) => (4u8, *from, text.clone()).put(out),
+            Message::Reply(to, good, text) => {
+                (5u8, *to).put(out);
+                (*good, text.clone()).put(out);
+            }
             Message::World(number, sounds, state) => {
                 (6u8, *number).put(out);
                 sounds.put(out);
@@ -94,8 +98,8 @@ impl Wire for Message {
             2 => Message::Wait,
             7 => Message::Skin(Wire::get(from)?),
             3 => Message::Buttons(Wire::get(from)?),
-            4 => Message::Command(Wire::get(from)?),
-            5 => Message::Reply(Wire::get(from)?, Wire::get(from)?),
+            4 => Message::Command(Wire::get(from)?, Wire::get(from)?),
+            5 => Message::Reply(Wire::get(from)?, Wire::get(from)?, Wire::get(from)?),
             6 => Message::World(Wire::get(from)?, Wire::get(from)?, Wire::get(from)?),
             _ => return None,
         })
@@ -379,12 +383,13 @@ impl Net {
                     }
                     them.name = name;
                 }
-                Ok(Some(Message::Command(line))) if them.known => {
-                    let (good, text) = match console::run(game, GUEST, &line) {
+                Ok(Some(Message::Command(from, line))) if them.known && from <= 2 => {
+                    let who = if from == 2 { GUEST + 1 } else { GUEST };
+                    let (good, text) = match console::run(game, who, &line) {
                         Ok(text) => (true, text),
                         Err(text) => (false, text),
                     };
-                    them.link.send(Message::Reply(good, text));
+                    them.link.send(Message::Reply(from, good, text));
                 }
                 // (not one of ours)
                 Ok(Some(_)) => break true,
@@ -403,7 +408,10 @@ impl Net {
     fn poll_joined(&mut self, game: &mut Game, console: &mut Console) {
         let Side::Joined { link, ahead, sounds, before, .. } = &mut self.side else { return };
         for line in console.outgoing.drain(..) {
-            link.send(Message::Command(line));
+            link.send(Message::Command(0, line));
+        }
+        for (view, line) in game.orders.drain(..) {
+            link.send(Message::Command(view as u8 + 1, line));
         }
         let mut latest = None;
         let mut why = None;
@@ -414,9 +422,10 @@ impl Net {
                     sounds.extend(heard);
                     latest = Some((number, state));
                 }
-                Ok(Some(Message::Reply(good, text))) => {
-                    console.say(if good { Ink::Plain } else { Ink::Error }, text);
-                }
+                Ok(Some(Message::Reply(to, good, text))) => match to {
+                    1 | 2 => game.spawn_menus[to as usize - 1].say(good, text),
+                    _ => console.say(if good { Ink::Plain } else { Ink::Error }, text),
+                },
                 Ok(Some(Message::Wait)) => {}
                 Ok(Some(Message::Refuse(text))) => {
                     why = Some(text);
@@ -495,7 +504,7 @@ impl Net {
                 }
             }
             Side::Joined { link, number, ahead, before, skin, name, sounds } => {
-                let buttons = [game.pause(held), held[1]];
+                let buttons = game.pause(held);
                 let hit = held[0] & !*before;
                 *before = held[0];
                 if game.state != State::Play && hit & (BACK | START | CIRCLE) != 0 {
@@ -537,7 +546,7 @@ fn default<T: Default>() -> T {
 mod tests {
     use super::*;
     use crate::data::GameData;
-    use crate::game::{CROSS, DOWN, JUMP, LEFT, R2, RIGHT, UP};
+    use crate::game::{CROSS, DOWN, JUMP, LEFT, NO, R2, RIGHT, SPAWN, UP};
 
     struct Computer {
         net: Net,
@@ -709,6 +718,37 @@ mod tests {
         // a tap is not lost
         guest.frame(JUMP);
         run(&mut host, &mut guest, [0, 0], |h, _| h.players[2].py < 0);
+    }
+
+    #[test]
+    fn the_guest_has_the_menu_too_and_votes() {
+        let (mut host, mut guest) = playing();
+        host.game.set_party(true);
+        run(&mut host, &mut guest, [0, 0], |_, g| g.party);
+        run_for(&mut host, &mut guest, [0, SPAWN], 2);
+        run_for(&mut host, &mut guest, [0, 0], 2);
+        assert!(guest.game.spawn_menus[0].open && !host.game.spawn_menus[0].open);
+        // what they choose is there for both, and they hear what came of it
+        let px = host.game.players[2].px;
+        run_for(&mut host, &mut guest, [0, RIGHT], 2);
+        run_for(&mut host, &mut guest, [0, CROSS], 2);
+        run(&mut host, &mut guest, [0, 0], |h, g| h.cars.len() == 1 && g.cars.len() == 1);
+        assert!(guest.game.cars[0].kind == 1 && host.game.players[2].px == px);
+        run(&mut host, &mut guest, [0, 0], |_, g| g.spawn_menus[0].answer.as_ref().is_some_and(|a| a.0));
+        assert!(guest.console.lines.is_empty());
+        // another map is a vote, and the host says no to it
+        for answer in [NO, SPAWN] {
+            (guest.game.spawn_menus[0].open, guest.game.spawn_menus[0].tab) = (true, 3);
+            guest.game.spawn_menus[0].item = 2;
+            run_for(&mut host, &mut guest, [0, CROSS], 2);
+            run(&mut host, &mut guest, [0, 0], |h, g| h.vote.is_some() && g.vote.is_some());
+            assert!(host.game.wanted.is_none() && guest.game.vote.unwrap().by == 2);
+            run_for(&mut host, &mut guest, [answer, 0], 2);
+            let yes = answer == SPAWN;
+            run(&mut host, &mut guest, [0, 0], |_, g| g.vote.is_some_and(|v| v.result == Some(yes)));
+            run(&mut host, &mut guest, [0, 0], |h, g| h.vote.is_none() && g.vote.is_none());
+            assert!(host.game.wanted == yes.then_some(2) && guest.game.wanted.is_none());
+        }
     }
 
     #[test]

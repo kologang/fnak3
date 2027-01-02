@@ -35,6 +35,8 @@ pub enum Do {
     Noclip,
     Hud,
     Legend,
+    Spawn,
+    No,
     Menu,
     Console,
     Full,
@@ -42,7 +44,7 @@ pub enum Do {
 
 /// How many keys each can have
 pub const SLOTS: usize = 3;
-pub const COUNT: usize = 20;
+pub const COUNT: usize = 22;
 
 /// Its name in the menu, the button it is for the game (0 if it is not the game's),
 /// and its keys at first
@@ -65,6 +67,9 @@ const ACTIONS: [(Do, &str, u32, [Option<Input>; SLOTS]); COUNT] = [
     (Do::Noclip, "NOCLIP", NOCLIP, [Some(Key(KeyV)), None, None]),
     (Do::Hud, "HUD", INFO, [Some(Key(KeyH)), None, None]),
     (Do::Legend, "KEY HELP", LEGEND, [Some(Key(KeyL)), None, None]),
+    // (F1 is yes too, while there is a vote)
+    (Do::Spawn, "SPAWN/YES", SPAWN, [Some(Key(F1)), None, None]),
+    (Do::No, "VOTE NO", NO, [Some(Key(F2)), None, None]),
     (Do::Menu, "MENU", BACK, [Some(Key(Backspace)), None, None]),
     (Do::Console, "CONSOLE", 0, [Some(Key(Backquote)), None, None]),
     (Do::Full, "FULL SCREEN", 0, [Some(Key(F11)), None, None]),

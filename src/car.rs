@@ -1077,7 +1077,7 @@ impl Game {
                 }
                 Some(i) if !car.wreck => {
                     let c = self.players[i].controls(car.handling().two_wheels);
-                    Controls { steady: c.steady && self.may_cheat(i, i), ..c }
+                    Controls { steady: c.steady && self.may_use(i), ..c }
                 }
                 _ => Controls::default(),
             };

@@ -11,6 +11,8 @@ use crate::controls::{self, Controls, Do};
 use crate::game::{Game, Player, State, CIRCLE, CROSS, ITEM_NAMES, LEFT, MAX_HEARTS, RIGHT};
 use crate::pads::Pads;
 use crate::scene::{focal, is_split};
+use crate::spawnmenu;
+use crate::vote::VOTING;
 
 /// The PS1's screen, which positions are given in
 const W: i32 = 320;
@@ -223,7 +225,7 @@ impl Canvas<'_> {
         self.rect(x, y, w, h, c, 255);
     }
 
-    fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, grey: u8) {
+    pub fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, grey: u8) {
         let c = [grey; 3];
         self.solid(x, y, w, 1, c);
         self.solid(x, y + h - 1, w, 1, c);
@@ -244,7 +246,7 @@ impl Canvas<'_> {
         self.text_in(x, y, text, [255; 3]);
     }
 
-    fn text_in(&mut self, x: i32, y: i32, text: &str, colour: [u8; 3]) {
+    pub fn text_in(&mut self, x: i32, y: i32, text: &str, colour: [u8; 3]) {
         self.text_cut(x, y, text, colour, i32::MIN..i32::MAX);
     }
 
@@ -462,7 +464,7 @@ fn key_at(row: usize, slot: usize) -> [i32; 2] {
 }
 
 fn controls_menu(c: &mut Canvas, game: &Game, names: &Names) {
-    centred(c, 8, "CONTROLS");
+    centred(c, 8, if game.binding.is_some() { "PRESS A KEY OR BUTTON" } else { "CONTROLS" });
     for row in 0..=controls::COUNT {
         let y = key_at(row, 0)[1];
         let chosen = row == game.menu_item;
@@ -486,11 +488,9 @@ fn controls_menu(c: &mut Canvas, game: &Game, names: &Names) {
         }
     }
     if game.binding.is_some() {
-        centred(c, 212, "PRESS A KEY OR MOUSE BUTTON");
-        centred(c, 224, names.pick("DELETE: NONE   O: CANCEL", "DELETE: NONE   ESC: CANCEL"));
+        centred(c, 229, names.pick("DELETE: NONE   O: CANCEL", "DELETE: NONE   ESC: CANCEL"));
     } else {
-        centred(c, 212, "UP TO THREE KEYS FOR EACH");
-        centred(c, 224, names.pick("D-PAD: MOVE X: CHANGE O: BACK", "ARROWS: MOVE SPACE: CHANGE ESC: BACK"));
+        centred(c, 229, names.pick("D-PAD: MOVE X: CHANGE O: BACK", "ARROWS: MOVE SPACE: CHANGE ESC: BACK"));
     }
 }
 
@@ -562,6 +562,9 @@ pub enum Touch {
     Pad(usize, usize),
     /// open or close the gamepads' menu
     Pads,
+    /// something in the menu under F1, and one of its pages
+    Tile(usize),
+    Tab(usize),
 }
 
 /// A place to click: x, y, width and height on the overlay
@@ -637,7 +640,14 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
         State::Play => {
             let me = game.viewer(0);
             let p = &game.players[me];
-            if is_split(game) {
+            let menu = &game.spawn_menus[0];
+            if menu.open {
+                let split = is_split(game);
+                let top = if split { (height / 2 - H / 2) / 2 } else { top };
+                for (at, touch) in spawnmenu::places(menu, split) {
+                    add(left, top, at, touch);
+                }
+            } else if is_split(game) {
                 let top = (height / 2 - H / 2) / 2;
                 if p.inventory {
                     add(left, top, [116, 94, 88, 12], Touch::Press(CROSS));
@@ -905,6 +915,10 @@ fn legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
         let [run, door, behind] = [Do::Run, Do::Door, Do::Behind].map(key);
         right_to(c, 212, &format!("{run}:NITRO {door}:OUT {behind}:BEHIND"));
     }
+    if game.has_spawn_menu() {
+        let y = if names.pad { 176 } else { 164 };
+        right_to(c, y, &format!("{}:SPAWN MENU", names.key("L1+SEL", Do::Spawn)));
+    }
     if names.pad {
         if driving {
         } else if p.noclip {
@@ -971,9 +985,56 @@ fn small_legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
     if game.may_cheat(index, index) {
         lines.push(format!("{}:NOCLIP", key("SELECT", Do::Noclip)));
     }
+    if game.has_spawn_menu() {
+        lines.push(format!("{}:SPAWN MENU", key("L1+SEL", Do::Spawn)));
+    }
     for (i, line) in lines.iter().enumerate() {
         right_to(c, 25 + i as i32 * 10, line);
     }
+}
+
+/// The vote for another map, on the left: who asked for it, what one can say, and a box
+/// for everybody who plays. "index" is who looks
+fn vote(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
+    const YES: [u8; 3] = [80, 200, 90];
+    const NO: [u8; 3] = [225, 70, 60];
+    let Some(vote) = &game.vote else { return };
+    let map = crate::maps::MAPS[vote.map].0;
+    let by = &game.players[vote.by].name;
+    let by = if by.is_empty() { format!("PLAYER {}", vote.by + 1) } else { by.clone() };
+    let [yes, no, _] = game.count_votes();
+    let keys = [names.key("SELECT", Do::Spawn), names.key("L1+SELECT", Do::No)];
+    let (colour, lines) = match vote.result {
+        Some(true) => {
+            (YES, [format!("VOTE PASSED: {yes} TO {no}"), format!("NEXT MAP: {map}"), String::new()])
+        }
+        Some(false) => (NO, [format!("VOTE FAILED: {yes} TO {no}"), "THE MAP STAYS".into(), String::new()]),
+        None => {
+            let said = match vote.votes[index] {
+                Some(true) => "YOU SAID YES".into(),
+                Some(false) => "YOU SAID NO".into(),
+                None => format!("{}:YES {}:NO", keys[0], keys[1]),
+            };
+            ([235, 190, 60], [format!("VOTE BY {by}"), format!("CHANGE MAP TO {map}?"), said])
+        }
+    };
+    let wide = lines.iter().map(|l| l.chars().count() as i32 * 8).max().unwrap_or(0) + 12;
+    let high = if vote.result.is_none() { 48 } else { 27 };
+    c.rect(0, 0, wide, high, [16, 18, 24], 215);
+    c.solid(0, 0, 3, high, colour);
+    for (i, line) in lines.iter().enumerate() {
+        c.text_in(8, 4 + i as i32 * 11, line, if i == 0 { colour } else { [255; 3] });
+    }
+    if vote.result.is_some() {
+        return;
+    }
+    let boxes = (0..game.players.len()).filter(|&i| game.players[i].is_playing());
+    for (place, i) in boxes.enumerate() {
+        let colour = vote.votes[i].map_or([75; 3], |yes| if yes { YES } else { NO });
+        c.solid(8 + place as i32 * 11, 37, 8, 5, colour);
+    }
+    // what time is left
+    c.solid(3, 45, (wide - 3) * (VOTING - vote.time).clamp(0, VOTING) / VOTING, 3, [150; 3]);
 }
 
 /// Over one player's view of the world
@@ -1068,6 +1129,11 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     }
     (c.left, c.top) = (0, bottom);
     c.hearts(heart_y, p.hearts);
+    let own = Names { pad: second || names.pad, controls: names.controls };
+    (c.left, c.top) = (middle, bottom);
+    spawnmenu::draw_answer(c, &game.spawn_menus[index % 2], if split { 74 } else { 146 });
+    (c.left, c.top) = (if split { radar } else { 0 }, top + if split { 2 } else { radar + 4 });
+    vote(c, game, index, &own);
 
     let at_gate = game.can_open_gate(p);
     if game.desk_at(p).is_some() {
@@ -1267,6 +1333,18 @@ fn terminal(c: &mut Canvas, console: &Console) {
     c.solid(0, h - 1, w, 1, [20, 22, 24]);
 }
 
+/// The menu under F1 over somebody's view, if it is open, from "at" on
+fn spawn_menu(c: &mut Canvas, game: &Game, view: usize, at: (i32, i32), names: &Names) {
+    if !game.spawn_menus[view].open {
+        return;
+    }
+    (c.left, c.top) = at;
+    let key = |what: Do| names.controls.key(what);
+    let tabs = format!("{}/{}", key(Do::Behind), key(Do::Use));
+    let keys = if view == 1 || names.pad { ["X", "L1/R1", "O"] } else { ["SPACE", &tabs, key(Do::Spawn)] };
+    spawnmenu::draw(c, game, view, is_split(game), keys);
+}
+
 /// Draw the whole overlay
 pub fn draw(
     pixels: &mut [u8],
@@ -1314,6 +1392,7 @@ pub fn draw(
                 inventory(c, p, &names);
             } else {
                 world(c, game, me, false, fps, &names);
+                spawn_menu(c, game, 0, (left, (height - H) / 2), &names);
                 // (while hosting: where the other player can come)
                 (c.left, c.top) = (left, 0);
                 centred(c, 4, &game.notice);
@@ -1337,7 +1416,9 @@ pub fn draw(
                 } else if p.inventory {
                     small_inventory(c, p, view, &names);
                 } else {
+                    let at = (c.left, c.top);
                     world(c, game, index, true, fps, &names);
+                    spawn_menu(c, game, view, at, &names);
                 }
             }
             (c.left, c.top) = (left, 0);
