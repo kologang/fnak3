@@ -1,4 +1,4 @@
-//! kologang: the PS1 game, ported to Bevy and drawn with bevy_psx.
+//! KOLO GANG: the PS1 game, ported to Bevy and drawn with bevy_psx.
 
 mod browser;
 mod car;
@@ -160,7 +160,7 @@ fn main() {
             DefaultPlugins
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "kologang".into(),
+                        title: "KOLO GANG".into(),
                         mode: WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
                         resolution: WindowResolution::new(WINDOW.x, WINDOW.y),
                         ..default()

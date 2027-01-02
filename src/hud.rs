@@ -715,7 +715,7 @@ fn menu(c: &mut Canvas, game: &Game, console: &Console, names: &Names) {
             centred(c, 200, names.pick("X: SELECT   START: RESUME", "SPACE: SELECT   ESC: RESUME"));
         }
         State::Menu => {
-            centred(c, 50, "KOLOGANG");
+            centred(c, 50, "KOLO GANG");
             items(c, &MAIN_MENU, game.menu_item);
             centred(c, 200, names.pick("D-PAD: MOVE   X: SELECT", "ARROWS: MOVE   SPACE: SELECT"));
             if names.pad {
@@ -1387,7 +1387,7 @@ fn terminal(c: &mut Canvas, console: &Console) {
     c.solid(0, bar, w, 1, [61, 174, 233]);
     c.solid(4, bar + 1, 56, BAR - 2, [70, 76, 82]);
     c.text(12, bar + 3, "Shell");
-    c.text_in(w - 18 * 8 - 4, bar + 3, "kologang - console", [170; 3]);
+    c.text_in(w - 19 * 8 - 4, bar + 3, "KOLO GANG - console", [170; 3]);
     c.solid(0, h - 1, w, 1, [20, 22, 24]);
 }
 

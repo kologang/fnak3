@@ -34,7 +34,7 @@ pub fn asset_dir() -> PathBuf {
     let program = if cfg!(windows) { program } else { program.canonicalize().unwrap_or(program) };
     find_assets(&program).or_else(|| find_assets(&std::env::current_dir().ok()?.join("here"))).unwrap_or_else(
         || {
-            eprintln!("kologang needs its \"assets\" folder next to it, in {}", program.display());
+            eprintln!("KOLO GANG needs its \"assets\" folder next to it, in {}", program.display());
             std::process::exit(1)
         },
     )

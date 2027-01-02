@@ -1,6 +1,6 @@
-# Kologang
+# KOLO GANG
 
-Kologang is a PS1 game, ported to Bevy 0.20 and drawn through
+KOLO GANG is a PS1 game, ported to Bevy 0.20 and drawn through
 [`bevy_psx`](https://github.com/tajo48/bevy_psx) at 320x240 with vertex snapping. The picture widens to fill the window or
 screen: about 427x240 at 16:9.
 
