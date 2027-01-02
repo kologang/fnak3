@@ -470,7 +470,7 @@ impl Car {
             && self.vel.length() < 1000.0
             && self.spin.length() < 1000.0
             && (self.rot.length() - 1.0).abs() < 0.01
-            && self.seats.iter().flatten().all(|&player| player < 2)
+            && self.seats.iter().flatten().all(|&player| player < PLAYERS)
             && [
                 self.flipped,
                 self.age,
@@ -1163,7 +1163,7 @@ impl Game {
         for id in exploding {
             self.explode(id);
         }
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             self.go_through_door(i);
             self.carry(i);
             self.bump_player(i);
@@ -1216,7 +1216,7 @@ impl Game {
 
         self.blast_enemies(middle, DEADLY, HARMFUL);
 
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             let inside = riders.contains(&Some(i));
             if !self.players[i].is_playing() || self.players[i].hearts <= 0 {
                 continue;

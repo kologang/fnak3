@@ -14,7 +14,7 @@ use bevy_psx::prelude::PsxRenderSettings;
 
 use crate::car::{CAR_NAMES, FOUR_WHEELED};
 use crate::controls::{types_nothing, Do};
-use crate::game::{in_name, Game, Player, State, MAX_NAME};
+use crate::game::{in_name, Game, Player, State, MAX_NAME, PLAYERS};
 use crate::hud::{can_draw, console_rows};
 use crate::paint::{colour, COLOURS};
 use crate::Running;
@@ -139,7 +139,7 @@ impl Console {
 
     /// What is before the line one types
     pub fn prompt(&self) -> String {
-        let number = ["p1", "p2"][self.remote as usize];
+        let number = if self.remote { "p3" } else { "p1" };
         format!("{}{PROMPT}", if self.name.is_empty() { number } else { &self.name })
     }
 
@@ -334,7 +334,7 @@ const HELP: [(&str, &str); 10] = [
     ("help", "this list. \"help spawn\" for one command"),
     ("sv_cheats 0/1", "host: cheats for everybody"),
     ("host_cheats 0/1", "host: cheats for the host only"),
-    ("noclip [player]", "cheat: fly through walls. A player is a nickname, p1 or p2"),
+    ("noclip [player]", "cheat: fly through walls. A player is a nickname, or p1 to p4"),
     (
         "spawn <what>",
         "cheat: car 1-4, renault, lambo, bmw, truck, motor 1, cross, enemy, pc or skibidi-virus",
@@ -373,7 +373,7 @@ fn vehicle(words: &[&str]) -> Option<usize> {
 /// The player called "name", by number or nickname
 fn find_player(game: &Game, name: &str) -> Option<usize> {
     let called = |p: &Player| !p.name.is_empty() && p.name.to_lowercase() == name.to_lowercase();
-    let number = ["p1", "p2"].iter().position(|p| p.eq_ignore_ascii_case(name));
+    let number = (1..=PLAYERS).position(|n| format!("p{n}").eq_ignore_ascii_case(name));
     number.or_else(|| game.players.iter().position(called))
 }
 
@@ -572,7 +572,7 @@ mod tests {
             g.tick(held);
             g.tick([0; 2]);
         }
-        assert!(g.players.iter().all(|p| p.is_playing()));
+        assert!(g.players[..2].iter().all(|p| p.is_playing()));
         g
     }
 

@@ -59,7 +59,7 @@ somebody, the program and the `assets` folder (without `assets/models/originals`
 | Coordinates and FPS | -            | H                      |
 | Pause menu          | Start        | Esc or Backspace       |
 | Back, close items   | Circle / B   | Esc or Backspace       |
-| Join or leave (P2)  | Start        | -                      |
+| Join or leave (second player) | Start | -                      |
 | Gamepad settings    | Hold Select  | -                      |
 | Full screen or not  | -            | F11                    |
 | Console             | -            | ` (backtick)           |
@@ -75,7 +75,7 @@ of the chosen one, and the ring slides along with left and right.
 
 The radar in the upper left corner shows the map from above, turned with the view, as in GTA San
 Andreas; it shows more of it the faster one drives. The white arrow is oneself, vehicles are blue, the
-other player is green, and N is north. The PC's marker stays at its edge when it is further away.
+other players are green, and N is north. The PC's marker stays at its edge when it is further away.
 
 In the world the screen only says what can be done right there, such as opening the gate or getting
 into a car. Select, or L on the keyboard, shows what all the other buttons do, and hides it again:
@@ -129,7 +129,7 @@ right move the cursor. The mouse wheel scrolls through what is there.
 | `sv_cheats 1`    | Lets everybody cheat (`0`: no longer)                       |
 | `host_cheats 1`  | Lets only the host, player 1, cheat (`0`: no longer)        |
 | `noclip`         | Fly through everything, or stop. Needs one of the above     |
-| `noclip p2`      | The same for player 2, or a nickname. Only the host can do it for others |
+| `noclip p2`      | The same for player 2 (of `p1` to `p4`), or a nickname. Only the host can do it for others |
 | `help`           | Lists all commands and how they are used. `help spawn`: just that one |
 | `respray purple` | Paints the vehicle you are in. Anybody may, without cheats. Any of 64 colours, `#ff8000` or `default`; `respray` alone lists them |
 | `map city`       | Goes to another map: `city`, `city2`, or `deathmatch` (or `dm`), the first one. Needs no cheats |
@@ -150,7 +150,7 @@ that were there. The large city takes some seconds to read; the game goes on mea
 The sliding gate, the fences, the PC in the ruin and its marker are only on `deathmatch`.
 
 Without a number, the first two say what they are set to. On a gamepad,
-Select is `noclip` for oneself, for whoever may use it: both players under
+Select is `noclip` for oneself, for whoever may use it: everybody under
 `sv_cheats 1`, and only player 1 under `host_cheats 1`. So is V on the keyboard. Once cheats are
 off, Select shows the names of the keys again; L on the keyboard always does.
 
@@ -160,7 +160,7 @@ both cheats off stops everybody's noclip, and the wheelies that need no balancin
 
 ## Multiplayer
 
-Two can play over a network, each on their own computer with the whole screen. One
+Two computers can play over a network, with one or two players at each, so up to four. One
 picks MULTIPLAYER, then HOST SERVER: the screen shows the address of their computer
 on its own network. The other picks JOIN SERVER and types that address, or pastes it
 with Ctrl+V; it is remembered for the next time. The port is
@@ -171,14 +171,19 @@ public address. Both need the same version of the game.
 The first time one hosts or joins, the game asks for a nickname. It has up to 16 characters, which
 can be the letters A to Z, large and small, numbers, `_` and `-`. OPTIONS
 can change it, also in the middle of a game. Others see it over one's head, unless a wall is
-in between. In split screen player 2 is just PLAYER 2.
+in between. The second player at a computer is just PLAYER 2, or PLAYER 4.
 
-The host is player 1 and runs the game. Who joins is player 2, and can use the
-keyboard or a gamepad. They have a console too, with player 2's rights: under
+The host is player 1 and runs the game. Who joins is player 3. Both can use the keyboard or a
+gamepad, and have the whole screen to themselves, until somebody presses Start on a second
+gamepad: at either computer that brings in another player, as it does without a network, and the
+screen is split. They are player 2 at the host's computer and player 4 at the other one. Start
+on that gamepad leaves again.
+
+Who joins has a console too: under
 `sv_cheats 1` they can cheat for themselves and change the map, which otherwise only the
 host does. Both go to the new map. The server closes when the host goes
 back to the main menu. There is no password, and nothing is encrypted: anybody who
-can reach the port can take the free place.
+can reach the port can take the place of the other computer.
 
 ## The skibidi virus
 
@@ -223,7 +228,7 @@ bike a little less.
 
 The gun truck's guns fire straight ahead for as long as the button is held, one after the other,
 and turn a little towards whoever is nearly in front of them. They hurt enemies, the
-other player and vehicles.
+other players and vehicles.
 
 The bike stays upright by itself and leans into bends a little, with its handlebars and
 front wheel turned. Whoever hits something with it at more than 9 metres a second goes on

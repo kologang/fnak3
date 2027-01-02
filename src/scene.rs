@@ -20,7 +20,7 @@ use bevy::{
 use bevy_psx::prelude::*;
 
 use crate::data::{GameData, Gun, Map, MapTri, Model, Texture, UNITS, V3};
-use crate::game::{flash_shape, Game, State};
+use crate::game::{flash_shape, Game, State, PLAYERS};
 use crate::pose::place_gun;
 
 pub const COLORS: [[u8; 3]; 3] = [[0, 0, 80], [60, 0, 0], [0, 50, 20]];
@@ -49,7 +49,7 @@ pub fn turn(yaw: i32) -> Quat {
 /// Whether the game is drawn in two halves
 pub fn is_split(game: &Game) -> bool {
     let whole = game.over == Some(State::Skin);
-    game.state == State::Play && game.players[1].active && game.online.is_none() && !whole
+    game.state == State::Play && game.players[game.viewer(1)].active && !whole
 }
 
 #[derive(Component)]
@@ -102,19 +102,19 @@ pub struct Assets3d {
     /// per character: as chosen, one place further back, two places back
     model_materials: Vec<[Handle<PsxMaterial>; 3]>,
     /// per player: their own, so that a shot can light them up
-    body_materials: [Handle<PsxMaterial>; 2],
-    shirt_materials: [Handle<PsxMaterial>; 2],
+    body_materials: [Handle<PsxMaterial>; PLAYERS],
+    shirt_materials: [Handle<PsxMaterial>; PLAYERS],
     model_textures: Vec<Handle<Image>>,
-    body_meshes: [Handle<Mesh>; 2],
-    shirt_meshes: [Handle<Mesh>; 2],
-    arm_meshes: [Handle<Mesh>; 2],
-    sleeve_meshes: [Handle<Mesh>; 2],
+    body_meshes: [Handle<Mesh>; PLAYERS],
+    shirt_meshes: [Handle<Mesh>; PLAYERS],
+    arm_meshes: [Handle<Mesh>; PLAYERS],
+    sleeve_meshes: [Handle<Mesh>; PLAYERS],
     /// characters standing in their own clothes, and as they are with a shirt on,
     /// with the shirt: by character and shirt
     plain: Vec<Handle<Mesh>>,
     dressed: HashMap<(usize, usize), [Handle<Mesh>; 2]>,
-    gun_meshes: [Handle<Mesh>; 2],
-    flash_meshes: [Handle<Mesh>; 2],
+    gun_meshes: [Handle<Mesh>; PLAYERS],
+    flash_meshes: [Handle<Mesh>; PLAYERS],
     /// each item as the inventory shows it: in the middle, and darker further back
     items: [(Handle<Mesh>, [Handle<PsxMaterial>; 3]); 2],
     /// the frames behind them on the whole screen, and in its upper and lower half
@@ -462,14 +462,14 @@ pub fn setup(
         .iter()
         .map(|t| [128.0, 84.0, 54.0].map(|light| character(&mut materials, t, light, false)))
         .collect();
-    let body_materials = [0, 1].map(|_| character(&mut materials, &model_textures[0], 128.0, true));
+    let body_materials = [(); PLAYERS].map(|_| character(&mut materials, &model_textures[0], 128.0, true));
     let shirt_texture = images.add(image(&data.wardrobe.texture, nearest.clone()));
     let mut cloth = |fog: bool| {
         let mut m = material(&settings, shirt_texture.clone(), false, true);
         m.base.fog_enabled = fog;
         materials.add(m)
     };
-    let shirt_materials = [0, 1].map(|_| cloth(true));
+    let shirt_materials = [(); PLAYERS].map(|_| cloth(true));
     let stage_shirt = cloth(false);
     const LIGHTS: [f32; 3] = [128.0, 96.0, 58.0];
     let gun_material = LIGHTS.map(|light| character(&mut materials, &gun_texture, light, false));
@@ -490,17 +490,17 @@ pub fn setup(
         let m = &data.models[model];
         posed_mesh(m.frame(0), &m.tris, &m.uvs)
     };
-    let body_meshes = [0, 1].map(|_| meshes.add(still(0)));
-    let shirt_meshes = [0, 1].map(|_| meshes.add(still(0)));
-    let arm_meshes = [0, 1].map(|_| meshes.add(still(0)));
-    let sleeve_meshes = [0, 1].map(|_| meshes.add(still(0)));
+    let body_meshes = [(); PLAYERS].map(|_| meshes.add(still(0)));
+    let shirt_meshes = [(); PLAYERS].map(|_| meshes.add(still(0)));
+    let arm_meshes = [(); PLAYERS].map(|_| meshes.add(still(0)));
+    let sleeve_meshes = [(); PLAYERS].map(|_| meshes.add(still(0)));
     let plain: Vec<Handle<Mesh>> = (0..MODELS).map(|model| meshes.add(still(model))).collect();
     let gun_verts = place_gun(&data.gun, [0, 0, 0], 2, 0, 0);
-    let gun_meshes = [0, 1].map(|_| meshes.add(posed_mesh(&gun_verts, &data.gun.tris, &data.gun.uvs)));
+    let gun_meshes = [(); PLAYERS].map(|_| meshes.add(posed_mesh(&gun_verts, &data.gun.tris, &data.gun.uvs)));
     let dummy = [[[0, 0, 0], [0, 0, 0], [0, 0, 0]]; 10];
-    let flash_meshes = [0, 1].map(|_| meshes.add(flash_mesh(&dummy)));
+    let flash_meshes = [(); PLAYERS].map(|_| meshes.add(flash_mesh(&dummy)));
 
-    for i in 0..2 {
+    for i in 0..PLAYERS {
         commands.spawn((
             Body(i),
             Mesh3d(body_meshes[i].clone()),
@@ -737,13 +737,12 @@ pub fn update_views(
         });
         let me = game.viewer(i);
         *layers = if shows == Shows::World {
-            let seen = if game.players[me].in_first() { OWN + me } else { OUTSIDE + me };
-            if game.shown() == State::Skin || game.players[me].zoom > 0 {
-                // (they stand in front of themselves, and would be in the way of the PC)
-                RenderLayers::from_layers(&[WORLD, OUTSIDE + (me ^ 1)])
-            } else {
-                RenderLayers::from_layers(&[WORLD, OUTSIDE + (me ^ 1), seen])
-            }
+            let own = if game.players[me].in_first() { OWN + me } else { OUTSIDE + me };
+            // (they stand in front of themselves, and would be in the way of the PC)
+            let hidden = game.shown() == State::Skin || game.players[me].zoom > 0;
+            let others = (0..PLAYERS).filter(|&other| other != me).map(|other| OUTSIDE + other);
+            let seen = [WORLD].into_iter().chain(others).chain((!hidden).then_some(own));
+            RenderLayers::from_layers(&seen.collect::<Vec<_>>())
         } else {
             RenderLayers::layer(1 + i)
         };
@@ -808,7 +807,7 @@ pub fn update_world(
         (Without<MuzzleLight>, Without<GateMesh>),
     >,
     mut looks: Query<(Option<&HeldGun>, Option<&Own>, &mut MeshMaterial3d<PsxMaterial>)>,
-    mut drawn: Local<[Option<Drawn>; 2]>,
+    mut drawn: Local<[Option<Drawn>; PLAYERS]>,
     mut lights: Query<(&MuzzleLight, &mut Transform, &mut PointLight)>,
     mut gates: Query<
         &mut Transform,
@@ -837,8 +836,8 @@ pub fn update_world(
         look.set_if_neq(MeshMaterial3d(assets.held_materials[game.poses[i].weapon].clone()));
     }
 
-    let mut muzzles = [None; 2];
-    for i in 0..2 {
+    let mut muzzles = [None; PLAYERS];
+    for i in 0..PLAYERS {
         let p = &game.players[i];
         if game.state != State::Play || !p.is_playing() {
             continue;

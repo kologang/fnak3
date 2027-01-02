@@ -45,6 +45,10 @@ pub const NOCLIP: u32 = 1 << 21; // V, for those who may
 pub const DUCK: u32 = 1 << 22; // Ctrl: flies down in noclip, and aims otherwise
 pub const VIEW: u32 = 1 << 23; // C, or both sticks pressed: first person or not
 pub const AIM: u32 = 1 << 25; // the right mouse button: aims, and lifts a motorbike's front wheel
+/// How many can play, and the first of them who is at the other computer
+pub const PLAYERS: usize = 4;
+pub const GUEST: usize = 2;
+
 pub const BACKWARD: u32 = 1 << 26; // the left stick or D-pad back, or the stick pressed in: a wheelie, on the gas
 pub const LEGEND: u32 = 1 << 24; // L, or Select: whether the screen names the buttons
 pub const INFO: u32 = 1 << 16; // H: coordinates and frames a second
@@ -623,6 +627,13 @@ wire!(Player {
     zoom
 });
 
+/// Somebody who can be shot, by their number
+#[derive(Clone, Copy)]
+enum Target {
+    Enemy(usize),
+    Player(usize),
+}
+
 pub struct Game {
     pub data: Arc<GameData>,
     /// where this is played: a map, its number in `maps::MAPS`, and that of the one
@@ -659,15 +670,17 @@ pub struct Game {
     then: Option<Request>,
     /// how far they have turned in their menu
     pub spin: i32,
-    pub players: [Player; 2],
+    /// the two at the host's computer, and then the two at the other one: the second of
+    /// each comes and goes with a gamepad
+    pub players: [Player; PLAYERS],
     pub gate: Gate,
     pub gate_time: i32,
     pub gate_slide: i32,
-    pub poses: [Pose; 2],
+    pub poses: [Pose; PLAYERS],
     /// sounds started during the last tick, and where
     pub sounds: Vec<(Sound, V3)>,
     /// how far each player looks round in the next tick, to the right and up
-    pub turned: [[i32; 2]; 2],
+    pub turned: [[i32; 2]; PLAYERS],
     /// "sv_cheats 1": everybody can cheat, for themselves
     pub sv_cheats: bool,
     /// "host_cheats 1": only the host (player 1) can
@@ -690,14 +703,14 @@ pub struct Game {
     pub dice: u32,
     /// the number the last car got
     pub next_car: u32,
-    /// the player at this computer, when the other one is at another
+    /// the first player at this computer, when there is another one: 0 or GUEST
     pub online: Option<usize>,
     pub request: Option<Request>,
     /// what to say about the server
     pub notice: String,
-    previous: [u32; 2],
+    previous: [u32; PLAYERS],
     /// what was held when "pause" last looked, and what the world must not see of it
-    menu_held: u32,
+    menu_held: [u32; 2],
     blocked: u32,
 }
 
@@ -733,7 +746,7 @@ impl Game {
             gate_slide: 0,
             poses: Default::default(),
             sounds: Vec::new(),
-            turned: [[0; 2]; 2],
+            turned: Default::default(),
             sv_cheats: false,
             host_cheats: false,
             cars: Vec::new(),
@@ -751,8 +764,8 @@ impl Game {
             online: None,
             request: None,
             notice: String::new(),
-            previous: [0; 2],
-            menu_held: 0,
+            previous: [0; PLAYERS],
+            menu_held: [0; 2],
             blocked: 0,
         }
     }
@@ -761,7 +774,7 @@ impl Game {
 
     /// The player that a half of the screen, or all of it, is for
     pub fn viewer(&self, view: usize) -> usize {
-        self.online.unwrap_or(view)
+        self.online.unwrap_or(0) + view
     }
 
     /// The buttons a player held in the last tick
@@ -769,9 +782,19 @@ impl Game {
         self.previous[index]
     }
 
+    /// Whether another computer runs the game, and this one only follows
+    pub fn is_guest(&self) -> bool {
+        self.online == Some(GUEST)
+    }
+
+    /// Whether nobody else plays, and the world can wait
+    pub fn is_alone(&self) -> bool {
+        self.players[1..].iter().all(|p| !p.active)
+    }
+
     /// Buttons that are down already, and so not pressed in the next tick
     pub fn ignore_held(&mut self, held: u32) {
-        self.previous = [held; 2];
+        self.previous = [held; PLAYERS];
     }
 
     /// Everything about the world that changes, for the other computer
@@ -806,7 +829,7 @@ impl Game {
             }
             _ => return false,
         }
-        type State = ([Player; 2], (Gate, i32, i32), (bool, bool));
+        type State = ([Player; PLAYERS], (Gate, i32, i32), (bool, bool));
         let Some((players, gate, rules)) = State::get(&mut from) else { return false };
         let Some(cars) = Vec::<Car>::get(&mut from) else { return false };
         let Some((blasts, next_car, previous)) = Wire::get(&mut from) else { return false };
@@ -861,28 +884,26 @@ impl Game {
         true
     }
 
-    /// Player 2 comes, and chooses a character first
-    pub fn join(&mut self) {
-        let next = (self.players[0].model + 1) % self.data.models.len();
-        let two = &mut self.players[1];
-        two.active = true;
-        two.choosing = true;
-        two.dressing = false;
-        two.name.clear();
-        two.shirt = 0;
-        two.model = next;
-        two.spin = 0;
+    /// The second player at a computer comes, and chooses a character first
+    pub fn join(&mut self, index: usize) {
+        let next = (self.players[index - 1].model + 1) % self.data.models.len();
+        let p = &mut self.players[index];
+        p.active = true;
+        p.choosing = true;
+        p.dressing = false;
+        p.name.clear();
+        p.shirt = 0;
+        p.model = next;
+        p.spin = 0;
     }
 
     /// Somebody at another computer comes, who has chosen already
-    pub fn arrive(&mut self, (model, shirt): (usize, usize), name: &str) {
-        self.join();
-        let two = &mut self.players[1];
-        two.name = clean_name(name);
-        two.choosing = false;
-        two.model = model % self.data.models.len();
-        two.shirt = shirt % (self.data.wardrobe.shirts() + 1);
-        self.spawn(1);
+    pub fn arrive(&mut self, skin: (usize, usize), name: &str) {
+        let p = &mut self.players[GUEST];
+        (p.active, p.choosing, p.name) = (true, false, clean_name(name));
+        (p.hit, p.held) = (0, 0);
+        self.change(GUEST, skin);
+        self.spawn(GUEST);
     }
 
     /// Other clothes, or another character altogether
@@ -893,10 +914,16 @@ impl Game {
         self.pose_player(index);
     }
 
-    /// and goes
-    pub fn part(&mut self) {
-        self.unseat(1);
-        self.players[1].active = false;
+    /// Somebody goes
+    pub fn part(&mut self, index: usize) {
+        self.unseat(index);
+        let p = &mut self.players[index];
+        (p.active, p.using, p.zoom) = (false, false, 0);
+    }
+
+    /// Everybody does but player 1
+    fn part_all(&mut self) {
+        (1..PLAYERS).for_each(|i| self.part(i));
     }
 
     /// The server is over, or was not there
@@ -905,7 +932,7 @@ impl Game {
         self.over = None;
         self.state = state;
         self.menu_item = 0;
-        self.players[1].active = false;
+        self.part_all();
         self.sv_cheats &= state == State::Menu;
         self.host_cheats &= state == State::Menu;
     }
@@ -920,7 +947,7 @@ impl Game {
         (one.hit, one.held) = (0, 0);
         self.players[0].active = true;
         self.players[0].choosing = false;
-        self.players[1].active = false;
+        self.part_all();
         self.reset_world();
         self.spawn(0);
         self.update_player(0, DT);
@@ -934,12 +961,12 @@ impl Game {
             return self.begin();
         }
         self.over = None;
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             self.unseat(i);
             (self.players[i].using, self.players[i].zoom) = (false, 0);
         }
         self.reset_world();
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             if self.players[i].active {
                 self.spawn(i);
                 self.pose_player(i);
@@ -951,7 +978,7 @@ impl Game {
     /// without it
     pub fn map_is_missing(&mut self) {
         self.wanted = None;
-        if self.online == Some(1) {
+        if self.is_guest() {
             self.request = Some(Request::Quit);
         }
     }
@@ -1150,7 +1177,7 @@ impl Game {
     pub fn set_cheats(&mut self, sv: bool, host: bool) {
         (self.sv_cheats, self.host_cheats) = (sv, host);
         if !sv && !host {
-            for i in 0..2 {
+            for i in 0..PLAYERS {
                 self.set_noclip(i, false);
                 self.players[i].steady = false;
             }
@@ -1365,21 +1392,19 @@ impl Game {
             return;
         }
         match hit {
-            Some((_, Some(enemy))) => self.hurt_enemy(enemy, 1, (p.px, p.pz)),
-            Some((_, None)) => self.hurt(index ^ 1, 1, (p.px, p.pz)),
+            Some((_, Target::Enemy(enemy))) => self.hurt_enemy(enemy, 1, (p.px, p.pz)),
+            Some((_, Target::Player(who))) => self.hurt(who, 1, (p.px, p.pz)),
             None => {}
         }
     }
 
-    /// The feet of whoever can be shot by a player, and which enemy they are
-    fn targets(&self, index: usize) -> Vec<(V3, Option<usize>)> {
-        let other = &self.players[index ^ 1];
+    /// Whoever can be shot by a player, and where their feet are
+    fn targets(&self, index: usize) -> Vec<(V3, Target)> {
         let enemies = self.enemies.iter().enumerate().filter(|(_, e)| e.is_up());
-        let mut out: Vec<_> = enemies.map(|(i, e)| (e.feet(), Some(i))).collect();
-        if other.is_playing() && other.hearts > 0 {
-            out.push(([other.px, other.py, other.pz], None));
-        }
-        out
+        let others = self.players.iter().enumerate();
+        let others = others.filter(|&(i, p)| i != index && p.is_playing() && p.hearts > 0);
+        let enemies = enemies.map(|(i, e)| (e.feet(), Target::Enemy(i)));
+        enemies.chain(others.map(|(i, p)| ([p.px, p.py, p.pz], Target::Player(i)))).collect()
     }
 
     /// Whether a shot straight ahead passes close enough to somebody
@@ -2119,11 +2144,14 @@ impl Game {
     }
 
     /// Advance by one tick. "held" are the buttons down on each controller.
-    pub fn tick(&mut self, mut held: [u32; 2]) {
-        held[0] = self.pause(held[0]);
+    /// Those who have none there hold nothing
+    pub fn tick<const N: usize>(&mut self, buttons: [u32; N]) {
+        let mut held = [0; PLAYERS];
+        held[..N].copy_from_slice(&buttons);
+        held[0] = self.pause([held[0], held[1]]);
         if self.is_frozen() {
             self.sounds.clear();
-            self.turned = [[0; 2]; 2];
+            self.turned = Default::default();
             self.previous = held;
         } else {
             self.simulate(held);
@@ -2131,10 +2159,10 @@ impl Game {
     }
 
     /// The same, without the menu over the world
-    pub fn simulate(&mut self, held: [u32; 2]) {
+    pub fn simulate(&mut self, held: [u32; PLAYERS]) {
         let dt = DT;
         self.sounds.clear();
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             self.players[i].held = held[i];
             self.players[i].hit = held[i] & !self.previous[i];
             self.previous[i] = held[i];
@@ -2155,7 +2183,7 @@ impl Game {
             self.players[i].hit = hit;
         }
         self.advance(dt);
-        self.turned = [[0; 2]; 2];
+        self.turned = Default::default();
     }
 
     fn advance(&mut self, dt: i32) {
@@ -2197,10 +2225,11 @@ impl Game {
     }
 
     /// The menu over the world, for whoever is at this computer: opens it, uses it,
-    /// and gives the buttons that are left for the world
-    pub fn pause(&mut self, held: u32) -> u32 {
-        let hit = held & !self.menu_held;
-        self.menu_held = held;
+    /// and gives the buttons that are left for the world. The second player here only has
+    /// the names of the buttons shown or hidden
+    pub fn pause(&mut self, [held, second]: [u32; 2]) -> u32 {
+        let [hit, hit_second] = [held & !self.menu_held[0], second & !self.menu_held[1]];
+        self.menu_held = [held, second];
         self.blocked &= held;
         if self.state != State::Play {
             return held & !self.blocked;
@@ -2214,6 +2243,10 @@ impl Game {
             // (Select is noclip instead for those who may use it)
             let names = if self.may_cheat(me, me) { LEGEND } else { LEGEND | SELECT };
             self.legend ^= hit & names != 0 && !p.using;
+            let (p, second) = (&self.players[me], self.viewer(1));
+            let two = &self.players[second];
+            self.legend ^=
+                hit_second & SELECT != 0 && two.is_playing() && !two.using && !self.may_cheat(second, second);
             // (at the PC they only leave that)
             if hit & (BACK | START) != 0 && !p.inventory && !p.choosing && !p.using {
                 self.go(State::Paused, 0);
@@ -2245,7 +2278,7 @@ impl Game {
     /// The character chosen in the menu, at once if they are in the world. (Somebody
     /// at another computer tells the host: see net.rs)
     fn dress(&mut self) {
-        if self.state == State::Play && self.online != Some(1) {
+        if self.state == State::Play && !self.is_guest() {
             self.change(0, self.skin);
         }
     }
@@ -2264,7 +2297,7 @@ impl Game {
             self.name = "Player".into();
         }
         // (somebody at another computer tells the host: see net.rs)
-        if self.state == State::Play && self.online != Some(1) {
+        if self.state == State::Play && !self.is_guest() {
             self.players[0].name = self.name.clone();
         }
         match self.then.take() {
@@ -2466,19 +2499,54 @@ impl Game {
     fn quit(&mut self) {
         self.over = None;
         self.menu_item = 0;
-        if self.online == Some(1) {
+        if self.is_guest() {
             self.request = Some(Request::Quit);
         } else {
             self.state = State::Menu;
-            self.players[1].active = false;
+            self.part_all();
+        }
+    }
+
+    /// The second player at a computer joins, chooses who to be, or leaves
+    fn come_or_go(&mut self, index: usize, dt: i32) {
+        if !self.players[index - 1].active {
+            return;
+        }
+        if self.players[index].hit & START != 0 {
+            if self.players[index].active {
+                self.part(index);
+            } else {
+                self.join(index);
+            }
+            self.players[index].hit = 0;
+        }
+        let (models, shirts) = (self.data.models.len(), self.data.wardrobe.shirts() + 1);
+        let p = &mut self.players[index];
+        if !p.active || !p.choosing {
+            return;
+        }
+        let (choice, of) = if p.dressing { (&mut p.shirt, shirts) } else { (&mut p.model, models) };
+        if p.hit & LEFT != 0 {
+            *choice = (*choice + of - 1) % of;
+        }
+        if p.hit & RIGHT != 0 {
+            *choice = (*choice + 1) % of;
+        }
+        p.spin = (p.spin + 24 * dt) & 4095;
+        if p.hit & CROSS != 0 && !p.dressing {
+            p.dressing = true;
+        } else if p.hit & CIRCLE != 0 {
+            p.dressing = false;
+        } else if p.hit & CROSS != 0 {
+            p.choosing = false;
+            (p.hit, p.held) = (0, 0);
+            self.spawn(index);
         }
     }
 
     fn tick_play(&mut self, dt: i32) {
-        let models = self.data.models.len();
-
         // Whoever sits at the PC does nothing else, until they leave or are made to
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             let p = &mut self.players[i];
             if p.using {
                 let stays = p.is_playing() && p.hearts > 0 && p.down.is_none();
@@ -2489,40 +2557,13 @@ impl Game {
             p.zoom = (p.zoom + if p.using { dt } else { -dt }).clamp(0, ZOOM);
         }
 
-        // Start on the second controller joins, and leaves again
-        if self.players[1].hit & START != 0 {
-            if self.players[1].active {
-                self.part();
-            } else {
-                self.join();
-            }
-            self.players[1].hit = 0;
-        }
-        if self.players[1].active && self.players[1].choosing {
-            let shirts = self.data.wardrobe.shirts() + 1;
-            let two = &mut self.players[1];
-            let (choice, of) = if two.dressing { (&mut two.shirt, shirts) } else { (&mut two.model, models) };
-            if two.hit & LEFT != 0 {
-                *choice = (*choice + of - 1) % of;
-            }
-            if two.hit & RIGHT != 0 {
-                *choice = (*choice + 1) % of;
-            }
-            two.spin = (two.spin + 24 * dt) & 4095;
-            if two.hit & CROSS != 0 && !two.dressing {
-                two.dressing = true;
-            } else if two.hit & CIRCLE != 0 {
-                two.dressing = false;
-            } else if two.hit & CROSS != 0 {
-                two.choosing = false;
-                two.hit = 0;
-                two.held = 0;
-                self.spawn(1);
-            }
+        // Start on the second controller of a computer joins, and leaves again
+        for i in [1, GUEST + 1] {
+            self.come_or_go(i, dt);
         }
 
         // Once the title has gone, whoever died starts again, and the world goes on
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             let p = &mut self.players[i];
             if p.is_playing() && p.hearts <= 0 {
                 p.dead_time += dt;
@@ -2534,10 +2575,8 @@ impl Game {
             }
         }
 
-        let split = self.players[1].active;
-
         // Select is "noclip" on a gamepad and V on the keyboard, for those who may use it
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             let p = &self.players[i];
             if p.is_playing() && p.hit & (SELECT | NOCLIP) != 0 && self.may_cheat(i, i) {
                 let p = &mut self.players[i];
@@ -2550,7 +2589,7 @@ impl Game {
         }
 
         // In and out of cars
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             let p = &self.players[i];
             if p.is_playing()
                 && p.hearts > 0
@@ -2565,10 +2604,11 @@ impl Game {
         }
 
         // Alone, the world is paused while the inventory is open
-        if split || !self.players[0].inventory {
-            self.update_player(0, dt);
-            if self.players[1].is_playing() {
-                self.update_player(1, dt);
+        if !self.is_alone() || !self.players[0].inventory {
+            for i in 0..PLAYERS {
+                if self.players[i].is_playing() {
+                    self.update_player(i, dt);
+                }
             }
             self.update_gate(dt);
             self.update_cars();
@@ -2577,7 +2617,7 @@ impl Game {
             self.update_player(0, dt);
         }
 
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             if self.players[i].is_playing() {
                 self.pose_player(i);
             }
@@ -3130,7 +3170,7 @@ mod tests {
         g.players[1].move_to(fell.0 + 300, fell.1, g.players[1].height);
         let (x, z) = (g.players[0].px, g.players[0].pz);
         hold(&mut g, 120, [0, 0]);
-        let [one, two] = &g.players;
+        let [one, two, ..] = &g.players;
         assert!(two.hearts == MAX_HEARTS && (two.px, two.pz) == fell && two.title_alpha() == 0);
         assert!(one.equipped && one.hearts == 2 && (one.px, one.pz) == (x, z));
         assert!(g.fences[3] != Fence::default());

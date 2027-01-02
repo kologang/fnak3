@@ -41,7 +41,7 @@ wire!(Rocket { pos, way, owner, age, gone });
 
 impl Rocket {
     pub fn makes_sense(&self) -> bool {
-        self.owner < 2
+        self.owner < PLAYERS
             && self.pos.is_finite()
             && self.pos.abs().max_element() < 1e5
             && (self.way.length() - 1.0).abs() < 0.01
@@ -160,7 +160,7 @@ impl Game {
             car.scratch(at, 0.5 * force);
         }
 
-        for i in 0..2 {
+        for i in 0..PLAYERS {
             let p = &self.players[i];
             // (the doors are in between, and what happens to the car is seen to above)
             let covered = self.car_of(p).is_some_and(|car| !car.handling().two_wheels);

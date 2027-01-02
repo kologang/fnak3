@@ -1,5 +1,5 @@
 //! Playing over a network. The host runs the game, with the one who joins as its
-//! player 2: they send which buttons they hold, and get the whole state of the game
+//! player 3, and a second one at either computer: they send which buttons they hold, and get the whole state of the game
 //! back every tick. So as not to feel the delay, they also run the game themselves
 //! from there on, with the buttons the host has not had yet.
 
@@ -19,7 +19,7 @@ use bevy::prelude::Resource;
 
 use crate::console::{self, Console, Ink};
 use crate::data::V3;
-use crate::game::{clean_name, Game, Request, Sound, State, BACK, CIRCLE, START};
+use crate::game::{clean_name, Game, Request, Sound, State, BACK, CIRCLE, GUEST, PLAYERS, START};
 use crate::wire::{wire_enum, Wire};
 
 pub const PORT: u16 = 6969;
@@ -35,6 +35,8 @@ const AHEAD: usize = 20;
 
 /// How far the aim turned in a tick, to the right and up
 type Turn = [i32; 2];
+/// A tick's buttons, numbered, and how the aims turned, of both players at a computer
+type Step = (u32, [u32; 2], [Turn; 2]);
 
 enum Message {
     /// what the other side is, and their character, shirt and nickname
@@ -43,8 +45,7 @@ enum Message {
     Refuse(String),
     /// nothing to show yet
     Wait,
-    /// a tick's buttons, numbered, and how the aim turned
-    Buttons(u32, u32, Turn),
+    Buttons(Step),
     /// typed in the console, and what came of it
     Command(String),
     Reply(bool, String),
@@ -69,10 +70,7 @@ impl Wire for Message {
             Message::Refuse(text) => (1u8, text.clone()).put(out),
             Message::Wait => 2u8.put(out),
             Message::Skin(skin) => (7u8, *skin).put(out),
-            Message::Buttons(number, held, turn) => {
-                (3u8, *number, *held).put(out);
-                turn.put(out);
-            }
+            Message::Buttons(step) => (3u8, *step).put(out),
             Message::Command(text) => (4u8, text.clone()).put(out),
             Message::Reply(good, text) => (5u8, *good, text.clone()).put(out),
             Message::World(number, sounds, state) => {
@@ -95,7 +93,7 @@ impl Wire for Message {
             1 => Message::Refuse(Wire::get(from)?),
             2 => Message::Wait,
             7 => Message::Skin(Wire::get(from)?),
-            3 => Message::Buttons(Wire::get(from)?, Wire::get(from)?, Wire::get(from)?),
+            3 => Message::Buttons(Wire::get(from)?),
             4 => Message::Command(Wire::get(from)?),
             5 => Message::Reply(Wire::get(from)?, Wire::get(from)?),
             6 => Message::World(Wire::get(from)?, Wire::get(from)?, Wire::get(from)?),
@@ -175,9 +173,9 @@ struct Guest {
     known: bool,
     skin: (usize, usize),
     name: String,
-    queue: VecDeque<(u32, u32, Turn)>,
+    queue: VecDeque<Step>,
     /// the last buttons used
-    last: (u32, u32),
+    last: (u32, [u32; 2]),
     /// sounds they have not been sent
     sounds: Vec<(Sound, V3)>,
 }
@@ -193,7 +191,7 @@ enum Side {
         link: Link,
         number: u32,
         /// buttons the host has not had yet, as far as is known
-        ahead: VecDeque<(u32, u32, Turn)>,
+        ahead: VecDeque<Step>,
         before: u32,
         /// the character and nickname the host knows of
         skin: (usize, usize),
@@ -224,8 +222,8 @@ fn own_address() -> Option<String> {
 
 fn waiting_notice() -> String {
     match own_address() {
-        Some(address) => format!("WAITING FOR PLAYER 2 AT {address}"),
-        None => "WAITING FOR PLAYER 2".into(),
+        Some(address) => format!("WAITING FOR OTHERS AT {address}"),
+        None => "WAITING FOR OTHERS".into(),
     }
 }
 
@@ -243,6 +241,12 @@ fn connect(address: &str, port: u16) -> Result<TcpStream, String> {
         }
     }
     Err(why)
+}
+
+/// Move the game on by a tick at the guest's computer. The others go on as they did
+fn follow(game: &mut Game, [first, second]: [u32; 2], turns: [Turn; 2]) {
+    game.turned[GUEST..].copy_from_slice(&turns);
+    game.simulate([game.last_held(0), game.last_held(1), first, second]);
 }
 
 impl Net {
@@ -341,7 +345,7 @@ impl Net {
                     skin: (0, 0),
                     name: String::new(),
                     queue: default(),
-                    last: (0, 0),
+                    last: (0, [0; 2]),
                     sounds: Vec::new(),
                 });
             }
@@ -358,24 +362,25 @@ impl Net {
                     }
                     (them.known, them.skin, them.name) = (true, skin, name);
                 }
-                Ok(Some(Message::Buttons(number, held, turn))) if them.known => {
+                Ok(Some(Message::Buttons((number, held, turns)))) if them.known => {
                     // (at most a whole turn)
-                    them.queue.push_back((number, held, turn.map(|t| t.clamp(-4096, 4096))));
+                    let turns = turns.map(|turn| turn.map(|t| t.clamp(-4096, 4096)));
+                    them.queue.push_back((number, held, turns));
                 }
                 Ok(Some(Message::Skin(skin))) if them.known => {
                     them.skin = skin;
-                    if game.players[1].active {
-                        game.change(1, skin);
+                    if game.players[GUEST].active {
+                        game.change(GUEST, skin);
                     }
                 }
                 Ok(Some(Message::Name(name))) if them.known => {
-                    if game.players[1].active {
-                        game.players[1].name = clean_name(&name);
+                    if game.players[GUEST].active {
+                        game.players[GUEST].name = clean_name(&name);
                     }
                     them.name = name;
                 }
                 Ok(Some(Message::Command(line))) if them.known => {
-                    let (good, text) = match console::run(game, 1, &line) {
+                    let (good, text) = match console::run(game, GUEST, &line) {
                         Ok(text) => (true, text),
                         Err(text) => (false, text),
                     };
@@ -387,9 +392,9 @@ impl Net {
         };
         if gone {
             *guest = None;
-            game.part();
+            (GUEST..PLAYERS).for_each(|i| game.part(i));
             game.notice = waiting_notice();
-        } else if them.known && game.state == State::Play && !game.players[1].active {
+        } else if them.known && game.state == State::Play && !game.players[GUEST].active {
             game.arrive(them.skin, &them.name);
             game.notice.clear();
         }
@@ -429,14 +434,13 @@ impl Net {
         }
         if let Some((number, state)) = latest.filter(|_| why.is_none()) {
             if game.restore(&state) {
-                game.online = Some(1);
+                game.online = Some(GUEST);
                 game.state = State::Play;
                 game.notice.clear();
                 // Catch up with what this player has done since
                 ahead.retain(|buttons| buttons.0 > number);
-                for &(_, held, turn) in ahead.iter() {
-                    game.turned[1] = turn;
-                    game.simulate([game.last_held(0), held]);
+                for &(_, held, turns) in ahead.iter() {
+                    follow(game, held, turns);
                 }
             } else {
                 why = Some("THAT IS NOT A SERVER".into());
@@ -450,37 +454,35 @@ impl Net {
 
     /// Move the game on by a tick, here or there. Gives the sounds to play
     pub fn tick(&mut self, game: &mut Game, held: [u32; 2], turns: [Turn; 2]) -> Vec<(Sound, V3)> {
-        // (each computer has one player, who may use either gamepad)
-        let own = held[0] | held[1];
-        let own_turn = [0, 1].map(|k| turns[0][k] + turns[1][k]);
+        // (player 1's menus are for them only)
+        let own_turns = [if game.over.is_none() { turns[0] } else { [0; 2] }, turns[1]];
         match &mut self.side {
             Side::Off => {
-                game.turned = turns;
+                game.turned[..GUEST].copy_from_slice(&turns);
                 game.tick(held);
             }
-            Side::Connecting(_) => game.tick([own, 0]),
+            Side::Connecting(_) => game.tick(held),
             Side::Host { guest, .. } => {
-                let mut theirs = 0;
+                let mut theirs = [0; 2];
                 if let Some(them) = guest {
                     // Hurry if they have piled up, without losing a press
                     while them.queue.len() > QUEUE {
                         let skipped = them.queue.pop_front().unwrap();
-                        them.queue[0].1 |= skipped.1;
-                        for k in 0..2 {
-                            them.queue[0].2[k] += skipped.2[k];
+                        for (i, k) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                            them.queue[0].1[i] |= skipped.1[i];
+                            them.queue[0].2[i][k] += skipped.2[i][k];
                         }
                     }
-                    if let Some((number, held, turn)) = them.queue.pop_front() {
+                    if let Some((number, held, turns)) = them.queue.pop_front() {
                         them.last = (number, held);
-                        game.turned[1] = turn;
+                        game.turned[GUEST..].copy_from_slice(&turns);
                     }
-                    // (they come and go by their connection)
-                    theirs = them.last.1 & !START;
+                    theirs = them.last.1;
                 }
-                game.turned[0] = if game.over.is_none() { own_turn } else { [0; 2] };
-                game.tick([own, theirs]);
+                game.turned[..GUEST].copy_from_slice(&own_turns);
+                game.tick([held[0], held[1], theirs[0], theirs[1]]);
                 if let Some(them) = guest.as_mut().filter(|them| them.known) {
-                    if game.state == State::Play && game.players[1].active {
+                    if game.state == State::Play && game.players[GUEST].active {
                         them.sounds.extend(&game.sounds);
                         let sounds = them.sounds.clone();
                         if them.link.send(Message::World(them.last.0, sounds, game.snapshot())) {
@@ -493,12 +495,11 @@ impl Net {
                 }
             }
             Side::Joined { link, number, ahead, before, skin, name, sounds } => {
-                let shut = game.over.is_none();
-                let world = game.pause(own);
-                let hit = own & !*before;
-                *before = own;
+                let buttons = [game.pause(held), held[1]];
+                let hit = held[0] & !*before;
+                *before = held[0];
                 if game.state != State::Play && hit & (BACK | START | CIRCLE) != 0 {
-                    game.ignore_held(own);
+                    game.ignore_held(held[0]);
                     self.stop(game, State::Multiplayer, "");
                     return Vec::new();
                 }
@@ -510,16 +511,14 @@ impl Net {
                     *name = game.name.clone();
                     link.send(Message::Name(name.clone()));
                 }
-                let buttons = world & !START;
-                let own_turn = if shut { own_turn } else { [0; 2] };
                 *number += 1;
-                link.send(Message::Buttons(*number, buttons, own_turn));
+                let step = (*number, buttons, own_turns);
+                link.send(Message::Buttons(step));
                 if game.state == State::Play {
                     // (without news for long, wait for it)
                     if ahead.len() < AHEAD {
-                        ahead.push_back((*number, buttons, own_turn));
-                        game.turned[1] = own_turn;
-                        game.simulate([game.last_held(0), buttons]);
+                        ahead.push_back(step);
+                        follow(game, buttons, own_turns);
                     }
                 }
                 // The host says what is to be heard
@@ -561,6 +560,12 @@ mod tests {
         fn frame(&mut self, held: u32) -> Vec<(Sound, V3)> {
             self.net.poll(&mut self.game, &mut self.console);
             self.net.tick(&mut self.game, [held, 0], self.turn)
+        }
+
+        /// with the second player's buttons
+        fn both(&mut self, held: [u32; 2]) {
+            self.net.poll(&mut self.game, &mut self.console);
+            self.net.tick(&mut self.game, held, self.turn);
         }
 
         fn join(port: u16) -> Computer {
@@ -606,9 +611,9 @@ mod tests {
         let mut host = hosting();
         let mut guest = Computer::join(host.net.port);
         guest.game.skin = (3, 7);
-        run(&mut host, &mut guest, [0, 0], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
+        run(&mut host, &mut guest, [0, 0], |h, g| h.players[2].is_playing() && g.players[2].is_playing());
         for g in [&host.game, &guest.game] {
-            assert_eq!((g.players[1].model, g.players[1].shirt), (3, 7));
+            assert_eq!((g.players[2].model, g.players[2].shirt), (3, 7));
         }
         run_for(&mut host, &mut guest, [0, 0], 10);
         (host, guest)
@@ -630,7 +635,7 @@ mod tests {
         // and whoever joins there later
         drop(guest);
         for _ in 0..300 {
-            if !host.game.players[1].active {
+            if !host.game.players[2].active {
                 break;
             }
             host.frame(0);
@@ -640,7 +645,7 @@ mod tests {
         run(&mut host, &mut next, [0, 0], |_, g| g.wanted == Some(2));
         run_for(&mut host, &mut next, [0, 0], 10);
         next.game.enter_map(2, map);
-        run(&mut host, &mut next, [0, 0], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
+        run(&mut host, &mut next, [0, 0], |h, g| h.players[2].is_playing() && g.players[2].is_playing());
         run_for(&mut host, &mut next, [0, 0], 10);
         assert!(at(&host) == at(&next) && next.game.state == State::Play);
     }
@@ -654,19 +659,19 @@ mod tests {
         let mut guest = Computer::join(host.net.port);
         // (nobody can send more than a nickname)
         guest.game.name = format!("  Big\n{}", "x".repeat(300));
-        run(&mut host, &mut guest, [0, 0], |h, g| h.players[1].is_playing() && g.players[1].is_playing());
+        run(&mut host, &mut guest, [0, 0], |h, g| h.players[2].is_playing() && g.players[2].is_playing());
         let names = |c: &Computer| c.game.players.each_ref().map(|p| p.name.clone());
-        assert_eq!(names(&host), ["Zosia", "Bigxxxxxxxxxxxxx"]);
+        assert_eq!(names(&host), ["Zosia", "", "Bigxxxxxxxxxxxxx", ""]);
         assert_eq!(names(&guest), names(&host));
         // and both can change them in the middle of it
         for c in [&mut host, &mut guest] {
             let online = c.game.online.unwrap();
-            c.game.name_box = crate::console::Line::new(["Ala", "Ola"][online]);
+            c.game.name_box = crate::console::Line::new(["Ala", "", "Ola"][online]);
             c.game.take_name();
             c.game.over = None;
         }
         run(&mut host, &mut guest, [0, 0], |h, g| {
-            [h, g].iter().all(|g| g.players[0].name == "Ala" && g.players[1].name == "Ola")
+            [h, g].iter().all(|g| g.players[0].name == "Ala" && g.players[2].name == "Ola")
         });
         assert!(guest.game.state == State::Play);
     }
@@ -689,21 +694,72 @@ mod tests {
     #[test]
     fn plays_together() {
         let (mut host, mut guest) = playing();
-        let before = (host.game.players[0].px, host.game.players[1].px);
+        let before = (host.game.players[0].px, host.game.players[2].px);
         run_for(&mut host, &mut guest, [0, UP], 15);
         run_for(&mut host, &mut guest, [0, 0], 15);
-        assert!(before.1 - host.game.players[1].px > 150, "the guest did not walk");
+        assert!(before.1 - host.game.players[2].px > 150, "the guest did not walk");
         assert_eq!(host.game.players[0].px, before.0);
         run_for(&mut host, &mut guest, [UP, 0], 10);
         run_for(&mut host, &mut guest, [0, 0], 15);
-        for i in 0..2 {
+        for i in [0, 2] {
             let (a, b) = (&host.game.players[i], &guest.game.players[i]);
             assert_eq!((a.px, a.pz, a.py, a.yaw, a.hearts), (b.px, b.pz, b.py, b.yaw, b.hearts));
         }
         assert!(before.0 > guest.game.players[0].px, "the host did not walk there");
         // a tap is not lost
         guest.frame(JUMP);
-        run(&mut host, &mut guest, [0, 0], |h, _| h.players[1].py < 0);
+        run(&mut host, &mut guest, [0, 0], |h, _| h.players[2].py < 0);
+    }
+
+    #[test]
+    fn two_can_play_at_each_computer() {
+        let (mut host, mut guest) = playing();
+        let mut both = |ours: [u32; 2], theirs: [u32; 2], ticks: i32| {
+            for _ in 0..ticks {
+                host.both(ours);
+                guest.both(theirs);
+                thread::sleep(Duration::from_millis(3));
+            }
+            [&host, &guest].map(|c| c.game.players.clone())
+        };
+        let active = |p: &[crate::game::Player; PLAYERS]| p.each_ref().map(|p| p.is_playing());
+        // Start, a character, another shirt than none, and in they are
+        for button in [START, 0, CROSS, 0, RIGHT, 0, CROSS, 0] {
+            both([0, button], [0, 0], 2);
+        }
+        let [h, g] = both([0; 2], [0; 2], 15);
+        assert!(active(&h) == [true, true, true, false] && active(&g) == active(&h));
+        for button in [START, 0, CROSS, 0, RIGHT, 0, CROSS, 0] {
+            both([0, 0], [0, button], 2);
+        }
+        let [h, g] = both([0; 2], [0; 2], 15);
+        assert!(active(&h) == [true; 4] && active(&g) == [true; 4]);
+        assert!(h[1].shirt == 1 && g[1].shirt == 1 && h[3].shirt == 1 && g[3].shirt == 1);
+        // each has their own buttons
+        let before = h.each_ref().map(|p| p.px);
+        both([0, 0], [0, UP], 20);
+        let [h, g] = both([0; 2], [0; 2], 25);
+        let moved: Vec<bool> = (0..4).map(|i| h[i].px != before[i]).collect();
+        assert_eq!(moved, [false, false, false, true]);
+        both([0, UP], [0, 0], 20);
+        let [h2, g2] = both([0; 2], [0; 2], 25);
+        assert!(h2[1].px != h[1].px && h2[3].px == h[3].px);
+        assert!((0..4).all(|i| h2[i].px == g2[i].px) && g[3].px == h[3].px);
+        // and goes alone
+        both([0, 0], [0, START], 2);
+        let [h, g] = both([0; 2], [0; 2], 15);
+        assert!(active(&h) == [true, true, true, false] && active(&g) == active(&h));
+        assert!(crate::scene::is_split(&host.game) && !crate::scene::is_split(&guest.game));
+        // or with the other at their computer
+        drop(guest);
+        for _ in 0..300 {
+            host.frame(0);
+            thread::sleep(Duration::from_millis(3));
+            if !host.game.players[GUEST].active {
+                break;
+            }
+        }
+        assert_eq!(active(&host.game.players), [true, true, false, false]);
     }
 
     #[test]
@@ -715,13 +771,13 @@ mod tests {
         run_for(&mut host, &mut guest, [0, CROSS], 3);
         run_for(&mut host, &mut guest, [0, 0], 50);
         run_for(&mut host, &mut guest, [0, R2], 20);
-        let (yaw, pitch) = (host.game.players[1].yaw, host.game.players[1].pitch);
+        let (yaw, pitch) = (host.game.players[2].yaw, host.game.players[2].pitch);
         guest.turn[0] = [20, 10];
         run_for(&mut host, &mut guest, [0, R2], 10);
         guest.turn[0] = [0, 0];
         run_for(&mut host, &mut guest, [0, R2], 15);
         for g in [&host.game, &guest.game] {
-            assert_eq!((g.players[1].yaw, g.players[1].pitch), ((yaw + 200) & 4095, pitch + 100));
+            assert_eq!((g.players[2].yaw, g.players[2].pitch), ((yaw + 200) & 4095, pitch + 100));
         }
     }
 
@@ -729,10 +785,10 @@ mod tests {
     fn the_guest_feels_no_delay() {
         let (_host, mut guest) = playing();
         // with no word from the host, one's own buttons still work at once
-        let before = guest.game.players[1].px;
+        let before = guest.game.players[2].px;
         guest.frame(UP);
         guest.frame(UP);
-        assert!(guest.game.players[1].px < before);
+        assert!(guest.game.players[2].px < before);
         for _ in 0..100 {
             guest.net.tick(&mut guest.game, [UP, 0], [[0; 2]; 2]);
         }
@@ -757,11 +813,11 @@ mod tests {
             let noclip = host.game.players.each_ref().map(|p| p.noclip);
             (guest.console.lines.last().expect("an answer").0, noclip)
         };
-        assert_eq!(ask(&mut host, "noclip"), (Ink::Error, [false; 2]));
-        assert_eq!(ask(&mut host, "sv_cheats 1"), (Ink::Error, [false; 2]));
+        assert_eq!(ask(&mut host, "noclip"), (Ink::Error, [false; 4]));
+        assert_eq!(ask(&mut host, "sv_cheats 1"), (Ink::Error, [false; 4]));
         host.game.set_cheats(true, false);
-        assert_eq!(ask(&mut host, "noclip p1"), (Ink::Error, [false; 2]));
-        assert_eq!(ask(&mut host, "noclip"), (Ink::Plain, [false, true]));
+        assert_eq!(ask(&mut host, "noclip p1"), (Ink::Error, [false; 4]));
+        assert_eq!(ask(&mut host, "noclip"), (Ink::Plain, [false, false, true, false]));
         assert_eq!(ask(&mut host, "spawn renault").0, Ink::Plain);
         assert_eq!(host.game.cars.len(), 1);
     }
@@ -784,11 +840,11 @@ mod tests {
         }
         assert_eq!(guest.game.skin, (4, 6));
         run(&mut host, &mut guest, [0, 0], |h, g| {
-            [h, g].iter().all(|g| (g.players[1].model, g.players[1].shirt) == (4, 6))
+            [h, g].iter().all(|g| (g.players[2].model, g.players[2].shirt) == (4, 6))
         });
         run_for(&mut host, &mut guest, [0, 0], 5);
         for g in [&host.game, &guest.game] {
-            assert_eq!(g.poses[1].body.len(), g.data.look(4, 6).num_verts);
+            assert_eq!(g.poses[2].body.len(), g.data.look(4, 6).num_verts);
         }
     }
 
@@ -798,15 +854,15 @@ mod tests {
         // the menu is over the world, which goes on
         run_for(&mut host, &mut guest, [0, BACK], 2);
         run_for(&mut host, &mut guest, [0, 0], 2);
-        let before = host.game.players[1].px;
+        let before = host.game.players[2].px;
         run_for(&mut host, &mut guest, [0, UP], 8);
-        assert!(guest.game.over == Some(State::Paused) && host.game.players[1].px == before);
+        assert!(guest.game.over == Some(State::Paused) && host.game.players[2].px == before);
         quit(&mut host, &mut guest, 1);
-        run(&mut host, &mut guest, [0, CROSS], |h, g| g.state == State::Menu && !h.players[1].active);
+        run(&mut host, &mut guest, [0, CROSS], |h, g| g.state == State::Menu && !h.players[2].active);
         assert!(host.game.state == State::Play && guest.game.online.is_none());
         // and the host is ready for the next
         let mut next = Computer::join(host.net.port);
-        run(&mut host, &mut next, [0, 0], |h, g| h.players[1].is_playing() && g.state == State::Play);
+        run(&mut host, &mut next, [0, 0], |h, g| h.players[2].is_playing() && g.state == State::Play);
         // the host goes back to the menu
         run_for(&mut host, &mut next, [BACK, 0], 2);
         quit(&mut host, &mut next, 0);
@@ -876,7 +932,7 @@ mod tests {
             a.tick([CROSS, 0]);
             a.tick([0, 0]);
         }
-        a.join();
+        a.join(1);
         a.set_cheats(true, false);
         let choices = [
             UP,
@@ -908,7 +964,7 @@ mod tests {
             if tick % 700 == 0 {
                 let _ = a.flip_car(0);
             }
-            a.turned = [0, 1].map(|_| [next(300) as i32 - 150, next(300) as i32 - 150]);
+            a.turned = [(); 4].map(|_| [next(300) as i32 - 150, next(300) as i32 - 150]);
             a.tick(held);
             assert!(b.restore(&a.snapshot()), "tick {tick}: {}", a.nonsense());
         }

@@ -641,9 +641,8 @@ pub fn zones(size: UVec2, game: &Game, pads: &Pads) -> Vec<Zone> {
                 let top = (height / 2 - H / 2) / 2;
                 if p.inventory {
                     add(left, top, [116, 94, 88, 12], Touch::Press(CROSS));
-                    let y = if me == 1 { 76 } else { 84 };
-                    add(left, top, [100, y, 40, 11], Touch::Press(LEFT));
-                    add(left, top, [180, y, 40, 11], Touch::Press(RIGHT));
+                    add(left, top, [100, 84, 40, 11], Touch::Press(LEFT));
+                    add(left, top, [180, 84, 40, 11], Touch::Press(RIGHT));
                 }
             } else if p.inventory {
                 here([116, 188, 88, 14], Touch::Press(CROSS));
@@ -978,10 +977,12 @@ fn small_legend(c: &mut Canvas, game: &Game, index: usize, names: &Names) {
 
 /// Over one player's view of the world
 fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names: &Names) {
+    // which half of the screen it is, if there are two
+    let second = split && index % 2 == 1;
     // where this view starts and how high it is, and what to add to stay in the
     // middle or by the right and bottom edges
     let real_h = if split { c.height / 2 } else { c.height };
-    let top = if split { index as i32 * real_h } else { 0 };
+    let top = if second { real_h } else { 0 };
     let bottom = top + real_h - if split { H / 2 } else { H };
     let right = c.width - W;
     let middle = right / 2;
@@ -1000,7 +1001,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
     }
     let heart_y = if !split {
         222
-    } else if index == 1 {
+    } else if second {
         100
     } else {
         108
@@ -1043,19 +1044,25 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
             c.text_in(-(text.len() as i32) * 4, -23, &text, [255, 214, 90]);
         }
     }
-    let other = &game.players[index ^ 1];
-    if let Some((x, y)) = nametag(game, p, other, split) {
-        let number = format!("PLAYER {}", (index ^ 1) + 1);
+    let mut tags: Vec<(i32, i32, i32)> = Vec::new();
+    for (number, other) in game.players.iter().enumerate().filter(|&(i, _)| i != index) {
+        let Some((x, y)) = nametag(game, p, other, split) else { continue };
+        let number = format!("PLAYER {}", number + 1);
         let name = if other.name.is_empty() { &number } else { &other.name };
         let wide = name.chars().count() as i32 * 8;
         let (x, y) = (c.width / 2 + x - wide / 2, top + real_h / 2 + y - 10);
         // (at the top when it would be over that, as one looks down from behind, but
         // not into the other half of the screen)
-        let y = y.max(top + 4);
+        let mut y = y.max(top + 4);
+        // (under those it would be written over)
+        while tags.iter().any(|t| (t.1 - y).abs() < 12 && x < t.0 + t.2 + 8 && t.0 < x + wide + 8) {
+            y += 1;
+        }
         if y + 10 <= top + real_h && (0..c.width).contains(&(x + wide / 2)) {
             (c.left, c.top) = (x, y);
             c.rect(-3, -2, wide + 6, 12, [0; 3], 110);
             c.text(0, 0, name);
+            tags.push((x, y, wide));
         }
     }
     (c.left, c.top) = (0, bottom);
@@ -1063,7 +1070,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
 
     let at_gate = game.can_open_gate(p);
     if game.desk_at(p).is_some() {
-        let pad = (index == 1 && split) || names.pad;
+        let pad = second || names.pad;
         (c.left, c.top) = (middle, bottom);
         centred(
             c,
@@ -1076,7 +1083,7 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         let over = car.up().y < 0.35 && car.driver() == Some(index);
         over.then(|| "LEFT/RIGHT: ROLL OVER".to_string())
     } else {
-        let pad = (index == 1 && split) || names.pad;
+        let pad = second || names.pad;
         let key = if pad { "TRIANGLE" } else { names.controls.key(Do::Door) };
         game.can_enter(p).map(|_| format!("{key}: GET IN"))
     };
@@ -1110,16 +1117,16 @@ fn world(c: &mut Canvas, game: &Game, index: usize, split: bool, fps: u32, names
         c.left = right;
         if game.legend {
             c.top = top;
-            small_legend(c, game, index, &Names { pad: index == 1 || names.pad, controls: names.controls });
+            small_legend(c, game, index, &Names { pad: second || names.pad, controls: names.controls });
             c.top = bottom;
         }
         if at_gate {
             c.left = middle;
-            let key = if index == 1 { "X" } else { names.key("X", Do::Use) };
+            let key = if second { "X" } else { names.key("X", Do::Use) };
             centred(c, 96, &format!("{key}: OPEN GATE"));
         }
         c.left = right;
-        c.text(296, heart_y, if index == 1 { "P2" } else { "P1" });
+        c.text(296, heart_y, &format!("P{}", index + 1));
         if p.show_info {
             c.top = top;
             c.text(248, 14, &format!("FPS:{fps:3}"));
@@ -1315,9 +1322,10 @@ pub fn draw(
             for view in 0..2 {
                 c.left = left;
                 c.top = view as i32 * (height / 2) + (height / 2 - H / 2) / 2;
-                let p = &game.players[view];
+                let index = game.viewer(view);
+                let p = &game.players[index];
                 if p.choosing {
-                    c.text(8, 6, "PLAYER 2 JOINS");
+                    c.text(8, 6, &format!("PLAYER {} JOINS", index + 1));
                     c.text(8, 20, if p.dressing { "CHOOSE A SHIRT" } else { "CHOOSE A PLAYER" });
                     let name = skin_name(p.model, p.dressing.then_some(p.shirt));
                     c.text(208, 56, &format!("< {name} >"));
@@ -1328,9 +1336,11 @@ pub fn draw(
                 } else if p.inventory {
                     small_inventory(c, p, view, &names);
                 } else {
-                    world(c, game, view, true, fps, &names);
+                    world(c, game, index, true, fps, &names);
                 }
             }
+            (c.left, c.top) = (left, 0);
+            centred(c, 4, &game.notice);
             // The line between the two halves
             (c.left, c.top) = (0, 0);
             c.solid(0, height / 2, width, 1, [90; 3]);

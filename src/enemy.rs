@@ -405,7 +405,7 @@ impl Game {
 
     pub fn update_enemies(&mut self, dt: i32) {
         // (another computer does this for a guest)
-        if self.online == Some(1) {
+        if self.is_guest() {
             return;
         }
         let noises: Vec<V3> = self
@@ -687,7 +687,7 @@ impl Game {
         e.fire_time = 0;
         self.sounds.push((Sound::Shot, [e.x(), e.y - 300, e.z()]));
         // Whoever stands closest to where it points
-        let target = (0..2)
+        let target = (0..PLAYERS)
             .filter(|&i| self.players[i].is_playing() && self.players[i].hearts > 0)
             .map(|i| {
                 let p = &self.players[i];
